@@ -47,7 +47,8 @@ public partial class Main : Node2D
         var world = new UnitWorld(map);
         for (int y = 0; y < 10; y++)
         for (int x = 0; x < 10; x++)
-            world.Spawn(1, new Vector2(60.1f + 0.76f * x + x / 5, 60.1f + 0.76f * y + y / 5));
+            world.Spawn(1, new Vector2(60.1f + 0.76f * x + x / 5, 60.1f + 0.76f * y + y / 5),
+                UnitWorld.DefenderInRow(y));
         if (!Sandbox)
         {
             world.StartDefense();

@@ -84,11 +84,11 @@ public partial class CombatTests : Node
         var wall = world.Buildings.Values.First();
         var tower = world.Buildings.Values.Last();
         var zombie = world.SpawnZombie(new Vector2(64.5f, 82.5f), true);
-        wall.Health = zombie.Definition.Damage;
+        wall.Health = zombie.Definition.Weapon.Damage;
         world.Step();
         Check(!world.Buildings.ContainsKey(wall.Id) && tower.Health == tower.Definition.MaxHealth,
             "Tower behind wall prevented an immediate melee attack");
-        for (int i = 0; i < zombie.Definition.AttackTicks; i++) world.Step();
+        for (int i = 0; i < zombie.Definition.Weapon.AttackTicks; i++) world.Step();
         Check(tower.Health < tower.Definition.MaxHealth, "Did not hit tower after breach");
     }
 
@@ -147,7 +147,7 @@ public partial class CombatTests : Node
         var soldier = world.Spawn(1, new Vector2(68.5f, 82.5f));
         world.Step();
         Check(zombie.State == ZombieState.Chase && zombie.TargetId == soldier.Id, "Did not chase visible soldier");
-        for (int i = 0; i < 15 && zombie.State != ZombieState.Attack; i++) world.Step();
+        for (int i = 0; i < 30 && zombie.State != ZombieState.Attack; i++) world.Step();
         Check(zombie.State == ZombieState.Attack && soldier.Health < soldier.Definition.MaxHealth,
             "Melee did not damage soldier");
         var start = zombie.Position;

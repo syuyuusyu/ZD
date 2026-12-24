@@ -153,7 +153,7 @@ public partial class LanTests : Node
         Step(13);
         Check(replies[^4].Result == CommandResult.Forbidden && replies[^2].Result == CommandResult.Duplicate &&
             replies[^1].Result == CommandResult.Forbidden && g.Points(2) == 800 && !g.Buildings.ContainsKey(other) &&
-            g.Buildings[wall].Health == 288, "Damage, permission or refund");
+            g.Buildings[wall].Health == 290, "Damage, permission or refund");
 
         guest.Submit(new ReadyCommand(2, 14, 2));
         guest.Submit(new ReadyCommand(2, 15, 1));
@@ -227,7 +227,9 @@ public partial class LanTests : Node
         var unit = game.World.Units.Values.First(u => u.CanControl(2));
         var point = camera.GetCanvasTransform() * (UnitView.Feet(unit, camera.Projection) + Vector2.Up * 8);
         game.Orders.Handle(new InputEventMouseButton { ButtonIndex = MouseButton.Left, Pressed = true, DoubleClick = true, Position = point });
-        Check(game.Orders.Selected.Count == 50 && game.Orders.Selected.All(id => game.World.Units[id].OwnerId == 2), "Guest selection");
+        Check(game.Orders.Selected.Count == 10 && game.Orders.Selected.All(id =>
+            game.World.Units[id].OwnerId == 2 && game.World.Units[id].Definition.Type == UnitType.Ranger),
+            "Guest double-click should select only their rangers");
         Press(Key.Enter);
         Until(() => host.RemoteSequence == 1, host.Pump);
         host.StepHost();

@@ -24,17 +24,17 @@ run_benchmarks "$@" 2>&1 | tee "$log"
 # Compare the same scenario and duration across builds and rendering modes, never timings.
 awk -v headless="${1:-}" '
 /^M6 case=/ {
+    if (NR == FNR) { expected[$2 " " $3] = $NF; next }
     key = $2 " " $6
-    if (key in expected && expected[key] != $NF) {
+    if (!(key in expected) || expected[key] != $NF) {
         print "State mismatch", key, $3, expected[key], $NF
         failed = 1
     }
-    expected[key] = $NF
-    if (NR != FNR) rows++
+    rows++
 }
 /^ZD_M6_OK/ { runs++ }
 /^(ERROR|SCRIPT ERROR|ZD_M6_FAILED)/ { failed = 1 }
 END {
     if (failed || (headless == "--headless" ? (rows != 21 || runs != 3) : (rows != 43 || runs != 7))) exit 1
     print "ZD_M6_VERIFIED", rows
-}' docs/benchmarks/m6-before.txt "$log"
+}' docs/benchmarks/m8-hashes.txt "$log"

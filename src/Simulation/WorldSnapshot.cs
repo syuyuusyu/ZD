@@ -89,7 +89,7 @@ public sealed partial class UnitWorld
         BaseId = ReadNumber(reader, _lastEntityId);
         SecondBaseId = ReadNumber(reader, _lastEntityId);
         ReadyMask = ReadNumber(reader, 3);
-        Wave = ReadNumber(reader, WaveSizes.Length);
+        Wave = ReadNumber(reader, Waves.Length);
         _waveTick = ReadNumber(reader);
         _startRequested = reader.ReadBoolean();
         PendingSpawns = ReadNumber(reader);
@@ -222,10 +222,11 @@ public sealed partial class UnitWorld
     {
         writer.Write7BitEncodedInt(unit.Id);
         writer.Write7BitEncodedInt(unit.OwnerId);
+        writer.Write((byte)unit.Definition.Type);
         bool moved = unit.Position != unit.PreviousPosition;
         writer.Write((byte)(((int)unit.State << 3) | (moved ? 1 : 0) |
             (unit.Holding ? 2 : 0) | (unit.Assailant ? 4 : 0)));
-        writer.Write7BitEncodedInt(unit.Health);
+        writer.Write7BitEncodedInt(unit.HealthHundredths);
         WritePoint(writer, unit.Position);
         if (moved) WritePoint(writer, unit.PreviousPosition);
         writer.Write7BitEncodedInt(unit.TargetId);
@@ -256,18 +257,22 @@ public sealed partial class UnitWorld
         {
             int id = ReadEntityId(reader, ref lastId);
             int owner = ReadNumber(reader);
+            var definition = UnitDefinition.For((UnitType)reader.ReadByte());
+            if (definition == null || definition.IsZombie != (owner == 0))
+                throw new InvalidDataException("Unknown unit type or incompatible owner.");
             byte flags = reader.ReadByte();
             var state = (ZombieState)(flags >> 3);
             bool assault = (flags & 4) != 0;
             if ((flags >> 3) > (int)ZombieState.Assault || (owner != 0 && assault) || _buildings.ContainsKey(id))
                 throw new InvalidDataException("Invalid unit.");
-            var definition = owner == 0 ? UnitDefinition.Zombie : UnitDefinition.Soldier;
-            int health = ReadNumber(reader, definition.MaxHealth);
+            int health = ReadNumber(reader, definition.MaxHealth * 100);
+            if (health == 0) throw new InvalidDataException("Dead unit in active roster.");
             var position = ReadPosition(reader);
             var previous = (flags & 1) != 0 ? ReadPosition(reader) : position;
 
             bool addToIndex;
-            if (!_units.TryGetValue(id, out var unit) || unit.OwnerId != owner || unit.Assailant != assault)
+            if (!_units.TryGetValue(id, out var unit) || unit.OwnerId != owner || unit.Assailant != assault ||
+                unit.Definition.Type != definition.Type)
             {
                 RemoveSnapshotUnit(id);
                 _units[id] = unit = new Unit(id, owner, position, definition, assault);
@@ -282,7 +287,7 @@ public sealed partial class UnitWorld
             if (addToIndex) _index.Add(unit);
             _snapshotRemainingIds.Remove(id);
 
-            unit.Health = health;
+            unit.HealthHundredths = health;
             unit.Holding = (flags & 2) != 0;
             unit.State = state;
             unit.TargetId = ReadNumber(reader, _lastEntityId);

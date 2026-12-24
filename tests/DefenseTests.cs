@@ -21,6 +21,7 @@ public partial class DefenseTests : Node
             TestCooperativeBases();
             TestDefeat();
             TestBlockedWave();
+            TestWaveRosters();
             TestSoundAndControls();
             await TestVictoryAndRestart();
             GD.Print("ZD_DEFENSE_OK");
@@ -139,6 +140,26 @@ public partial class DefenseTests : Node
         return game;
     }
 
+    private static void TestWaveRosters()
+    {
+        var world = new UnitWorld(new TestMap());
+        world.StartDefense();
+        (int Runners, int Executives, int Chubbies)[] counts =
+            [(50, 0, 0), (90, 10, 0), (176, 20, 4), (430, 60, 10), (820, 160, 20)];
+        foreach (var expected in counts)
+        {
+            world.RequestWave();
+            world.Step();
+            int Count(UnitType type) => world.Units.Values.Count(u => u.Assailant && u.Definition.Type == type);
+            Check(Count(UnitType.Walker) == 0, $"Slow walker in wave {world.Wave}");
+            Check((Count(UnitType.Runner), Count(UnitType.Executive), Count(UnitType.Chubby))
+                == expected, $"Wrong mix in wave {world.Wave}");
+            foreach (int id in world.Units.Keys.ToArray()) world.Destroy(id);
+            world.Step();
+        }
+        Check(world.Phase == DefensePhase.Victory && world.TotalSpawned == 1850, "Wave roster total");
+    }
+
     private void Press(Key key) => GetViewport().PushInput(new InputEventKey { Keycode = key, Pressed = true }, true);
 
     private void Click(Vector2 point)
@@ -205,55 +226,21 @@ public partial class DefenseTests : Node
         GetTree().CurrentScene = game;
         var w = game.World;
         int onMap = w.ZombieCount;
-        Check(onMap > 0 && w.AssaultCount == 0, "Missing initial roaming zombies");
-        // Distribute soldiers behind the north, east, south and lake defenses.
-        int seq = 0;
-        void Build(int x, int y)
-        {
-            var p = new Vector2I(x, y);
-            if (w.CheckPlacement(1, BuildingKind.Wall, p) == CommandResult.Success)
-                w.Enqueue(new BuildCommand(1, ++seq, BuildAction.Place, BuildingKind.Wall, p));
-        }
-        void Perimeter()
-        {
-            for (int x = 60; x < 75; x++)
-            {
-                for (int y = 57; y < 60; y++) Build(x, y);
-                for (int y = 68; y <= 70; y++) Build(x, y);
-            }
-            for (int y = 59; y < 68; y++)
-            {
-                Build(59, y);
-                Build(75, y);
-                if (y > 59) Build(74, y);
-            }
-        }
-        Perimeter();
-        var soldiers = w.Units.Values.Where(u => u.CanControl(1)).OrderByDescending(u => u.Position.X).ToArray();
-        Vector2[] positions = [new(73, 62), new(67.9f, 60.5f), new(62, 65), new(70, 65)];
-        int[] offsets = [0, 26, 66, 76, 100];
-        for (int i = 0; i < positions.Length; i++)
-        {
-            var ids = soldiers.Skip(offsets[i]).Take(offsets[i + 1] - offsets[i]).Select(u => u.Id).ToArray();
-            w.Enqueue(new MoveCommand(1, ++seq, ids, positions[i]));
-        }
-
+        int Count(UnitType type) => w.Units.Values.Count(u => u.Definition.Type == type);
+        Check(onMap == 24 && w.AssaultCount == 0 && Count(UnitType.Walker) == 12 &&
+            Count(UnitType.Runner) == 9 && Count(UnitType.Executive) == 2 && Count(UnitType.Chubby) == 1,
+            "Missing initial roaming zombies");
+        Check(Count(UnitType.Ranger) == 20 && Count(UnitType.Soldier) == 60 && Count(UnitType.Sniper) == 20,
+            "Wrong single-player roster");
+        var script = new ReplayMatch();
+        ReplayMatch.IssueOpening(w, 1, w.Submit);
         var timer = Stopwatch.StartNew();
         int[] totals = [50, 150, 350, 850, 1850];
-        int waves = 0, lastResponse = 0;
-        for (int i = 0; i < 10000 && !w.MatchFinished; i++)
+        int waves = 0;
+        for (int i = 0; i < 20000 && !w.MatchFinished; i++)
         {
             w.Step();
-            if (w.Phase == DefensePhase.Preparing && w.Wave > 1 && w.SecondsLeft == 15 && w.Tick % 20 == 0)
-                Perimeter();
-            // Move reserves to a breach if attackers reach the HQ.
-            if (w.Tick - lastResponse >= 100 &&
-                w.Events.FirstOrDefault(e => e.TargetId == w.BaseId && e.Kind == CombatEventKind.Damage) is { SourceId: > 0 } hit)
-            {
-                lastResponse = w.Tick;
-                var ids = soldiers.Where(s => s.Health > 0).Select(s => s.Id).ToArray();
-                w.Enqueue(new MoveCommand(1, ++seq, ids, hit.From, Kind: UnitOrderKind.AttackMove));
-            }
+            script.IssueReinforcements(w, w.Submit);
             if (w.Phase != DefensePhase.Fighting || w.Wave <= waves) continue;
             Check(w.TotalSpawned == totals[waves], "Wave size");
             waves++;

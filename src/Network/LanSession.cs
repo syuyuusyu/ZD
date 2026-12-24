@@ -1,4 +1,3 @@
-using Godot;
 using System;
 using System.Collections.Generic;
 using System.IO;
@@ -9,7 +8,7 @@ using System.Threading.Tasks;
 // All callbacks run on the main thread. Only the host advances the simulation.
 public sealed partial class LanSession : IDisposable
 {
-    private const int Protocol = 0x5a440701;
+    private const int Protocol = 0x5a440801;
     private const byte Hello = 1, Frame = 2, Command = 3, Result = 4, Applied = 5, Resync = 6;
     private readonly List<TerrainChange> _changes = new();
     private TcpListener _listener;
@@ -39,11 +38,7 @@ public sealed partial class LanSession : IDisposable
         IsHost = host;
         World = new UnitWorld(Map);
         if (!host) return;
-        World.StartDefense(true);
-        for (int owner = 1; owner <= 2; owner++)
-        for (int i = 0; i < 50; i++)
-            World.Spawn(owner, new Vector2((owner == 1 ? 68.25f : 60.25f) + i % 5 * 0.7f, 64.25f + i / 5 * 0.7f));
-        World.SpawnRoamers();
+        World.StartCooperativeDefense();
         Map.Changed += _changes.Add;
         World.Resolved += OnResult;
     }

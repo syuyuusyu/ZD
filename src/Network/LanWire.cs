@@ -134,7 +134,10 @@ internal static class LanCommands
         }
     }
 
-    public static IWorldCommand Read(BinaryReader reader)
+    public static IWorldCommand Read(BinaryReader reader) => ReadForPlayer(reader, 2);
+
+    // Replays supply the player recorded by the authority. LAN packets never select an identity.
+    internal static IWorldCommand ReadForPlayer(BinaryReader reader, int playerId)
     {
         int[] Ids()
         {
@@ -147,13 +150,13 @@ internal static class LanCommands
         int seq = reader.ReadInt32();
         return (Kind)reader.ReadByte() switch
         {
-            Kind.Move => new MoveCommand(2, seq, Ids(), new Vector2(reader.ReadSingle(), reader.ReadSingle()),
+            Kind.Move => new MoveCommand(playerId, seq, Ids(), new Vector2(reader.ReadSingle(), reader.ReadSingle()),
                 reader.ReadBoolean(), (UnitOrderKind)reader.ReadByte()),
-            Kind.Stop => new StopCommand(2, seq, Ids()),
-            Kind.Hold => new HoldCommand(2, seq, Ids()),
-            Kind.Build => new BuildCommand(2, seq, (BuildAction)reader.ReadByte(), (BuildingKind)reader.ReadByte(),
+            Kind.Stop => new StopCommand(playerId, seq, Ids()),
+            Kind.Hold => new HoldCommand(playerId, seq, Ids()),
+            Kind.Build => new BuildCommand(playerId, seq, (BuildAction)reader.ReadByte(), (BuildingKind)reader.ReadByte(),
                 new Vector2I(reader.ReadInt32(), reader.ReadInt32()), reader.ReadInt32()),
-            Kind.Ready => new ReadyCommand(2, seq, reader.ReadInt32()),
+            Kind.Ready => new ReadyCommand(playerId, seq, reader.ReadInt32()),
             _ => throw new InvalidDataException("未知指令")
         };
     }

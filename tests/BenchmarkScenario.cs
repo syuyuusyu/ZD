@@ -69,7 +69,8 @@ internal sealed class BenchmarkScenario
             bool front = name.StartsWith("front");
             if (front)
                 for (int i = 0; i < 100; i++)
-                    World.Spawn(1, new Vector2(60.1f + i % 10 * 0.76f, 60.1f + i / 10 * 0.76f));
+                    World.Spawn(1, new Vector2(60.1f + i % 10 * 0.76f, 60.1f + i / 10 * 0.76f),
+                        UnitWorld.DefenderInRow(i / 10));
             int count = name.StartsWith("march") || front ? int.Parse(name[5..]) :
                 name is "passage" or "terrain" ? 5000 : 10000;
             var random = new Random(602);
@@ -83,7 +84,7 @@ internal sealed class BenchmarkScenario
                 } while (!Map.IsWalkable((Vector2I)p) || (Vector2I)p == _gate ||
                     (front && p.DistanceSquaredTo(new Vector2(70, 62)) < 19 * 19) ||
                     (p.X >= 92 && p.X < 103 && p.Y >= 90 && p.Y < 101));
-                var unit = World.SpawnZombie(p, assault);
+                var unit = World.SpawnZombie(p, assault, front ? UnitWorld.FinalWaveType(i) : UnitType.Runner);
                 if (name == "idle")
                 {
                     unit.Approach = p;
@@ -153,7 +154,7 @@ internal sealed class BenchmarkScenario
         foreach (var u in World.Units.Values)
         {
             if (!Map.IsWalkable((Vector2I)u.Position)) throw new Exception("Unit inside obstacle");
-            Mix(u.Id); Mix(u.Health); Mix(u.TargetId); Mix((int)u.State);
+            Mix(u.Id); Mix(u.Definition.Id); Mix(u.HealthHundredths); Mix(u.TargetId); Mix((int)u.State);
             Mix(BitConverter.SingleToInt32Bits(u.Position.X)); Mix(BitConverter.SingleToInt32Bits(u.Position.Y));
         }
         foreach (var b in World.Buildings.Values) { Mix(b.Id); Mix(b.Health); }

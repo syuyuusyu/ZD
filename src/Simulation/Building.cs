@@ -3,11 +3,11 @@ using Godot;
 public enum BuildingKind { Headquarters, Wall, Tower }
 
 public sealed record BuildingDefinition(BuildingKind Kind, int Size, int MaxHealth, int Cost, int BuildTicks,
-    float AttackRange = 0, int Damage = 0, int AttackTicks = 0, int Attraction = 0)
+    WeaponDefinition Weapon = null, int Attraction = 0)
 {
     public static readonly BuildingDefinition Headquarters = new(BuildingKind.Headquarters, 4, 2000, 120, 160, Attraction: 20);
     public static readonly BuildingDefinition Wall = new(BuildingKind.Wall, 1, 300, 5, 40, Attraction: 10);
-    public static readonly BuildingDefinition Tower = new(BuildingKind.Tower, 2, 700, 40, 100, 8, 36, 12, Attraction: 30);
+    public static readonly BuildingDefinition Tower = new(BuildingKind.Tower, 2, 700, 40, 100, new(8, 36, 12, 16), Attraction: 30);
 
     public static BuildingDefinition For(BuildingKind kind) => kind switch
     {

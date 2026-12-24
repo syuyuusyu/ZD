@@ -40,6 +40,10 @@ public partial class MapHud : Node2D
     private int _ticks;
     private double _elapsed;
     private string _stats = "正在采样";
+    private (int Rangers, int Soldiers, int Snipers) _composition;
+    private int _singleHealth;
+    private string _selectionKinds = "";
+    private string _unitDetails = "";
     public int LocalPlayer { get; set; }
 
     public override void _PhysicsProcess(double delta) => _ticks++;
@@ -132,6 +136,7 @@ public partial class MapHud : Node2D
 
     public void UpdateCommands(CommandMode mode, UnitWorld world, UnitOrders orders)
     {
+        int rangers = 0, soldiers = 0, snipers = 0;
         int waiting = 0, groups = 0;
         Unit example = null;
         bool mixed = false;
@@ -140,11 +145,39 @@ public partial class MapHud : Node2D
         foreach (int id in orders.Selected)
         {
             if (!world.Units.TryGetValue(id, out var unit)) continue;
+            switch (unit.Definition.Type)
+            {
+                case UnitType.Ranger: rangers++; break;
+                case UnitType.Soldier: soldiers++; break;
+                case UnitType.Sniper: snipers++; break;
+            }
             if (unit.Waiting) waiting++;
             if (example != null && (unit.CurrentOrder != example.CurrentOrder || unit.Holding != example.Holding ||
                 unit.Destination != example.Destination || unit.Orders.Count != example.Orders.Count))
                 mixed = true;
             if (example == null || unit.Orders.Count > example.Orders.Count) example = unit;
+        }
+
+        var composition = (rangers, soldiers, snipers);
+        int health = orders.Selected.Count == 1 ? example?.Health ?? 0 : 0;
+        if (_composition != composition || _singleHealth != health)
+        {
+            _composition = composition;
+            _singleHealth = health;
+            _selectionKinds = "";
+            if (rangers > 0) _selectionKinds += $"游侠 {rangers}   ";
+            if (soldiers > 0) _selectionKinds += $"士兵 {soldiers}   ";
+            if (snipers > 0) _selectionKinds += $"狙击手 {snipers}   ";
+            _unitDetails = "";
+            if (health > 0)
+            {
+                var unit = example.Definition;
+                var weapon = unit.Weapon;
+                float rate = UnitWorld.TicksPerSecond / (float)weapon.AttackTicks;
+                _unitDetails = _selectionKinds + $"生命 {health}/{unit.MaxHealth}   护甲 {unit.Defense.Physical}%   移速 {unit.MoveSpeed:0.#}" +
+                    $"   射程 {weapon.AttackRange:0.#}   伤害 {weapon.Damage}   攻速 {rate:0.##}/秒   声音 {weapon.NoiseRadius} 格";
+            }
+            QueueRedraw();
         }
 
         UnitOrder first = null, second = null;
@@ -217,7 +250,7 @@ public partial class MapHud : Node2D
         {
             DrawRect(SelectionPanel, _ink);
             string group = _activeGroup == 0 ? "" : $"   编队 {_activeGroup}";
-            Text(32, y + 19, $"士兵 × {_selectedCount}{group}", _lime, 14);
+            Text(32, y + 18, _selectionKinds + group, _lime, 12);
             var current = _holding ? "坚守" : _waiting == _selectedCount ? "等待开路" : OrderLabel(_first);
             var next = _second == null ? "" : $" → {OrderLabel(_second)}";
             string rest = _orderCount > 2 ? $" +{_orderCount - 2}" : "";
@@ -326,6 +359,7 @@ public partial class MapHud : Node2D
 
         if (_phase != DefensePhase.Sandbox) DrawDefense(size);
         else DrawSandbox(size);
+        DrawUnitDetails(size);
         DrawCommandBar();
         DrawStatus(size, projection, accent);
         if (_phase is DefensePhase.Victory or DefensePhase.Defeat) DrawResult(size);
@@ -369,7 +403,7 @@ public partial class MapHud : Node2D
             Text(middle + 10, 90, $"P2 来宾基地  {_secondHealth}{Ready(2)}", _white, 13);
         }
         DrawRect(new Rect2(right - 252, 18, 252, 60), _ink);
-        Text(right - 237, 43, $"士兵  {_selectedCount} / {_unitCount}", _lime, 15);
+        Text(right - 237, 43, $"守军  {_selectedCount} / {_unitCount}", _lime, 15);
         Text(right - 105, 43, _waiting > 0 ? $"待开路  {_waiting}" : $"地图  v{_version}", _muted, 14);
         Text(right - 237, 65, _stats, _muted, 11);
         Text(right - 57, 65, LocalPlayer == 0 ? "F2 联机" : "F2 房间", _lime, 12);
@@ -390,8 +424,17 @@ public partial class MapHud : Node2D
         DrawRect(new Rect2(center - new Vector2(200, 94), 400, 188), _ink);
         DrawRect(new Rect2(center - new Vector2(200, 94), 400, 4), color);
         Text(center.X - 159, center.Y - 33, won ? "成功抵御五波尸潮" : "指挥中心已陷落", color, 28);
-        Text(center.X - 158, center.Y + 6, $"第 {_wave} 波      尸潮击杀 {_spawned - _zombies}      存活士兵 {_unitCount}", _white);
+        Text(center.X - 158, center.Y + 6, $"第 {_wave} 波      尸潮击杀 {_spawned - _zombies}      存活守军 {_unitCount}", _white);
         Text(center.X - 158, center.Y + 55, LocalPlayer == 0 ? "按 R 重新开始" : "按 F2 返回房间", _lime, 18);
+    }
+
+    private void DrawUnitDetails(Vector2 size)
+    {
+        string text = _unitDetails.Length > 0 ? _unitDetails : size.X < 1100 ? _selectionKinds : "";
+        if (text.Length == 0 || size.X < 700) return;
+        float middle = size.X / 2;
+        DrawRect(new Rect2(middle - 264, 108, 528, 30), _ink);
+        Text(middle - 248, 129, text, _white, 12);
     }
 
     private void DrawSandbox(Vector2 size)

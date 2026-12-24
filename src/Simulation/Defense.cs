@@ -7,7 +7,25 @@ public readonly record struct ReadyCommand(int PlayerId, int Sequence, int Wave)
 
 public sealed partial class UnitWorld
 {
-    private static readonly int[] WaveSizes = [50, 100, 200, 500, 1000];
+    // Each front is made of complete 50-unit groups. Interleave the types across
+    // rows so every front gets the same mix, even when a blocked front resumes.
+    private readonly record struct WavePlan(int Size, int Executives, int Chubbies)
+    {
+        public UnitType TypeAt(int index)
+        {
+            // 17 and 50 are coprime, so every slot occurs exactly once per group.
+            int slot = index * 17 % 50;
+            if (slot < Executives) return UnitType.Executive;
+            if (slot < Executives + Chubbies) return UnitType.Chubby;
+            return UnitType.Runner;
+        }
+    }
+
+    private static readonly WavePlan[] Waves =
+    [
+        new(50, 0, 0), new(100, 5, 0), new(200, 5, 1),
+        new(500, 6, 1), new(1000, 8, 1)
+    ];
     private static readonly Vector2I[][] Fronts =
     [
         [Vector2I.Up], [Vector2I.Right], [Vector2I.Down],
@@ -30,7 +48,7 @@ public sealed partial class UnitWorld
     public int SecondBaseHealth => _buildings.TryGetValue(SecondBaseId, out var b) ? b.Health : 0;
     public int ReadyMask { get; private set; }
     public int Wave { get; private set; }
-    public int WaveSize => Wave == 0 ? 0 : WaveSizes[Wave - 1];
+    public int WaveSize => Wave == 0 ? 0 : Waves[Wave - 1].Size;
     public int SecondsLeft => Phase == DefensePhase.Preparing ? (_waveTick - Tick + TicksPerSecond - 1) / TicksPerSecond : 0;
     public int TotalSpawned { get; private set; }
 
@@ -49,6 +67,20 @@ public sealed partial class UnitWorld
         PrepareWave(40);
     }
 
+    // Ten rows allow the same 2:6:2 formation for either army size.
+    internal static UnitType DefenderInRow(int row) =>
+        row < 2 ? UnitType.Ranger : row < 8 ? UnitType.Soldier : UnitType.Sniper;
+
+    internal void StartCooperativeDefense()
+    {
+        StartDefense(true);
+        for (int owner = 1; owner <= 2; owner++)
+        for (int i = 0; i < 50; i++)
+            Spawn(owner, new Vector2((owner == 1 ? 68.25f : 60.25f) + i % 5 * 0.7f, 64.25f + i / 5 * 0.7f),
+                DefenderInRow(i / 5));
+        SpawnRoamers();
+    }
+
     private int AddBase(int playerId, Vector2I origin)
     {
         int id = checked(++_lastEntityId);
@@ -61,9 +93,18 @@ public sealed partial class UnitWorld
     internal void SpawnRoamers()
     {
         Vector2I[] packs = [new(48, 53), new(64, 48), new(81, 70), new(61, 80), new(35, 67), new(97, 45)];
-        foreach (var origin in packs)
+        for (int pack = 0; pack < packs.Length; pack++)
         for (int i = 0; i < 4; i++)
-            SpawnZombie((Vector2)origin + new Vector2(i % 2 + 0.5f, i / 2 + 0.5f));
+        {
+            var type = i switch
+            {
+                3 when pack == 5 => UnitType.Chubby,
+                3 when pack >= 3 => UnitType.Executive,
+                2 or 3 => UnitType.Runner,
+                _ => UnitType.Walker
+            };
+            SpawnZombie((Vector2)packs[pack] + new Vector2(i % 2 + 0.5f, i / 2 + 0.5f), type: type);
+        }
     }
 
     private bool CanPlaceInDefense(BuildingKind kind) => BaseId == 0 || kind != BuildingKind.Headquarters;
@@ -118,7 +159,8 @@ public sealed partial class UnitWorld
         {
             var cell = center + front * (26 + depth) + across * offset;
             if (!_map.IsWalkable(cell) || NearestBase(cell) == 0 || _index.Occupied(cell)) continue;
-            SpawnZombie((Vector2)cell + Vector2.One / 2, true);
+            int index = WaveSize / Fronts[Wave - 1].Length - count;
+            SpawnZombie((Vector2)cell + Vector2.One / 2, true, Waves[Wave - 1].TypeAt(index));
             TotalSpawned++;
             PendingSpawns--;
             if (--count == 0) return;
@@ -131,7 +173,7 @@ public sealed partial class UnitWorld
         if (BaseHealth <= 0 && SecondBaseHealth <= 0) Phase = DefensePhase.Defeat;
         else if (Phase == DefensePhase.Fighting && PendingSpawns == 0 && AssaultCount == 0)
         {
-            if (Wave == WaveSizes.Length) Phase = DefensePhase.Victory;
+            if (Wave == Waves.Length) Phase = DefensePhase.Victory;
             else PrepareWave(15);
         }
     }

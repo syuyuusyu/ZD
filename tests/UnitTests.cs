@@ -258,7 +258,9 @@ public partial class UnitTests : Node
         while (game.World.Tick - tick < 40)
             await ToSignal(GetTree(), SceneTree.SignalName.PhysicsFrame);
         float distance = soldiers[1].Position.DistanceTo(start);
-        Check(Mathf.Abs(distance - 7f) < 0.001f, $"Expected 7 cells in 40 ticks, got {distance}");
+        float expectedDistance = Mathf.Min(8f, soldiers[1].Definition.MoveSpeed * 2f);
+        Check(Mathf.Abs(distance - expectedDistance) < 0.001f,
+            $"Expected {expectedDistance} cells from this unit's speed in 40 ticks, got {distance}");
         GD.Print($"ZD_MOVEMENT frames={Engine.GetProcessFrames() - frame} ticks=40 distance={distance:0.000}");
         for (int i = 0; i < 100 && soldiers[1].Destination != null; i++)
             await ToSignal(GetTree(), SceneTree.SignalName.PhysicsFrame);

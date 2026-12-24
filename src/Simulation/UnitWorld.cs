@@ -5,13 +5,6 @@ using System.Collections.ObjectModel;
 using System.Linq;
 using System.Diagnostics;
 
-public sealed record UnitDefinition(int Id, float MoveSpeed, int MaxHealth,
-    float SightRange, float AttackRange, int Damage, int AttackTicks, int Attraction = 0)
-{
-    public static UnitDefinition Soldier { get; } = new(1, 3.5f, 100, 6, 6, 18, 10, Attraction: 40);
-    public static UnitDefinition Zombie { get; } = new(2, 2.2f, 45, 6, 1.05f, 12, 20);
-}
-
 public enum UnitOrderKind { Move, ForceMove, AttackMove }
 
 // Members can start a leg on different ticks. Share its landing slots and flow until the map changes.
@@ -40,8 +33,13 @@ public sealed class Unit
     public int Id { get; }
     public int OwnerId { get; }
     public UnitDefinition Definition { get; }
-    public bool IsZombie => OwnerId == 0;
-    public int Health { get; internal set; }
+    public bool IsZombie => Definition.IsZombie;
+    internal int HealthHundredths { get; set; }
+    public int Health
+    {
+        get => (HealthHundredths + 99) / 100;
+        internal set => HealthHundredths = checked(value * 100);
+    }
     public bool Holding { get; internal set; }
     public int TargetId { get; internal set; }
     public ZombieState State { get; internal set; }
@@ -160,17 +158,21 @@ public sealed partial class UnitWorld
         Buildings = new ReadOnlyDictionary<int, Building>(_buildings);
     }
 
-    public Unit Spawn(int ownerId, Vector2 position)
+    public Unit Spawn(int ownerId, Vector2 position, UnitType type = UnitType.Soldier)
     {
         if (ownerId <= 0) throw new ArgumentOutOfRangeException(nameof(ownerId));
-        return SpawnUnit(ownerId, position, UnitDefinition.Soldier, false);
+        return SpawnUnit(ownerId, position, type, false);
     }
 
-    public Unit SpawnZombie(Vector2 position, bool assault = false) =>
-        SpawnUnit(0, position, UnitDefinition.Zombie, assault);
+    public Unit SpawnZombie(Vector2 position, bool assault = false, UnitType type = UnitType.Runner) =>
+        SpawnUnit(0, position, type, assault);
 
-    private Unit SpawnUnit(int ownerId, Vector2 position, UnitDefinition definition, bool assault)
+    private Unit SpawnUnit(int ownerId, Vector2 position, UnitType type, bool assault)
     {
+        var definition = UnitDefinition.For(type);
+        if (definition == null || definition.IsZombie != (ownerId == 0) ||
+            (definition.InitialMapOnly && (assault || Tick != 0)))
+            throw new ArgumentOutOfRangeException(nameof(type));
         if (!IsWalkable(position))
             throw new ArgumentOutOfRangeException(nameof(position));
 

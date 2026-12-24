@@ -97,18 +97,18 @@ public sealed partial class UnitWorld
         _combatUnits.Sort((a, b) => a.Id.CompareTo(b.Id));
         foreach (var unit in _combatUnits)
         {
-            if (unit.Health == 0) continue;
+            if (unit.HealthHundredths == 0) continue;
             if (unit.IsZombie) ResolveZombie(unit);
-            else ResolveSoldier(unit);
+            else ResolveDefender(unit);
         }
         foreach (var building in _buildings.Values)
         {
-            var definition = building.Definition;
-            if (!building.Complete || definition.Damage == 0 || Tick < building.NextAttackTick) continue;
-            var target = FindVisibleZombie(building.Center, building.Id, definition.AttackRange);
+            if (!building.Complete || building.Definition.Weapon is not WeaponDefinition weapon ||
+                Tick < building.NextAttackTick) continue;
+            var target = FindVisibleZombie(building.Center, building.Id, weapon.AttackRange);
             if (target == null) continue;
-            building.NextAttackTick = Tick + definition.AttackTicks;
-            Shoot(building.Id, building.Center, target, definition.Damage);
+            building.NextAttackTick = Tick + weapon.AttackTicks;
+            Shoot(building.Id, building.Center, target, weapon);
         }
 
         foreach (var unit in _units.Values)
@@ -129,12 +129,14 @@ public sealed partial class UnitWorld
         unit.CurrentOrder == UnitOrderKind.AttackMove &&
         _units.TryGetValue(unit.TargetId, out var target) && CanShoot(unit, target);
 
-    private bool CanShoot(Unit soldier, Unit target) =>
-        target.IsZombie &&
-        target.Position.DistanceSquaredTo(soldier.Position) <= soldier.Definition.AttackRange * soldier.Definition.AttackRange &&
-        CanFireThrough(soldier.Position, target.Position, 0);
+    private bool CanShoot(Unit defender, Unit target)
+    {
+        float range = defender.Definition.Weapon.AttackRange;
+        return target.IsZombie && target.Position.DistanceSquaredTo(defender.Position) <= range * range &&
+            CanFireThrough(defender.Position, target.Position, 0);
+    }
 
-    private void ResolveSoldier(Unit unit)
+    private void ResolveDefender(Unit unit)
     {
         if (unit.CurrentOrder is UnitOrderKind.Move or UnitOrderKind.ForceMove)
         {
@@ -144,14 +146,15 @@ public sealed partial class UnitWorld
         // Attack-move interrupts its existing route without mutating the command queue.
         // Idle units and hold orders fire from their current position.
         bool marching = unit.CurrentOrder == UnitOrderKind.AttackMove;
+        var weapon = unit.Definition.Weapon;
         Unit target = _units.GetValueOrDefault(unit.TargetId);
         if (target != null && !CanShoot(unit, target)) target = null;
         if (target == null && (marching || Tick >= unit.NextAttackTick))
-            target = FindVisibleZombie(unit.Position, 0, unit.Definition.AttackRange);
+            target = FindVisibleZombie(unit.Position, 0, weapon.AttackRange);
         unit.TargetId = target?.Id ?? 0;
         if (target == null || Tick < unit.NextAttackTick) return;
-        unit.NextAttackTick = Tick + unit.Definition.AttackTicks;
-        Shoot(unit.Id, unit.Position, target, unit.Definition.Damage);
+        unit.NextAttackTick = Tick + weapon.AttackTicks;
+        Shoot(unit.Id, unit.Position, target, weapon);
     }
 
     private Unit FindVisibleZombie(Vector2 from, int sourceId, float range)
@@ -173,20 +176,23 @@ public sealed partial class UnitWorld
         return best;
     }
 
-    private void Shoot(int sourceId, Vector2 from, Unit target, int damage)
+    private void Shoot(int sourceId, Vector2 from, Unit target, WeaponDefinition weapon)
     {
-        EmitCombat(CombatEventKind.Shot, sourceId, target.Id, from, target.Position, damage);
-        EmitNoise(sourceId, from, 16);
-        DamageUnit(sourceId, from, target, damage);
+        EmitCombat(CombatEventKind.Shot, sourceId, target.Id, from, target.Position, weapon.Damage);
+        if (weapon.NoiseRadius > 0) EmitNoise(sourceId, from, weapon.NoiseRadius);
+        DamageUnit(sourceId, from, target, weapon);
     }
 
-    private void DamageUnit(int source, Vector2 from, Unit target, int amount)
+    private void DamageUnit(int source, Vector2 from, Unit target, WeaponDefinition weapon)
     {
-        int damage = Math.Min(target.Health, amount);
+        int damage = Math.Min(target.HealthHundredths,
+            target.Definition.Defense.DamageHundredths(weapon.Damage, weapon.DamageType));
         if (damage <= 0) return;
-        target.Health -= damage;
-        EmitCombat(CombatEventKind.Damage, source, target.Id, from, target.Position, damage);
-        if (target.Health != 0) return;
+        int previousHealth = target.Health;
+        target.HealthHundredths -= damage;
+        // Preserve the integer presentation event. Fractional health stays in the simulation.
+        EmitCombat(CombatEventKind.Damage, source, target.Id, from, target.Position, previousHealth - target.Health);
+        if (target.HealthHundredths != 0) return;
         EmitCombat(CombatEventKind.Death, source, target.Id, target.Position, target.Position, 0);
         Destroy(target.Id);
     }
@@ -212,7 +218,8 @@ public sealed partial class UnitWorld
             unit.Investigation = null;
             unit.NextWanderTick = 0;
             unit.Approach = target.Point.MoveToward(unit.Position, 0.01f);
-            float reach = unit.Definition.AttackRange;
+            var weapon = unit.Definition.Weapon;
+            float reach = weapon.AttackRange;
             if (target.DistanceSquared > reach * reach)
             {
                 unit.State = ZombieState.Chase;
@@ -220,11 +227,11 @@ public sealed partial class UnitWorld
             }
             unit.State = ZombieState.Attack;
             if (Tick < unit.NextAttackTick) return;
-            unit.NextAttackTick = Tick + unit.Definition.AttackTicks;
+            unit.NextAttackTick = Tick + weapon.AttackTicks;
             if (_units.TryGetValue(target.Id, out var soldier))
-                DamageUnit(unit.Id, unit.Position, soldier, unit.Definition.Damage);
+                DamageUnit(unit.Id, unit.Position, soldier, weapon);
             else
-                DamageBuilding(unit, _buildings[target.Id], unit.Definition.Damage);
+                DamageBuilding(unit, _buildings[target.Id], weapon.Damage);
             return;
         }
 
@@ -296,7 +303,7 @@ public sealed partial class UnitWorld
         if (_sightVersion != _map.Version)
         {
             foreach (var list in _sight) list?.Clear();
-            int range = Mathf.CeilToInt(UnitDefinition.Zombie.SightRange);
+            int range = Mathf.CeilToInt(UnitDefinition.MaxZombieSightRange);
             foreach (var building in _buildings.Values)
             {
                 var min = (building.Origin - Vector2I.One * range).Max(Vector2I.Zero) / Block;

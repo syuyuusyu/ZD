@@ -52,6 +52,8 @@
 
 ## 复现与读数
 
+本文数据为 M6 原型的历史测量。M8.1 的持续进攻场景按第五波比例生成跑尸、高管和胖子，不含行尸。摘要加入兵种和精确生命。当前脚本使用[新基线](benchmarks/m8-hashes.txt)，复测数据见[开发计划](../DEVELOPMENT_PLAN.md#m81-复测)。
+
 Apple M4 Pro，14 核 CPU，48 GiB 内存，macOS 27.3.1，Godot 4.8 stable .NET，.NET SDK 10.0.405，Debug，Metal Forward+。项目根目录运行以下命令。
 
 ```bash

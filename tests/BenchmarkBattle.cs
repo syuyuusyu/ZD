@@ -5,6 +5,7 @@ using System.Collections.Generic;
 // Test-only setup bypasses construction costs and time without changing combat rules.
 public sealed partial class UnitWorld
 {
+    internal static UnitType FinalWaveType(int index) => Waves[^1].TypeAt(index);
     internal void ResetBenchmarkFields() => _assaultFields.Clear();
 
     internal Building AddBenchmarkTower(Vector2I origin)

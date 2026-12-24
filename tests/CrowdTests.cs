@@ -133,7 +133,7 @@ public partial class CrowdTests : Node
         world.EnqueueEdit(link, TerrainEdit.RemoveBridge);
         world.Step();
         var grid = new GridNavigation(map);
-        for (int i = 0; i < 500; i++)
+        for (int i = 0; i < 1000; i++)
         {
             foreach (var u in world.Units.Values)
                 Check(grid.Clear(u.PreviousPosition, u.Position), "Crossed removed bridge");
@@ -252,7 +252,7 @@ public partial class CrowdTests : Node
         var grid = new GridNavigation(map);
         March(world, new Vector2(4, 55), 40, 25, new Vector2(100.5f, 65.5f));
         var times = new List<double>();
-        for (int i = 0; i < 1000; i++)
+        for (int i = 0; i < 1500; i++)
         {
             if (i == 80) world.EnqueueEdit(new Vector2I(70, 68), TerrainEdit.PlaceRock);
             long start = Stopwatch.GetTimestamp();
@@ -263,7 +263,7 @@ public partial class CrowdTests : Node
             if (world.Units.Values.All(u => u.Destination == null)) break;
         }
         int arrived = world.Units.Values.Count(u => u.Destination == null && u.Position.X > 86);
-        Check(arrived == 1000 && world.SearchCount == 2 && world.FlowBuilds == 2, "Mass movement or flow reuse");
+        Check(arrived == 1000 && world.SearchCount == 2 && world.FlowBuilds == 2, $"Mass movement: {arrived} arrived, {world.SearchCount} searches, {world.FlowBuilds} flows");
         GD.Print($"ZD_BENCH units=1000 arrived={arrived} ticks={world.Tick} flows={world.FlowBuilds} " +
             $"planning_ms={world.PlanningMs:F2} order_ms={times[0]:F2} edit_ms={times[80]:F2} " +
             $"total_ms={times.Sum():F2} avg_ms={times.Average():F3} p95_ms={times.Order().ElementAt(times.Count * 95 / 100):F3}");

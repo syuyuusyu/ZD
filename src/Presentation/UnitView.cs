@@ -172,7 +172,7 @@ public partial class UnitView : Node2D
             if (dense && unit.IsZombie)
             {
                 _denseZombies ??= new DenseZombies(_shadow, _zCoat, _roamerCoat, _zSkin, _zDark);
-                DrawMesh(_denseZombies.Get(unit.Assailant, Mathf.RoundToInt(stride) + 2, facing < 0), null,
+                DrawMesh(_denseZombies.Get(unit.Definition.Type, unit.Assailant, Mathf.RoundToInt(stride) + 2, facing < 0), null,
                     new Transform2D(new Vector2(facing, 0), Vector2.Down, feet));
                 continue;
             }
@@ -207,31 +207,55 @@ public partial class UnitView : Node2D
     {
         var jacket = JacketColor(unit);
         var helmet = SoldierColor(unit);
+        bool ranger = unit.Definition.Type == UnitType.Ranger;
+        bool sniper = unit.Definition.Type == UnitType.Sniper;
+        Color accent = sniper ? new Color("b9d481") : ranger ? new Color("d2b36b") : _highlight;
         DrawLine(new Vector2(-2, -6), new Vector2(-3 + stride, 0), _outline, 4);
         DrawLine(new Vector2(2, -6), new Vector2(3 - stride, 0), _outline, 4);
         DrawCircle(new Vector2(0, -7), 6, _outline);
         DrawCircle(new Vector2(0, -7), 4.5f, jacket);
         DrawRect(new Rect2(-5, -10, 3, 6), _outline);
-        DrawRect(new Rect2(-4, -9, 2, 4), helmet);
-        DrawLine(new Vector2(0, -6), new Vector2(10, -9), _outline, 3);
-        DrawLine(new Vector2(8, -10), new Vector2(14, holding ? -12 : -10), jacket, 2);
+        DrawRect(new Rect2(-4, -9, 2, 4), accent);
+        if (ranger)
+        {
+            // The gold bow stays readable beside the team's blue or orange jacket.
+            DrawArc(new Vector2(4, -8), 8, -1.1f, 1.1f, 8, accent, 2);
+            DrawLine(new Vector2(8, -15), new Vector2(8, -1), _outline, 1);
+        }
+        else
+        {
+            float length = sniper ? 18 : 13;
+            DrawLine(new Vector2(0, -6), new Vector2(length, holding ? -12 : -10), _outline, sniper ? 4 : 3);
+            if (sniper) DrawRect(new Rect2(9, -13, 6, 2), accent);
+        }
         DrawCircle(new Vector2(0, -13), 7, _outline);
         DrawCircle(new Vector2(0, -14), 5.5f, helmet);
-        DrawLine(new Vector2(-3, -16), new Vector2(1, -17), _highlight, 2);
+        if (ranger) DrawArc(new Vector2(0, -14), 5, 2.6f, 5.6f, 10, accent, 3);
+        else if (sniper) DrawLine(new Vector2(-6, -15), new Vector2(7, -15), accent, 3);
+        else DrawLine(new Vector2(-3, -16), new Vector2(1, -17), _highlight, 2);
         DrawRect(new Rect2(1, -12, 5, 3), _outline);
     }
 
     private void DrawZombie(Unit unit, float stride)
     {
+        var type = unit.Definition.Type;
+        bool chubby = type == UnitType.Chubby;
+        bool executive = type == UnitType.Executive;
         float lean = (unit.Id % 3 - 1) * 1.5f;
-        DrawLine(new Vector2(-2, -6), new Vector2(-4 + stride, 0), _zDark, 4);
-        DrawLine(new Vector2(2, -6), new Vector2(4 - stride, 0), _zDark, 4);
+        DrawLine(new Vector2(-2, chubby ? -7 : -6), new Vector2(-4 + stride, 0), _zDark, chubby ? 5 : 4);
+        DrawLine(new Vector2(2, chubby ? -7 : -6), new Vector2(4 - stride, 0), _zDark, chubby ? 5 : 4);
         DrawCircle(new Vector2(lean, -8), 6, _outline);
-        DrawCircle(new Vector2(lean, -8), 4.7f, unit.Assailant ? _zCoat : _roamerCoat);
+        var zombieCoat = DenseZombies.Coat(type, unit.Assailant ? _zCoat : _roamerCoat);
+        DrawCircle(new Vector2(lean, -8), chubby ? 6.5f : 4.8f, zombieCoat);
+        if (executive)
+        {
+            DrawLine(new Vector2(lean - 2, -11), new Vector2(lean + 1, -5), new Color("e4d29a"), 1.4f);
+            DrawCircle(new Vector2(lean + 2, -8), 1.2f, new Color("303b36"));
+        }
         DrawLine(new Vector2(1, -9), new Vector2(10, -7 + stride * 0.4f), _zDark, 4);
         DrawCircle(new Vector2(10, -7 + stride * 0.4f), 2.5f, _zSkin);
-        DrawCircle(new Vector2(2 + lean, -14), 6, _outline);
-        DrawCircle(new Vector2(2 + lean, -14), 4.8f, _zSkin);
+        DrawCircle(new Vector2(2 + lean, -14), chubby ? 7 : 6, _outline);
+        DrawCircle(new Vector2(2 + lean, -14), chubby ? 5.8f : 4.8f, _zSkin);
         DrawLine(new Vector2(3 + lean, -15), new Vector2(6 + lean, -14), _zDark, 2);
         DrawLine(new Vector2(-2, -10), new Vector2(1, -6), _hurt, 1.5f);
     }
