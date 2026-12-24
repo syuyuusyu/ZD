@@ -1,0 +1,450 @@
+using Godot;
+
+public partial class MapHud : Node2D
+{
+    private readonly Font _font = new SystemFont { FontNames = ["PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC"] };
+    private readonly Color _ink = new("101e21ef"), _white = new("f1f6e8"), _lime = new("d2f871");
+    private readonly Color _muted = new("b1c5bd");
+    private MapCamera _camera;
+    private Transform2D _canvas;
+    private bool _hasPointer;
+    private Vector2I? _cell;
+    private Terrain? _terrain;
+    private Rect2? _box;
+    private int _unitCount;
+    private int _selectedCount;
+    private bool _paths;
+    private CommandMode _mode;
+    private int _activeGroup, _groups;
+    private UnitOrder _first, _second;
+    private int _orderCount;
+    private bool _mixed, _holding, _mutedAudio, _assaultBlocked;
+    private int _wave, _waveSize, _seconds, _zombies, _health, _secondHealth, _readyMask, _spawned, _buildingHealth;
+    private DefensePhase _phase;
+    private static readonly Color Warning = new("ff9066");
+    // Keyboard and mouse use the same command slots, regardless of button order.
+    private static readonly (int Slot, string Key, string Label)[] Actions =
+        [(1, "M", "强制移动"), (4, "A", "攻击移动"), (2, "S", "停止"), (5, "H", "坚守"), (3, "B", "建造")];
+    private int _version, _waiting;
+    private double _refused;
+    private string _reason;
+    private int _points;
+    private BuildingDefinition _tool;
+    private CommandResult _placement;
+    private Building _building;
+    private int _progress;
+    private bool _paused;
+    private bool _clearing;
+    private static readonly BuildingDefinition[] Tools =
+        [BuildingDefinition.Headquarters, BuildingDefinition.Wall, BuildingDefinition.Tower];
+    private int _ticks;
+    private double _elapsed;
+    private string _stats = "正在采样";
+    public int LocalPlayer { get; set; }
+
+    public override void _PhysicsProcess(double delta) => _ticks++;
+
+    public override void _Process(double delta)
+    {
+        if (_refused > 0 && (_refused -= delta) <= 0) QueueRedraw();
+        _elapsed += delta;
+        if (_elapsed < 1) return;
+        double fps = Engine.GetFramesPerSecond();
+        double physicsMs = Performance.GetMonitor(Performance.Monitor.TimePhysicsProcess) * 1000;
+        _stats = $"{fps:0} FPS  {1000 / Mathf.Max(1, fps):0.0} ms     {_ticks / _elapsed:0} TPS  {physicsMs:0.00} ms";
+        _elapsed = 0;
+        _ticks = 0;
+        QueueRedraw();
+    }
+
+    public void OnEdit(Vector2I cell, bool accepted)
+    {
+        _reason = "该格已被占用或地形已改变，无法修改";
+        _refused = accepted ? 0 : 1.5;
+        QueueRedraw();
+    }
+
+    public void OnBuild(BuildCommand command, CommandResult result)
+    {
+        _reason = Reason(result);
+        _refused = result == CommandResult.Success ? 0 : 1.5;
+        QueueRedraw();
+    }
+
+    private static string Reason(CommandResult result) => result switch
+    {
+        CommandResult.BadTerrain => "只能在草地建造",
+        CommandResult.Occupied => "占地内有丧尸或建筑",
+        CommandResult.NoExit => "部队让位需要留出通道",
+        CommandResult.Outside => "超出地图范围",
+        CommandResult.InsufficientPoints => "建造点不足",
+        CommandResult.Forbidden => "只能管理自己的建筑",
+        _ => "指令失效，请重新操作"
+    };
+
+    private static string Label(BuildingDefinition definition) => definition.Kind switch
+    {
+        BuildingKind.Headquarters => "指挥中心",
+        BuildingKind.Wall => "围墙",
+        _ => "防御塔"
+    };
+
+    private Rect2 CommandBar => new(GetViewportRect().Size.X / 2 - 276, GetViewportRect().Size.Y - 122, 552, 48);
+    private Rect2 SelectionPanel => new(18, CommandBar.Position.Y, 256, 48);
+    private Rect2 GroupPanel => new(GetViewportRect().Size.X - 274, CommandBar.Position.Y, 256, 48);
+    public bool InCommandBar(Vector2 point) => CommandBar.HasPoint(point) ||
+        (GetViewportRect().Size.X >= 1100 && ((_selectedCount > 0 && SelectionPanel.HasPoint(point)) ||
+            (_groups != 0 && GroupPanel.HasPoint(point))));
+
+    public int GroupAt(Vector2 point)
+    {
+        if (_groups == 0 || GetViewportRect().Size.X < 1100 || !GroupPanel.HasPoint(point)) return 0;
+        float x = point.X - GroupPanel.Position.X - 45;
+        return x < 0 || x >= 9 * 23 ? 0 : 1 + (int)(x / 23);
+    }
+
+    public int BarSlot(Vector2 point, CommandMode mode)
+    {
+        if (!CommandBar.HasPoint(point)) return 0;
+        float x = point.X - CommandBar.Position.X - 120;
+        if (x < 0 || x >= 432) return 0;
+        return mode == CommandMode.Build ? 1 + (int)(x / 144) : Actions[(int)(x / (432f / Actions.Length))].Slot;
+    }
+
+    public void UpdateDefense(UnitWorld world, bool muted)
+    {
+        if (_wave == world.Wave && _seconds == world.SecondsLeft && _phase == world.Phase &&
+            _zombies == world.AssaultCount + world.PendingSpawns && _health == world.BaseHealth &&
+            _assaultBlocked == world.AssaultBlocked && _mutedAudio == muted && _secondHealth == world.SecondBaseHealth && _readyMask == world.ReadyMask) return;
+        _wave = world.Wave;
+        _waveSize = world.WaveSize;
+        _seconds = world.SecondsLeft;
+        _phase = world.Phase;
+        _zombies = world.AssaultCount + world.PendingSpawns;
+        _assaultBlocked = world.AssaultBlocked;
+        _health = world.BaseHealth;
+        _secondHealth = world.SecondBaseHealth;
+        _readyMask = world.ReadyMask;
+        _spawned = world.TotalSpawned + world.PendingSpawns;
+        _mutedAudio = muted;
+        QueueRedraw();
+    }
+
+    public void UpdateCommands(CommandMode mode, UnitWorld world, UnitOrders orders)
+    {
+        int waiting = 0, groups = 0;
+        Unit example = null;
+        bool mixed = false;
+        for (int i = 1; i <= 9; i++)
+            if (orders.GroupCount(i) > 0) groups |= 1 << i;
+        foreach (int id in orders.Selected)
+        {
+            if (!world.Units.TryGetValue(id, out var unit)) continue;
+            if (unit.Waiting) waiting++;
+            if (example != null && (unit.CurrentOrder != example.CurrentOrder || unit.Holding != example.Holding ||
+                unit.Destination != example.Destination || unit.Orders.Count != example.Orders.Count))
+                mixed = true;
+            if (example == null || unit.Orders.Count > example.Orders.Count) example = unit;
+        }
+
+        UnitOrder first = null, second = null;
+        if (example != null)
+            foreach (var order in example.Orders)
+            {
+                if (first == null) first = order;
+                else { second = order; break; }
+            }
+        int count = example?.Orders.Count ?? 0;
+        if (_mode == mode && _activeGroup == orders.ActiveGroup && _groups == groups && _waiting == waiting &&
+            _first == first && _second == second && _orderCount == count && _mixed == mixed && _holding == (example?.Holding ?? false)) return;
+        _holding = example?.Holding ?? false;
+        _mode = mode;
+        _activeGroup = orders.ActiveGroup;
+        _groups = groups;
+        _waiting = waiting;
+        _first = first;
+        _second = second;
+        _orderCount = count;
+        _mixed = mixed;
+        QueueRedraw();
+    }
+
+    public void UpdateBuild(int points, BuildingDefinition tool, CommandResult placement, Building building)
+    {
+        if (_points == points && _tool == tool && _placement == placement && _building == building &&
+            (building == null || (_progress == building.ProgressTicks && _paused == building.Paused &&
+                _clearing == building.Clearing && _buildingHealth == building.Health))) return;
+        _points = points;
+        _tool = tool;
+        _placement = placement;
+        _building = building;
+        _buildingHealth = building?.Health ?? 0;
+        _progress = building?.ProgressTicks ?? 0;
+        _paused = building?.Paused ?? false;
+        _clearing = building?.Clearing ?? false;
+        QueueRedraw();
+    }
+
+    private void DrawCommandBar()
+    {
+        var bar = CommandBar;
+        DrawRect(bar, _ink);
+        float x = bar.Position.X, y = bar.Position.Y;
+        Text(x + 14, y + 30, "建造点", _muted, 14);
+        Text(x + 66, y + 31, _points.ToString(), _lime, 19);
+        bool build = _mode == CommandMode.Build;
+        int count = build ? Tools.Length : Actions.Length;
+        float width = 432f / count;
+        for (int i = 0; i < count; i++)
+        {
+            float left = x + 120 + width * i;
+            bool locked = build && i == 0 && _phase != DefensePhase.Sandbox;
+            bool active = build ? _tool == Tools[i] :
+                (i == 0 && _mode == CommandMode.ForceMove) || (i == 1 && _mode == CommandMode.AttackMove)
+                || (i == 3 && _holding && !_mixed);
+            bool disabled = build ? locked : Actions[i].Slot != 3 && _selectedCount == 0;
+            string key = build ? (i + 1).ToString() : Actions[i].Key;
+            string name = build ? Label(Tools[i]) : Actions[i].Label;
+            DrawRect(new Rect2(left + 2, y + 4, width - 5, 40), active ? _lime : new Color("304343"));
+            bool compact = !build && name.Length > 2;
+            Text(left + (compact ? 7 : 12), y + 30, key, disabled ? _muted : active ? _ink : _lime, 16);
+            Text(left + (compact ? 25 : 34), y + 30, name, disabled ? _muted : active ? _ink : _white, compact ? 13 : 14);
+            if (build) Text(left + 104, y + 30, locked ? "已有" : Tools[i].Cost.ToString(), active ? _ink : _muted, 14);
+        }
+
+        if (GetViewportRect().Size.X < 1100) return;
+        if (_selectedCount > 0)
+        {
+            DrawRect(SelectionPanel, _ink);
+            string group = _activeGroup == 0 ? "" : $"   编队 {_activeGroup}";
+            Text(32, y + 19, $"士兵 × {_selectedCount}{group}", _lime, 14);
+            var current = _holding ? "坚守" : _waiting == _selectedCount ? "等待开路" : OrderLabel(_first);
+            var next = _second == null ? "" : $" → {OrderLabel(_second)}";
+            string rest = _orderCount > 2 ? $" +{_orderCount - 2}" : "";
+            Text(32, y + 39, (_mixed ? "示例  " : "") + current + next + rest, _white, 13);
+        }
+        if (_groups != 0)
+        {
+            float gx = GroupPanel.Position.X;
+            DrawRect(GroupPanel, _ink);
+            Text(gx + 12, y + 29, "编队", _muted, 13);
+            for (int n = 1; n <= 9; n++)
+            {
+                bool active = n == _activeGroup;
+                float nx = gx + 45 + (n - 1) * 23;
+                if (active) DrawRect(new Rect2(nx, y + 10, 20, 28), _lime);
+                Text(nx + 5, y + 29, n.ToString(), active ? _ink :
+                    (_groups & (1 << n)) != 0 ? _white : new Color("607670"), 14);
+            }
+        }
+    }
+
+    private static string OrderLabel(UnitOrder order) => order?.Kind switch
+    {
+        UnitOrderKind.ForceMove => "强制移动",
+        UnitOrderKind.Move => "移动",
+        UnitOrderKind.AttackMove => "攻击移动",
+        _ => "待命"
+    };
+
+    private string Hint()
+    {
+        if (_refused > 0) return _reason;
+        if (_mode == CommandMode.Edit) return "左键  放岩 / 挖岩 / 架桥 / 拆桥      右键 / Esc  退出";
+        if (_mode == CommandMode.ForceMove) return "左键  强制移动    Shift  追加    右键 / Esc  退出";
+        if (_mode == CommandMode.AttackMove) return "左键  攻击移动    Shift  追加    右键 / Esc  退出";
+        if (_mode == CommandMode.Build && _tool == null) return _phase == DefensePhase.Sandbox
+            ? "按 1～3 或点击建筑     右键 / Esc  退出建造" : "2  围墙      3  防御塔       右键 / Esc  退出建造";
+        if (_building != null)
+        {
+            if (LocalPlayer != 0 && _building.OwnerId != LocalPlayer)
+                return $"队友建筑      生命  {_building.Health} / {_building.Definition.MaxHealth}      仅所有者可管理";
+            if (_clearing)
+                return $"{(_paused ? "部队让位中，施工已暂停" : "等待部队让位")}      空格  {(_paused ? "恢复" : "暂停")}      X  取消并退点";
+            if (_building.Definition.Kind == BuildingKind.Headquarters && _phase != DefensePhase.Sandbox)
+                return "保护指挥中心      迎击五波尸潮";
+            if (_building.Complete)
+                return $"生命  {_building.Health} / {_building.Definition.MaxHealth}      Delete  拆除（不退款）";
+            int percent = 100 * _progress / _building.Definition.BuildTicks;
+            return $"施工  {percent}%      空格  {(_paused ? "恢复" : "暂停")}      X  取消并退回 {_building.Definition.Cost} 点";
+        }
+        if (_tool != null)
+        {
+            var action = _cell.HasValue && _placement != CommandResult.Success ? Reason(_placement) : "左键建造";
+            return $"{Label(_tool)}  {_tool.Size} × {_tool.Size}      {action}      右键 / Esc  退出";
+        }
+        return _selectedCount > 0
+            ? "右键  移动    Shift  追加    Ctrl + 1～9  编队    双按定位"
+            : "左键  点选 / 框选      方向键 / 中键  平移      滚轮  缩放";
+    }
+
+    public void UpdateMap(MapCamera camera, Vector2I? cell, Terrain? terrain, int count, int selected, Rect2? box,
+        bool paths, int version)
+    {
+        var canvas = GetViewport().CanvasTransform;
+        if (_camera != null && _cell == cell && _hasPointer == camera.Pointer.HasValue && _canvas == canvas
+            && _box == box && _unitCount == count && _selectedCount == selected && _terrain == terrain
+            && _paths == paths && _version == version)
+            return;
+
+        _paths = paths;
+        _version = version;
+        _unitCount = count;
+        _selectedCount = selected;
+        _box = box;
+        _canvas = canvas;
+        _hasPointer = camera.Pointer.HasValue;
+        _camera = camera;
+        _cell = cell;
+        _terrain = terrain;
+        QueueRedraw();
+    }
+
+    private void Text(float x, float y, string text, Color color, int size = 15) =>
+        DrawString(_font, new Vector2(x, y), text, fontSize: size, modulate: color);
+
+    public override void _Draw()
+    {
+        if (_camera == null) return;
+        var size = GetViewportRect().Size;
+        var projection = _camera.Projection;
+        var accent = _building != null || _terrain is Terrain.Water or Terrain.Rock ? new Color("ffb86b") : _lime;
+        if (_box is Rect2 box)
+        {
+            DrawRect(box, _lime with { A = 0.15f });
+            DrawRect(box, _lime, false, 1.5f);
+        }
+        else if (_tool == null && _cell is Vector2I cell)
+        {
+            Vector2 Project(Vector2 offset) => _canvas * projection.ToWorld((Vector2)cell + offset);
+            Vector2[] corners = [Project(Vector2.Zero), Project(Vector2.Right), Project(Vector2.One), Project(Vector2.Down)];
+            DrawColoredPolygon(corners, accent with { A = 0.4f });
+            Vector2[] outline = [.. corners, corners[0]];
+            DrawPolyline(outline, _ink, 5, true);
+            DrawPolyline(outline, accent, 2.5f, true);
+        }
+
+        if (_phase != DefensePhase.Sandbox) DrawDefense(size);
+        else DrawSandbox(size);
+        DrawCommandBar();
+        DrawStatus(size, projection, accent);
+        if (_phase is DefensePhase.Victory or DefensePhase.Defeat) DrawResult(size);
+    }
+
+    private void DrawDefense(Vector2 size)
+    {
+        float right = size.X - 18;
+        float middle = size.X / 2;
+        DrawRect(new Rect2(18, 18, 252, 60), _ink);
+        int localHealth = LocalPlayer == 2 ? _secondHealth : _health;
+        Text(33, 45, LocalPlayer == 0 ? "指挥中心" : $"P{LocalPlayer} 指挥中心", _white, 16);
+        int max = BuildingDefinition.Headquarters.MaxHealth;
+        var healthColor = localHealth * 3 < max ? Warning : _lime;
+        Text(145, 45, $"{localHealth} / {max}", healthColor, 16);
+        DrawRect(new Rect2(33, 58, 220, 6), new Color("394b46"));
+        DrawRect(new Rect2(33, 58, 220f * localHealth / max, 6), healthColor);
+        bool prep = _phase == DefensePhase.Preparing;
+        string front = (_wave, _camera.Projection.Isometric) switch
+        {
+            (1, true) => "右上", (2, true) => "右下", (3, true) => "左下", (4, true) => "右上、左下",
+            (1, false) => "上方", (2, false) => "右侧", (3, false) => "下方", (4, false) => "上下两侧",
+            _ => "四面"
+        };
+        DrawRect(new Rect2(middle - 209, 18, 418, LocalPlayer == 0 ? 60 : 82), _ink);
+        Text(middle - 192, 43, $"第 {_wave} / 5 波", _white, 17);
+        Text(middle - 87, 43, $"{front}来袭   × {_waveSize}", Warning, 16);
+        Text(middle + 110, 43, prep ? $"备战  {_seconds}s" : $"剩余 {_zombies}", prep ? _lime : Warning, 16);
+        for (int i = 0; i < 5; i++)
+            DrawRect(new Rect2(middle - 191 + i * 18, 58, 14, 5),
+                i < _wave - 1 ? _lime : i == _wave - 1 ? Warning : new Color("51635f"));
+        string hint = prep ? (LocalPlayer == 0 ? "Enter  提前迎战" : "Enter  双方确认后提前迎战")
+            : _assaultBlocked ? (LocalPlayer == 2 ? "进攻受阻，请房主开路" : "进攻受阻   F3 开路")
+            : LocalPlayer == 0 ? "守住指挥中心" : "至少守住一座指挥中心";
+        Text(middle - 87, 66, hint, _assaultBlocked ? Warning : _muted, 13);
+        Text(middle + 110, 66, _mutedAudio ? "V  已静音" : "V  音效开", _muted, 13);
+        if (LocalPlayer != 0)
+        {
+            string Ready(int bit) => !prep ? "" : (_readyMask & bit) != 0 ? "  已确认" : "  未确认";
+            Text(middle - 190, 90, $"P1 房主基地  {_health}{Ready(1)}", _white, 13);
+            Text(middle + 10, 90, $"P2 来宾基地  {_secondHealth}{Ready(2)}", _white, 13);
+        }
+        DrawRect(new Rect2(right - 252, 18, 252, 60), _ink);
+        Text(right - 237, 43, $"士兵  {_selectedCount} / {_unitCount}", _lime, 15);
+        Text(right - 105, 43, _waiting > 0 ? $"待开路  {_waiting}" : $"地图  v{_version}", _muted, 14);
+        Text(right - 237, 65, _stats, _muted, 11);
+        Text(right - 57, 65, LocalPlayer == 0 ? "F2 联机" : "F2 房间", _lime, 12);
+        if (_mode == CommandMode.Edit || _paths)
+        {
+            DrawRect(new Rect2(right - 252, 82, 252, 30), _ink);
+            Text(right - 237, 103, LocalPlayer == 2 ? "仅房主可改图" : _mode == CommandMode.Edit ? "F3   改图中" : "F3   改图", _lime, 13);
+            Text(right - 115, 103, _paths ? "F4   路径开" : "F4   路径", _muted, 13);
+        }
+    }
+
+    private void DrawResult(Vector2 size)
+    {
+        var center = size / 2;
+        bool won = _phase == DefensePhase.Victory;
+        var color = won ? _lime : Warning;
+        DrawRect(new Rect2(Vector2.Zero, size), new Color("060e12a0"));
+        DrawRect(new Rect2(center - new Vector2(200, 94), 400, 188), _ink);
+        DrawRect(new Rect2(center - new Vector2(200, 94), 400, 4), color);
+        Text(center.X - 159, center.Y - 33, won ? "成功抵御五波尸潮" : "指挥中心已陷落", color, 28);
+        Text(center.X - 158, center.Y + 6, $"第 {_wave} 波      尸潮击杀 {_spawned - _zombies}      存活士兵 {_unitCount}", _white);
+        Text(center.X - 158, center.Y + 55, LocalPlayer == 0 ? "按 R 重新开始" : "按 F2 返回房间", _lime, 18);
+    }
+
+    private void DrawSandbox(Vector2 size)
+    {
+        DrawRect(new Rect2(18, 18, 237, 46), _ink);
+        DrawRect(new Rect2(18, 18, 4, 46), _lime);
+        Text(36, 49, "ZD", _lime, 23);
+        Text(82, 47, "湖岸试验区", _white, 16);
+        Text(176, 46, "128 × 128", _muted, 13);
+
+        float right = size.X - 18;
+        if (size.X >= 1030)
+        {
+            float left = (255 + right - 420 - 318) / 2;
+            DrawRect(new Rect2(left, 18, 318, 46), _ink);
+            Text(left + 16, 47, _mode == CommandMode.Edit ? "F3  改图中" : "F3  改图", _mode == CommandMode.Edit ? _lime : _white);
+            Text(left + 108, 47, _paths ? "F4  路径开" : "F4  路径", _paths ? _lime : _white);
+            Text(left + 202, 47, _waiting > 0 ? $"待开路  {_waiting}" : $"地图  v{_version}",
+                _waiting > 0 ? new Color("ffb86b") : _muted);
+        }
+        DrawRect(new Rect2(right - 420, 18, 420, 46), _ink);
+        Text(right - 404, 46, _stats, _white, 14);
+        Text(right - 137, 46, $"选中  {_selectedCount} / {_unitCount}", _lime, 15);
+        Text(18, 75, LocalPlayer == 0 ? "F2 联机" : "F2 房间", _lime, 12);
+
+    }
+
+    private void DrawStatus(Vector2 size, MapProjection projection, Color accent)
+    {
+        float right = size.X - 18;
+        float y = size.Y - 64;
+        DrawRect(new Rect2(18, y, 256, 46), _ink);
+        var label = _building != null ? $"{Label(_building.Definition)}  P{_building.OwnerId}" : _terrain switch
+        {
+            Terrain.Grass => "草地   可通行",
+            Terrain.Water => "水面   不可通行",
+            Terrain.Bridge => "桥梁   减速通行",
+            Terrain.Rock => "岩石   不可通行",
+            _ => _camera.Pointer is Vector2 mouse && !InCommandBar(mouse) ? "地图外" : "移动鼠标查看"
+        };
+        DrawCircle(new Vector2(37, y + 23), 5, _cell.HasValue ? accent : _muted);
+        Text(52, y + 29, label, accent);
+        Text(172, y + 29, _cell?.ToString() ?? "—", _white);
+
+        if (size.X >= 990)
+        {
+            float x = size.X / 2 - 210;
+            DrawRect(new Rect2(x, y, 452, 46), _ink);
+            Text(x + 16, y + 29, Hint(), _refused > 0 ? new Color("ffb86b") : _white);
+        }
+        DrawRect(new Rect2(right - 206, y, 206, 46), _ink);
+        Text(right - 190, y + 29, "Tab", _lime);
+        Text(right - 147, y + 29, projection.Isometric ? "等距视角" : "正俯视角", _white);
+        Text(right - 70, y + 29, _camera.Zoom.X.ToString("0%"), _muted);
+    }
+}

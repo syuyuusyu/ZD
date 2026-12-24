@@ -1,0 +1,26 @@
+[gd_scene format=3]
+
+[ext_resource type="Script" path="res://scenes/game/Main.cs" id="1_main"]
+[ext_resource type="Script" path="res://src/Input/MapCamera.cs" id="2_camera"]
+[ext_resource type="Script" path="res://src/Presentation/MapHud.cs" id="3_hud"]
+[ext_resource type="Script" path="res://src/Presentation/UnitView.cs" id="4_units"]
+[ext_resource type="Script" path="res://src/Presentation/BuildingView.cs" id="5_buildings"]
+
+[node name="Main" type="Node2D"]
+script = ExtResource("1_main")
+
+[node name="Terrain" type="MeshInstance2D" parent="."]
+
+[node name="Buildings" type="Node2D" parent="."]
+script = ExtResource("5_buildings")
+
+[node name="Units" type="Node2D" parent="."]
+script = ExtResource("4_units")
+
+[node name="Camera" type="Camera2D" parent="."]
+script = ExtResource("2_camera")
+
+[node name="Overlay" type="CanvasLayer" parent="."]
+
+[node name="Hud" type="Node2D" parent="Overlay"]
+script = ExtResource("3_hud")

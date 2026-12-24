@@ -1,0 +1,19 @@
+# Godot 4+ specific ignores
+.godot/
+/android/
+
+# .NET build output and local editor settings
+bin/
+obj/
+.vs/
+.idea/
+*.user
+*.suo
+.DS_Store
+
+# Local tools and credentials
+/.mcp.json
+/.codegraph/
+.env
+.env.local
+export_credentials.cfg

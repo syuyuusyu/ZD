@@ -1,0 +1,267 @@
+using Godot;
+using System;
+using System.Collections.Generic;
+
+public sealed class GridNavigation
+{
+    private const int CellCount = TestMap.Size * TestMap.Size;
+    private static readonly Vector2I[] Directions =
+    {
+        new(0, -1), new(1, 0), new(0, 1), new(-1, 0),
+        new(1, -1), new(1, 1), new(-1, 1), new(-1, -1)
+    };
+
+    private readonly TestMap _map;
+    private readonly int[] _regions = new int[CellCount];
+    private int _regionVersion = -1;
+    private readonly int[] _entryCosts = new int[CellCount];
+    private int _costVersion = -1;
+    private bool _terrainOnly;
+
+    public GridNavigation(TestMap map) => _map = map;
+
+    // With corner cutting forbidden, every legal diagonal also has a cardinal route.
+    public int Region(Vector2I cell)
+    {
+        if (!_map.IsWalkable(cell)) return 0;
+        if (_regionVersion != _map.Version)
+        {
+            Array.Clear(_regions);
+            _regionVersion = _map.Version;
+        }
+        int index = CellIndex(cell);
+        if (_regions[index] != 0) return _regions[index];
+
+        int region = index + 1;
+        var queue = new Queue<Vector2I>();
+        _regions[index] = region;
+        queue.Enqueue(cell);
+        while (queue.TryDequeue(out var current))
+        {
+            for (int i = 0; i < 4; i++)
+            {
+                var next = current + Directions[i];
+                if (!_map.IsWalkable(next) || _regions[CellIndex(next)] != 0) continue;
+                _regions[CellIndex(next)] = region;
+                queue.Enqueue(next);
+            }
+        }
+        return region;
+    }
+
+    public Vector2 ClosestReachable(Vector2 from, Vector2 target)
+    {
+        int region = Region((Vector2I)from);
+        if (Region((Vector2I)target) == region) return target;
+
+        // Keep the stop inside the walkable cell, even along a blocked edge.
+        var best = from;
+        float distance = from.DistanceSquaredTo(target);
+        for (int i = 0; i < _regions.Length; i++)
+        {
+            if (_regions[i] != region) continue;
+            Vector2 cell = IndexCell(i);
+            var point = target.Clamp(cell + Vector2.One * 0.25f, cell + Vector2.One * 0.75f);
+            float d = point.DistanceSquaredTo(target);
+            if (d < distance || (d == distance && point.DistanceSquaredTo(from) < best.DistanceSquaredTo(from)))
+            {
+                distance = d;
+                best = point;
+            }
+        }
+        return best;
+    }
+
+    public List<Vector2I> FindPath(Vector2I start, Vector2I goal)
+    {
+        if (!_map.IsWalkable(start) || !_map.IsWalkable(goal))
+            return null;
+        if (start == goal)
+            return new();
+
+        var costs = new int[CellCount];
+        Array.Fill(costs, int.MaxValue);
+        var parents = new int[CellCount];
+        var frontier = new PriorityQueue<Vector2I, (int Total, int Remaining, int Index)>();
+        int startIndex = CellIndex(start);
+        int goalIndex = CellIndex(goal);
+        int heuristic = Estimate(start, goal);
+        costs[startIndex] = 0;
+        frontier.Enqueue(start, (heuristic, heuristic, startIndex));
+
+        while (frontier.TryDequeue(out var current, out var priority))
+        {
+            int index = CellIndex(current);
+            if (priority.Total != costs[index] + priority.Remaining)
+                continue;
+
+            if (current == goal)
+            {
+                var path = new List<Vector2I>();
+                for (int i = goalIndex; i != startIndex; i = parents[i])
+                    path.Add(IndexCell(i));
+                path.Reverse();
+                return path;
+            }
+
+            foreach (var direction in Directions)
+            {
+                if (!CanStep(current, direction))
+                    continue;
+
+                var next = current + direction;
+                int nextIndex = CellIndex(next);
+                int cost = costs[index] + StepCost(_map.Cost(next), direction);
+                if (cost >= costs[nextIndex])
+                    continue;
+
+                costs[nextIndex] = cost;
+                parents[nextIndex] = index;
+                heuristic = Estimate(next, goal);
+                frontier.Enqueue(next, (cost + heuristic, heuristic, nextIndex));
+            }
+        }
+
+        return null;
+    }
+
+    public FlowField BuildFlow(Vector2I goal, bool assault = false)
+    {
+        var nextCells = new int[CellCount];
+        Array.Fill(nextCells, -1);
+        if (!Passable(goal, false, assault)) return new FlowField(nextCells);
+
+        // A reverse search touches the same terrain repeatedly. Share the read-only
+        // cell costs between goals until the appropriate walkability version changes.
+        int version = assault ? _map.TerrainVersion : _map.Version;
+        if (_costVersion != version || _terrainOnly != assault)
+        {
+            for (int i = 0; i < CellCount; i++)
+                _entryCosts[i] = assault ? _map.TerrainCost(IndexCell(i)) : _map.Cost(IndexCell(i));
+            _terrainOnly = assault;
+            _costVersion = version;
+        }
+        var costs = new int[CellCount];
+        Array.Fill(costs, int.MaxValue);
+        // A scalar priority preserves the original lexicographic (cost, index) tie-break.
+        var frontier = new PriorityQueue<int, long>();
+        int goalIndex = CellIndex(goal);
+        costs[goalIndex] = 0;
+        nextCells[goalIndex] = goalIndex;
+        frontier.Enqueue(goalIndex, goalIndex);
+
+        while (frontier.TryDequeue(out int index, out long priority))
+        {
+            if (priority / CellCount != costs[index]) continue;
+            var current = IndexCell(index);
+            foreach (var direction in Directions)
+            {
+                var predecessor = current + direction;
+                if (!TestMap.Contains(predecessor)) continue;
+                int predecessorIndex = CellIndex(predecessor);
+                if (_entryCosts[predecessorIndex] == int.MaxValue) continue;
+                if (direction.X != 0 && direction.Y != 0 &&
+                    (_entryCosts[index + direction.X] == int.MaxValue ||
+                     _entryCosts[index + direction.Y * TestMap.Size] == int.MaxValue)) continue;
+                // A reverse edge charges the terrain entered by the forward move.
+                int cost = costs[index] + StepCost(_entryCosts[index], direction);
+                if (cost >= costs[predecessorIndex])
+                    continue;
+
+                costs[predecessorIndex] = cost;
+                nextCells[predecessorIndex] = index;
+                frontier.Enqueue(predecessorIndex, (long)cost * CellCount + predecessorIndex);
+            }
+        }
+
+        return new FlowField(nextCells, assault ? costs : null);
+    }
+
+    public bool Clear(Vector2 from, Vector2 to, bool grassOnly = false)
+    {
+        if (!InBounds(from) || !InBounds(to))
+            return false;
+
+        var cell = new Vector2I(Mathf.FloorToInt(from.X), Mathf.FloorToInt(from.Y));
+        var goal = new Vector2I(Mathf.FloorToInt(to.X), Mathf.FloorToInt(to.Y));
+        if (!Passable(cell, grassOnly) || !Passable(goal, grassOnly))
+            return false;
+
+        double dx = (double)to.X - from.X;
+        double dy = (double)to.Y - from.Y;
+        int stepX = Math.Sign(dx);
+        int stepY = Math.Sign(dy);
+        double absX = Math.Abs(dx);
+        double absY = Math.Abs(dy);
+
+        while (cell != goal)
+        {
+            // Compare the next boundary crossing times by cross multiplication. An axis
+            // already in the goal cell must not advance past an endpoint on a grid line.
+            double crossX = cell.X == goal.X ? double.PositiveInfinity :
+                Math.Abs((double)cell.X + (stepX > 0 ? 1 : 0) - from.X) * absY;
+            double crossY = cell.Y == goal.Y ? double.PositiveInfinity :
+                Math.Abs((double)cell.Y + (stepY > 0 ? 1 : 0) - from.Y) * absX;
+            var direction = new Vector2I(crossX <= crossY ? stepX : 0,
+                crossY <= crossX ? stepY : 0);
+
+            if (!CanStep(cell, direction, grassOnly))
+                return false;
+            cell += direction;
+        }
+
+        return true;
+    }
+
+    private bool CanStep(Vector2I from, Vector2I direction, bool grassOnly = false)
+    {
+        if (!Passable(from + direction, grassOnly))
+            return false;
+        return direction.X == 0 || direction.Y == 0 ||
+            (Passable(from + new Vector2I(direction.X, 0), grassOnly) &&
+             Passable(from + new Vector2I(0, direction.Y), grassOnly));
+    }
+
+    private bool Passable(Vector2I cell, bool grassOnly, bool terrainOnly = false) =>
+        (terrainOnly ? _map.TerrainCost(cell) != int.MaxValue : _map.IsWalkable(cell)) && (!grassOnly || _map[cell] == Terrain.Grass);
+
+    private static bool InBounds(Vector2 point) =>
+        point.X >= 0 && point.X < TestMap.Size &&
+        point.Y >= 0 && point.Y < TestMap.Size;
+
+    private static int StepCost(int terrainCost, Vector2I direction) =>
+        direction.X != 0 && direction.Y != 0 ? (terrainCost * 14 + 5) / 10 : terrainCost;
+
+    private static int Estimate(Vector2I from, Vector2I to)
+    {
+        int dx = Math.Abs(from.X - to.X);
+        int dy = Math.Abs(from.Y - to.Y);
+        return 10 * Math.Max(dx, dy) + 4 * Math.Min(dx, dy);
+    }
+
+    internal static int CellIndex(Vector2I cell) => cell.Y * TestMap.Size + cell.X;
+
+    internal static Vector2I IndexCell(int index) => new(index % TestMap.Size, index / TestMap.Size);
+}
+
+public sealed class FlowField
+{
+    private readonly int[] _nextCells;
+
+    private readonly int[] _assaultCosts;
+
+    internal FlowField(int[] nextCells, int[] assaultCosts = null)
+    {
+        _nextCells = nextCells;
+        _assaultCosts = assaultCosts;
+    }
+
+    internal int CostToGoal(Vector2I cell) =>
+        _assaultCosts != null && Reachable(cell) ? _assaultCosts[GridNavigation.CellIndex(cell)] : int.MaxValue;
+
+    public Vector2I? Next(Vector2I cell) => Reachable(cell) ?
+        GridNavigation.IndexCell(_nextCells[GridNavigation.CellIndex(cell)]) : null;
+
+    public bool Reachable(Vector2I cell) =>
+        TestMap.Contains(cell) && _nextCells[GridNavigation.CellIndex(cell)] >= 0;
+}
