@@ -64,6 +64,8 @@ public partial class RosterTests : Node
         Check(chubby != null && chubby.IsZombie && chubby.MaxHealth == 500 && chubby.MoveSpeed == 1.75f &&
               chubby.Weapon.Damage == 40 && chubby.Weapon.AttackTicks == 20 &&
               chubby.Weapon.AttackRange == 0.7f, "Chubby definition");
+        Check(new[] { walker, runner, executive, chubby }.All(z => z.Weapon.WindupTicks == 5),
+            "Zombie melee windup duration");
         Check(UnitDefinition.For((UnitType)255) == null, "Unknown definition was registered");
     }
 
@@ -117,13 +119,14 @@ public partial class RosterTests : Node
         static Unit Target(UnitType type)
         {
             var world = new UnitWorld(new TestMap());
+            world.Enqueue(new BuildCommand(1, 1, BuildAction.Place, BuildingKind.Wall, new Vector2I(70, 82)));
+            world.Step();
             var zombie = world.SpawnZombie(new Vector2(64.5f, 82.5f), type: type);
-            world.Spawn(1, new Vector2(70, 82.5f));
             world.Step();
             return zombie;
         }
-        Check(Target(UnitType.Runner).TargetId != 0, "Six-tile sight failed to acquire a target");
-        Check(Target(UnitType.Chubby).TargetId == 0, "Five-tile sight acquired a distant target");
+        Check(Target(UnitType.Runner).TargetId != 0, "Six-tile sight failed to acquire a building");
+        Check(Target(UnitType.Chubby).TargetId == 0, "Five-tile sight acquired a distant building");
     }
 
     private static (int Noise, int Health, int HealthHundredths) Fire(UnitType type, Vector2 targetPosition)

@@ -66,8 +66,10 @@ internal sealed class BenchmarkScenario
                 for (int i = 0; i < BuildingDefinition.Headquarters.BuildTicks; i++) World.Step();
                 if (World.Buildings.Count != bases.Length) throw new Exception("Missing benchmark HQ");
             }
-            bool front = name.StartsWith("front");
-            if (front)
+            bool heavy = name == "heavy10000";
+            bool front = heavy || name.StartsWith("front");
+            if (heavy) World.SpawnSingleDefenders(true);
+            else if (front)
                 for (int i = 0; i < 100; i++)
                     World.Spawn(1, new Vector2(60.1f + i % 10 * 0.76f, 60.1f + i / 10 * 0.76f),
                         UnitWorld.DefenderInRow(i / 10));
@@ -138,7 +140,8 @@ internal sealed class BenchmarkScenario
             int retained = _victims.Count(w => w.TryGetTarget(out _));
             if (retained != 0) throw new Exception($"Retained {retained} dead units");
         }
-        if (Name.StartsWith("front") && (World.Buildings.Count == 0 || (ticks >= 120 && Shots == 0)))
+        if ((Name.StartsWith("front") || Name == "heavy10000") &&
+            (World.Buildings.Count == 0 || (ticks >= 120 && Shots == 0)))
             throw new Exception("Sustained march lost its target or did not reach the defenders");
         if (Name == "towers" && Shots < 100)
             throw new Exception("Tower fixture failed");
@@ -155,6 +158,11 @@ internal sealed class BenchmarkScenario
         {
             if (!Map.IsWalkable((Vector2I)u.Position)) throw new Exception("Unit inside obstacle");
             Mix(u.Id); Mix(u.Definition.Id); Mix(u.HealthHundredths); Mix(u.TargetId); Mix((int)u.State);
+            if (Name == "heavy10000")
+            {
+                Mix(u.Experience); Mix(u.NextAttackTick); Mix(u.MeleeMode ? 1 : 0);
+                Mix(u.BurnUntilTick); Mix(u.NextBurnTick); Mix(u.BurnSourceId); Mix(u.RegenAtTick);
+            }
             Mix(BitConverter.SingleToInt32Bits(u.Position.X)); Mix(BitConverter.SingleToInt32Bits(u.Position.Y));
         }
         foreach (var b in World.Buildings.Values) { Mix(b.Id); Mix(b.Health); }

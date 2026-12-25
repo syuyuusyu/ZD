@@ -20,7 +20,7 @@ public sealed partial class UnitWorld
     }
 
     internal bool BenchmarkCanSee(Building tower, Vector2 point) =>
-        CanFireThrough(tower.Center, point, tower.Id);
+        CanFireThrough(tower.Center, point, tower.Id, blocksOnWalls: false);
 }
 
 internal static class BenchmarkBattle

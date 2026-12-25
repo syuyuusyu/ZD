@@ -10,6 +10,8 @@ public sealed partial class UnitWorld
     private const int MaxSnapshotOrders = 100_000;
     private const int MaxSnapshotEvents = 1_000_000;
     private const int MapCells = TestMap.Size * TestMap.Size;
+    private const byte MeleeFlag = 1 << 6;
+    private const byte BurnFlag = 1 << 7;
 
     // Scratch storage for the host's canonical order and the client's entity reconciliation.
     private readonly List<Unit> _snapshotUnits = new();
@@ -225,18 +227,27 @@ public sealed partial class UnitWorld
         writer.Write((byte)unit.Definition.Type);
         bool moved = unit.Position != unit.PreviousPosition;
         writer.Write((byte)(((int)unit.State << 3) | (moved ? 1 : 0) |
-            (unit.Holding ? 2 : 0) | (unit.Assailant ? 4 : 0)));
+            (unit.Holding ? 2 : 0) | (unit.Assailant ? 4 : 0) |
+            (unit.MeleeMode ? MeleeFlag : 0) | (unit.Burning ? BurnFlag : 0)));
         writer.Write7BitEncodedInt(unit.HealthHundredths);
         WritePoint(writer, unit.Position);
         if (moved) WritePoint(writer, unit.PreviousPosition);
         writer.Write7BitEncodedInt(unit.TargetId);
         writer.Write7BitEncodedInt(unit.NextAttackTick);
+        if (unit.Burning)
+        {
+            writer.Write7BitEncodedInt(unit.BurnSourceId);
+            writer.Write7BitEncodedInt(unit.NextBurnTick);
+            writer.Write7BitEncodedInt(unit.BurnUntilTick);
+        }
 
         if (unit.IsZombie)
         {
             WriteZombie(writer, unit);
             return;
         }
+        writer.Write7BitEncodedInt(unit.Experience);
+        writer.Write7BitEncodedInt(unit.RegenAtTick);
         writer.Write7BitEncodedInt(unit.RouteVersion);
         WritePoint(writer, unit.Slot);
         WritePoint(writer, unit.FormationCenter);
@@ -261,9 +272,12 @@ public sealed partial class UnitWorld
             if (definition == null || definition.IsZombie != (owner == 0))
                 throw new InvalidDataException("Unknown unit type or incompatible owner.");
             byte flags = reader.ReadByte();
-            var state = (ZombieState)(flags >> 3);
+            var state = (ZombieState)((flags >> 3) & 7);
             bool assault = (flags & 4) != 0;
-            if ((flags >> 3) > (int)ZombieState.Assault || (owner != 0 && assault) || _buildings.ContainsKey(id))
+            bool melee = (flags & MeleeFlag) != 0;
+            if (state > ZombieState.Windup || (owner != 0 && (assault || state == ZombieState.Windup)) ||
+                (melee && definition.SecondaryWeapon == null) ||
+                (assault && definition.InitialMapOnly) || _buildings.ContainsKey(id))
                 throw new InvalidDataException("Invalid unit.");
             int health = ReadNumber(reader, definition.MaxHealth * 100);
             if (health == 0) throw new InvalidDataException("Dead unit in active roster.");
@@ -292,6 +306,16 @@ public sealed partial class UnitWorld
             unit.State = state;
             unit.TargetId = ReadNumber(reader, _lastEntityId);
             unit.NextAttackTick = ReadNumber(reader);
+            unit.MeleeMode = melee;
+            if ((flags & BurnFlag) != 0)
+            {
+                unit.BurnSourceId = ReadNumber(reader, _lastEntityId);
+                unit.NextBurnTick = ReadNumber(reader);
+                unit.BurnUntilTick = ReadNumber(reader);
+                if (unit.BurnSourceId == 0 || unit.NextBurnTick <= Tick || unit.NextBurnTick > unit.BurnUntilTick)
+                    throw new InvalidDataException("Invalid burn state.");
+            }
+            else unit.BurnSourceId = unit.NextBurnTick = unit.BurnUntilTick = 0;
             if (unit.IsZombie)
             {
                 ZombieCount++;
@@ -299,6 +323,8 @@ public sealed partial class UnitWorld
                 ReadZombie(reader, unit);
                 continue;
             }
+            unit.Experience = ReadNumber(reader, definition.VeteranThreshold);
+            unit.RegenAtTick = ReadNumber(reader);
             unit.RouteVersion = ReadVersion(reader);
             unit.Slot = ReadPoint(reader);
             unit.FormationCenter = ReadPoint(reader);

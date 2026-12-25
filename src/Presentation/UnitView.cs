@@ -22,13 +22,16 @@ public partial class UnitView : Node2D
     private readonly Color _zSkin = new("a4af70"), _zCoat = new("746749"), _zDark = new("454b35");
     private readonly Color _roamerCoat = new("883e60");
     private readonly Color _flash = new("ffe7a0"), _hurt = new("ff7054");
+    private readonly Color _flame = new("ff8b35"), _rocket = new("d2b36b"), _mech = new("85bac1");
+    private readonly Color _mutant = new("9ac76a"), _burning = new("ff552b"), _veteran = new("f4d46a");
     private DenseZombies _denseZombies;
     public int LocalPlayer { get; set; }
     private ulong _snapshotFrame;
 
-    private sealed class Effect(CombatEvent data, float duration)
+    private sealed class Effect(CombatEvent data, WeaponDefinition weapon, float duration)
     {
         public readonly CombatEvent Data = data;
+        public readonly WeaponDefinition Weapon = weapon;
         public readonly float Duration = duration;
         public float Remaining = duration;
     }
@@ -49,7 +52,9 @@ public partial class UnitView : Node2D
                 _ => 0
             };
             // Bound presentation work during simultaneous combat.
-            if (duration > 0 && _effects.Count < 512) _effects.Add(new Effect(e, duration));
+            WeaponDefinition weapon = e.Kind == CombatEventKind.Shot && _world.Units.TryGetValue(e.SourceId, out var shooter)
+                ? shooter.Weapon : null;
+            if (duration > 0 && _effects.Count < 512) _effects.Add(new Effect(e, weapon, duration));
         }
     }
     public bool ShowPaths { get; set; }
@@ -167,13 +172,17 @@ public partial class UnitView : Node2D
                 continue;
             }
             var velocity = projection.ToWorld(unit.Position - unit.PreviousPosition);
-            float facing = velocity.X < 0 ? -1 : 1;
+            float facingX = unit.State is ZombieState.Windup or ZombieState.Attack
+                ? projection.ToWorld(unit.Approach - unit.Position).X : velocity.X;
+            float facing = facingX < 0 ? -1 : 1;
             float stride = velocity.IsZeroApprox() ? 0 : Mathf.Sin((_world.Tick + unit.Id) * 0.9f) * 2;
             if (dense && unit.IsZombie)
             {
                 _denseZombies ??= new DenseZombies(_shadow, _zCoat, _roamerCoat, _zSkin, _zDark);
-                DrawMesh(_denseZombies.Get(unit.Definition.Type, unit.Assailant, Mathf.RoundToInt(stride) + 2, facing < 0), null,
+                DrawMesh(_denseZombies.Get(unit.Definition.Type, unit.Assailant, Mathf.RoundToInt(stride) + 2, facing < 0,
+                    unit.State == ZombieState.Windup), null,
                     new Transform2D(new Vector2(facing, 0), Vector2.Down, feet));
+                if (unit.Burning) DrawCircle(feet + Vector2.Up * 16, 3, _flame);
                 continue;
             }
             DrawSetTransform(feet, 0, new Vector2(1, 0.52f));
@@ -184,6 +193,17 @@ public partial class UnitView : Node2D
             DrawSetTransform(feet, 0, new Vector2(facing, 1));
             if (unit.IsZombie) DrawZombie(unit, stride);
             else DrawSoldier(stride, unit.Holding, unit);
+            if (unit.Burning)
+            {
+                DrawLine(new Vector2(-5, -13), new Vector2(-7, -19), _burning, 2);
+                DrawLine(new Vector2(2, -16), new Vector2(4, -22), _flame, 2);
+                DrawCircle(new Vector2(5, -17), 1.5f, _veteran);
+            }
+            if (!unit.IsZombie && unit.Veteran)
+            {
+                DrawCircle(new Vector2(-7, -21), 2.2f, _veteran);
+                DrawLine(new Vector2(-7, -21), new Vector2(-4, -21), _outline, 1);
+            }
             DrawSetTransform(Vector2.Zero, 0, Vector2.One);
             if ((!dense && unit.Health < unit.Definition.MaxHealth) || selected)
             {
@@ -209,14 +229,59 @@ public partial class UnitView : Node2D
         var helmet = SoldierColor(unit);
         bool ranger = unit.Definition.Type == UnitType.Ranger;
         bool sniper = unit.Definition.Type == UnitType.Sniper;
+        bool flamer = unit.Definition.Type == UnitType.Flamer;
+        bool rocket = unit.Definition.Type == UnitType.RocketTrooper;
+        bool mech = unit.Definition.Type == UnitType.Mech;
+        bool mutant = unit.Definition.Type == UnitType.Mutant;
         Color accent = sniper ? new Color("b9d481") : ranger ? new Color("d2b36b") : _highlight;
+        if (flamer) accent = _flame;
+        else if (rocket) accent = _rocket;
+        else if (mech) accent = _mech;
+        else if (mutant) accent = _mutant;
+        if (mutant)
+        {
+            DrawLine(new Vector2(-3, -8), new Vector2(-5 + stride, 0), _outline, 5);
+            DrawLine(new Vector2(3, -8), new Vector2(4 - stride, 0), _outline, 5);
+            DrawCircle(new Vector2(0, -8), 8, _outline);
+            DrawCircle(new Vector2(0, -8), 6.5f, jacket);
+            DrawLine(new Vector2(-3, -10), new Vector2(-8, -14), _mutant, 3);
+            DrawLine(new Vector2(3, -10), new Vector2(8, -15), _mutant, 3);
+            DrawLine(new Vector2(-8, -14), new Vector2(-10, -17), _outline, 2);
+            DrawLine(new Vector2(8, -15), new Vector2(10, -18), _outline, 2);
+            DrawCircle(new Vector2(1, -14), 6, _outline);
+            DrawCircle(new Vector2(1, -14), 4.5f, _mutant);
+            DrawLine(new Vector2(3, -15), new Vector2(6, -14), _burning, 2);
+            return;
+        }
         DrawLine(new Vector2(-2, -6), new Vector2(-3 + stride, 0), _outline, 4);
         DrawLine(new Vector2(2, -6), new Vector2(3 - stride, 0), _outline, 4);
-        DrawCircle(new Vector2(0, -7), 6, _outline);
-        DrawCircle(new Vector2(0, -7), 4.5f, jacket);
+        DrawCircle(new Vector2(0, -7), mech ? 8 : 6, _outline);
+        DrawCircle(new Vector2(0, -7), mech ? 6.5f : 4.5f, mech ? _mech : jacket);
         DrawRect(new Rect2(-5, -10, 3, 6), _outline);
         DrawRect(new Rect2(-4, -9, 2, 4), accent);
-        if (ranger)
+        if (flamer)
+        {
+            // A square fuel pack and forward nozzle distinguish the short-range specialist.
+            DrawRect(new Rect2(-10, -17, 7, 11), _outline);
+            DrawRect(new Rect2(-9, -16, 5, 8), _flame);
+            DrawLine(new Vector2(1, -8), new Vector2(11, -10), _outline, 4);
+            DrawLine(new Vector2(8, -10), new Vector2(14, -10), _flame, 3);
+        }
+        else if (rocket)
+        {
+            DrawLine(new Vector2(-2, -9), new Vector2(12, -16), _outline, 6);
+            DrawLine(new Vector2(-1, -9), new Vector2(11, -15), _rocket, 3);
+            DrawLine(new Vector2(8, -17), new Vector2(13, -14), _outline, 2);
+        }
+        else if (mech)
+        {
+            DrawRect(new Rect2(-8, -14, 16, 11), _outline);
+            DrawRect(new Rect2(-6, -13, 12, 8), jacket);
+            DrawRect(new Rect2(-10, -16, 5, 6), _outline);
+            DrawRect(new Rect2(5, -16, 5, 6), _outline);
+            DrawRect(new Rect2(7, -12, 5, 3), _flash);
+        }
+        else if (ranger)
         {
             // The gold bow stays readable beside the team's blue or orange jacket.
             DrawArc(new Vector2(4, -8), 8, -1.1f, 1.1f, 8, accent, 2);
@@ -228,8 +293,8 @@ public partial class UnitView : Node2D
             DrawLine(new Vector2(0, -6), new Vector2(length, holding ? -12 : -10), _outline, sniper ? 4 : 3);
             if (sniper) DrawRect(new Rect2(9, -13, 6, 2), accent);
         }
-        DrawCircle(new Vector2(0, -13), 7, _outline);
-        DrawCircle(new Vector2(0, -14), 5.5f, helmet);
+        DrawCircle(new Vector2(0, -13), mech ? 7.5f : 7, _outline);
+        DrawCircle(new Vector2(0, -14), mech ? 6.2f : 5.5f, mech ? _mech : helmet);
         if (ranger) DrawArc(new Vector2(0, -14), 5, 2.6f, 5.6f, 10, accent, 3);
         else if (sniper) DrawLine(new Vector2(-6, -15), new Vector2(7, -15), accent, 3);
         else DrawLine(new Vector2(-3, -16), new Vector2(1, -17), _highlight, 2);
@@ -241,6 +306,7 @@ public partial class UnitView : Node2D
         var type = unit.Definition.Type;
         bool chubby = type == UnitType.Chubby;
         bool executive = type == UnitType.Executive;
+        bool windup = unit.State == ZombieState.Windup;
         float lean = (unit.Id % 3 - 1) * 1.5f;
         DrawLine(new Vector2(-2, chubby ? -7 : -6), new Vector2(-4 + stride, 0), _zDark, chubby ? 5 : 4);
         DrawLine(new Vector2(2, chubby ? -7 : -6), new Vector2(4 - stride, 0), _zDark, chubby ? 5 : 4);
@@ -252,8 +318,9 @@ public partial class UnitView : Node2D
             DrawLine(new Vector2(lean - 2, -11), new Vector2(lean + 1, -5), new Color("e4d29a"), 1.4f);
             DrawCircle(new Vector2(lean + 2, -8), 1.2f, new Color("303b36"));
         }
-        DrawLine(new Vector2(1, -9), new Vector2(10, -7 + stride * 0.4f), _zDark, 4);
-        DrawCircle(new Vector2(10, -7 + stride * 0.4f), 2.5f, _zSkin);
+        var armEnd = windup ? new Vector2(8, -18) : new Vector2(10, -7 + stride * 0.4f);
+        DrawLine(new Vector2(1, -9), armEnd, _zDark, 4);
+        DrawCircle(armEnd, 2.5f, _zSkin);
         DrawCircle(new Vector2(2 + lean, -14), chubby ? 7 : 6, _outline);
         DrawCircle(new Vector2(2 + lean, -14), chubby ? 5.8f : 4.8f, _zSkin);
         DrawLine(new Vector2(3 + lean, -15), new Vector2(6 + lean, -14), _zDark, 2);
@@ -272,8 +339,24 @@ public partial class UnitView : Node2D
             switch (e.Kind)
             {
                 case CombatEventKind.Shot:
-                    DrawLine(from + Vector2.Up * 12, to + Vector2.Up * 9, _flash with { A = life }, 2, true);
-                    DrawCircle(from + Vector2.Up * 12, 3 * life, _flash);
+                    var weapon = effect.Weapon;
+                    var shotFrom = from + Vector2.Up * 12;
+                    var shotTo = to + Vector2.Up * 9;
+                    if (weapon?.Shape == AttackShape.Cone)
+                    {
+                        DrawAttackArc(projection, e.From, e.To, weapon.Radius, weapon.ArcDegrees, life, _flame);
+                    }
+                    else if (weapon?.Shape == AttackShape.Circle)
+                    {
+                        DrawAttackCircle(projection, e.To, weapon.Radius, life, _rocket);
+                        DrawCircle(shotTo, 3 * life, _flash with { A = life });
+                    }
+                    else
+                    {
+                        var color = weapon?.DamageType == DamageType.Fire ? _flame : _flash;
+                        DrawLine(shotFrom, shotTo, color with { A = life }, weapon?.DamageType == DamageType.Fire ? 3 : 2, true);
+                        DrawCircle(shotFrom, 3 * life, color with { A = life });
+                    }
                     break;
                 case CombatEventKind.Damage:
                     DrawArc(to + Vector2.Up * 9, 5 + (1 - life) * 8, 0, Mathf.Tau, 16,
@@ -288,6 +371,42 @@ public partial class UnitView : Node2D
                         _flash with { A = life * 0.55f }, 1.5f, true);
                     break;
             }
+        }
+    }
+
+    private void DrawAttackArc(MapProjection projection, Vector2 from, Vector2 to,
+        float radius, float arcDegrees, float life, Color color)
+    {
+        Vector2 origin = projection.ToWorld(from) + Vector2.Up * 12;
+        Vector2 direction = to - from;
+        float angle = direction.Angle();
+        float halfArc = Mathf.DegToRad(arcDegrees * 0.5f);
+        var left = projection.ToWorld(from + Vector2.FromAngle(angle - halfArc) * radius) + Vector2.Up * 12;
+        var right = projection.ToWorld(from + Vector2.FromAngle(angle + halfArc) * radius) + Vector2.Up * 12;
+        DrawLine(origin, left, color with { A = life * 0.75f }, 2, true);
+        DrawLine(origin, right, color with { A = life * 0.75f }, 2, true);
+        const int segments = 16;
+        Vector2 previous = left;
+        for (int i = 1; i <= segments; i++)
+        {
+            float currentAngle = angle - halfArc + 2 * halfArc * i / segments;
+            Vector2 current = projection.ToWorld(from + Vector2.FromAngle(currentAngle) * radius) + Vector2.Up * 12;
+            DrawLine(previous, current, color with { A = life * 0.6f }, 2, true);
+            previous = current;
+        }
+        DrawLine(origin, projection.ToWorld(to) + Vector2.Up * 9, color with { A = life * 0.35f }, 3, true);
+    }
+
+    private void DrawAttackCircle(MapProjection projection, Vector2 center, float radius, float life, Color color)
+    {
+        const int segments = 24;
+        Vector2 previous = projection.ToWorld(center + Vector2.Right * radius) + Vector2.Up * 9;
+        for (int i = 1; i <= segments; i++)
+        {
+            float angle = Mathf.Tau * i / segments;
+            Vector2 current = projection.ToWorld(center + Vector2.FromAngle(angle) * radius) + Vector2.Up * 9;
+            DrawLine(previous, current, color with { A = life }, 2, true);
+            previous = current;
         }
     }
 

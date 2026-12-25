@@ -19,6 +19,7 @@ public partial class CombatTests : Node
             TestSightBuckets();
             TestAttraction();
             TestKiting();
+            TestZombieWindup();
             TestWallBeforeTower();
             TestConstructionNoise();
             TestShotInvestigation();
@@ -42,11 +43,11 @@ public partial class CombatTests : Node
         {
             var world = new UnitWorld(new TestMap());
             var zombie = world.SpawnZombie(new Vector2(65.5f, 82.5f), wave);
-            var first = world.Spawn(1, new Vector2(70.5f, 82.5f));
+            var first = world.Spawn(1, new Vector2(67.5f, 82.5f));
             world.Step();
             Check(zombie.TargetId == first.Id, "Did not immediately acquire nearby soldier");
             var closer = world.Spawn(2, new Vector2(65.5f, 82));
-            world.Step();
+            for (int i = 0; i < 6; i++) world.Step();
             Check(zombie.TargetId == closer.Id && closer.Health < closer.Definition.MaxHealth,
                 "Retained distant target instead of attacking nearer soldier");
         }
@@ -85,9 +86,9 @@ public partial class CombatTests : Node
         var tower = world.Buildings.Values.Last();
         var zombie = world.SpawnZombie(new Vector2(64.5f, 82.5f), true);
         wall.Health = zombie.Definition.Weapon.Damage;
-        world.Step();
+        for (int i = 0; i <= zombie.Definition.Weapon.WindupTicks; i++) world.Step();
         Check(!world.Buildings.ContainsKey(wall.Id) && tower.Health == tower.Definition.MaxHealth,
-            "Tower behind wall prevented an immediate melee attack");
+            "Tower behind wall prevented a melee attack");
         for (int i = 0; i < zombie.Definition.Weapon.AttackTicks; i++) world.Step();
         Check(tower.Health < tower.Definition.MaxHealth, "Did not hit tower after breach");
     }
@@ -102,7 +103,7 @@ public partial class CombatTests : Node
             world.Step();
             var zombie = world.SpawnZombie(new Vector2(64.5f, 82.5f));
             var soldier = world.Spawn(1, new Vector2(soldierX, 82.5f));
-            world.Step();
+            for (int i = 0; i <= zombie.Definition.Weapon.WindupTicks; i++) world.Step();
             return (zombie, soldier, world.Buildings.Values.Single());
         }
         var tie = Encounter(64);
@@ -124,24 +125,66 @@ public partial class CombatTests : Node
     {
         var world = new UnitWorld(new TestMap());
         world.StartDefense();
-        var wave = world.SpawnZombie(new Vector2(47.5f, 80.5f), true);
-        var runner = world.Spawn(1, new Vector2(43.5f, 80.5f));
+        var front = world.SpawnZombie(new Vector2(47.5f, 80.5f), true);
+        var rear = world.SpawnZombie(new Vector2(48.5f, 80.5f), true);
+        var runner = world.Spawn(1, new Vector2(45.5f, 80.5f));
+        world.Step();
+        Check(front.TargetId == runner.Id && rear.TargetId == runner.Id, "Three-tile attraction boundary");
         world.Enqueue(new MoveCommand(1, 1, [runner.Id], new Vector2(19.5f, 80.5f), Kind: UnitOrderKind.ForceMove));
         world.Enqueue(new BuildCommand(1, 2, BuildAction.Place, BuildingKind.Wall, new Vector2I(56, 80)));
         for (int i = 0; i < 12; i++) world.Step();
-        Check(wave.TargetId == runner.Id && wave.Position.X < 47 && wave.AssaultBaseId == world.BaseId,
-            "Moving soldier could not lure wave away from base");
-        for (int i = 0; i < 50 && wave.TargetId == runner.Id; i++) world.Step();
-        var turn = wave.Position;
-        Check(wave.State == ZombieState.Assault && wave.Investigation == null, "Wave investigated noise or last sighting");
+        Check(front.TargetId == runner.Id && front.Position.X < 47 && front.AssaultBaseId == world.BaseId,
+            "Moving soldier could not lure the front of a wave");
+        Check(rear.State == ZombieState.Assault && rear.TargetId == 0 && rear.Position.X > 48.5f,
+            "Rear zombies continued following the group beyond three tiles");
+        for (int i = 0; i < 50 && front.TargetId == runner.Id; i++) world.Step();
+        var turn = front.Position;
+        Check(front.State == ZombieState.Assault && front.Investigation == null, "Wave investigated noise or last sighting");
         for (int i = 0; i < 8; i++) world.Step();
-        Check(wave.Position.X > turn.X && wave.AssaultBaseId == world.BaseId, "Wave did not resume marching");
+        Check(front.Position.X > turn.X && front.AssaultBaseId == world.BaseId, "Wave did not resume marching");
+    }
+
+    private static void TestZombieWindup()
+    {
+        foreach (string action in new[] { "stay", "flee", "die" })
+        {
+            var world = new UnitWorld(new TestMap());
+            var start = new Vector2(64.5f, 82.5f);
+            var zombie = world.SpawnZombie(start, type: UnitType.Chubby);
+            var target = world.Spawn(1, new Vector2(65, 82.5f));
+            world.Step();
+            Check(zombie.State == ZombieState.Windup && zombie.TargetId == target.Id &&
+                target.Health == target.Definition.MaxHealth, "Melee damage on windup start");
+            // A closer soldier appears during the swing. Never redirect that blow.
+            var closer = world.Spawn(2, new Vector2(64.5f, 82.6f));
+            if (action == "die") world.Destroy(target.Id);
+            if (action == "flee")
+                world.Enqueue(new MoveCommand(1, 1, [target.Id], new Vector2(75, 82.5f), Kind: UnitOrderKind.ForceMove));
+
+            var hits = new List<int>();
+            for (int tick = 2; tick <= 26; tick++)
+            {
+                world.Step();
+                if (tick <= 6) Check(zombie.Position == start, "Moved before impact");
+                if (tick < 6)
+                    Check(zombie.State == ZombieState.Windup && (action == "die" || zombie.TargetId == target.Id),
+                        "Interrupted windup or switched target");
+                if (tick == 6) Check(zombie.TargetId == closer.Id, "Did not resume nearest targeting on impact");
+                foreach (var e in world.Events.Where(e => e.Kind == CombatEventKind.Damage && e.SourceId == zombie.Id))
+                {
+                    Check(e.TargetId == (tick == 6 ? target.Id : closer.Id), "Melee damage redirected");
+                    hits.Add(tick);
+                }
+            }
+            Check(hits.SequenceEqual(action == "stay" ? new[] { 6, 26 } : new[] { 26 }),
+                $"Melee timing or cooldown after {action}: {string.Join(",", hits)}");
+        }
     }
 
     private static void TestPursuit()
     {
         var world = new UnitWorld(new TestMap());
-        var zombie = world.SpawnZombie(new Vector2(66.5f, 82.5f));
+        var zombie = world.SpawnZombie(new Vector2(66.5f, 82.5f), type: UnitType.Chubby);
         world.Step();
         Check(zombie.State == ZombieState.Wander && zombie.TargetId == 0 && !zombie.CanControl(0), "Idle zombie controllable");
         var soldier = world.Spawn(1, new Vector2(68.5f, 82.5f));

@@ -18,7 +18,7 @@ public partial class PerformanceTests : Node
             var detail = args.Length > 2 ? Enum.Parse<UnitView.DetailMode>(args[2], true) : UnitView.DetailMode.Normal;
             if (ticks <= 0) throw new ArgumentOutOfRangeException(nameof(ticks));
             string[] cases = args.Length == 0 || args[0] == "all" ? BenchmarkScenario.Cases : args[0].Split(',');
-            if (cases.Except(BenchmarkScenario.Cases).Any(c => c is not ("front5000" or "front10000" or "front20000" or "front30000")))
+            if (cases.Except(BenchmarkScenario.Cases).Any(c => c is not ("front5000" or "front10000" or "front20000" or "front30000" or "heavy10000")))
                 throw new ArgumentException("Unknown benchmark");
             GD.Print($"M6_ENV {Engine.GetVersionInfo()["string"]} {DisplayServer.GetName()} {GetViewport().GetVisibleRect().Size} debug={OS.IsDebugBuild()}");
             var warm = new BenchmarkScenario("march1000");

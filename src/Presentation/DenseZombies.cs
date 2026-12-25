@@ -2,7 +2,7 @@ using Godot;
 
 internal sealed class DenseZombies(Color shadow, Color coat, Color roamerCoat, Color skin, Color dark)
 {
-    private readonly ArrayMesh[,,,] _meshes = new ArrayMesh[2, 4, 5, 2];
+    private readonly ArrayMesh[,,,,] _meshes = new ArrayMesh[2, 4, 5, 2, 2];
 
     internal static Color Coat(UnitType type, Color origin) => type switch
     {
@@ -12,7 +12,7 @@ internal sealed class DenseZombies(Color shadow, Color coat, Color roamerCoat, C
         _ => origin
     };
 
-    internal Mesh Get(UnitType type, bool assailant, int strideFrame, bool flipped)
+    internal Mesh Get(UnitType type, bool assailant, int strideFrame, bool flipped, bool windup)
     {
         int color = assailant ? 0 : 1;
         int direction = flipped ? 1 : 0;
@@ -23,11 +23,12 @@ internal sealed class DenseZombies(Color shadow, Color coat, Color roamerCoat, C
             UnitType.Chubby => 3,
             _ => 0
         };
-        return _meshes[color, shape, strideFrame, direction] ??=
-            Build(Coat(type, assailant ? coat : roamerCoat), strideFrame - 2, flipped, shape);
+        int pose = windup ? 1 : 0;
+        return _meshes[color, shape, strideFrame, direction, pose] ??=
+            Build(Coat(type, assailant ? coat : roamerCoat), strideFrame - 2, flipped, shape, windup);
     }
 
-    private ArrayMesh Build(Color body, float stride, bool flipped, int shape)
+    private ArrayMesh Build(Color body, float stride, bool flipped, int shape, bool windup)
     {
         using var surface = new SurfaceTool();
         surface.Begin(Mesh.PrimitiveType.Triangles);
@@ -39,7 +40,7 @@ internal sealed class DenseZombies(Color shadow, Color coat, Color roamerCoat, C
         if (shape == 2) Ellipse(surface, new Vector2(-2, -8), new Vector2(2, 4), new Color("303b36"));
         if (shape == 3) Ellipse(surface, new Vector2(-1, -4), new Vector2(3, 2), new Color("51533a"));
         var start = new Vector2(1, -8);
-        var end = new Vector2(9, -6 + stride);
+        var end = windup ? new Vector2(8, -18) : new Vector2(9, -6 + stride);
         var side = (end - start).Orthogonal().Normalized() * 1.5f;
         Triangle(surface, start + side, end + side, end - side, dark);
         Triangle(surface, start + side, end - side, start - side, dark);

@@ -71,6 +71,21 @@ public sealed partial class UnitWorld
     internal static UnitType DefenderInRow(int row) =>
         row < 2 ? UnitType.Ranger : row < 8 ? UnitType.Soldier : UnitType.Sniper;
 
+    internal void SpawnSingleDefenders(bool heavyTrial)
+    {
+        System.ReadOnlySpan<UnitType> heavy = [UnitType.Flamer, UnitType.Mutant, UnitType.RocketTrooper, UnitType.Mech];
+        for (int y = 0; y < 10; y++)
+        for (int x = 0; x < 10; x++)
+        {
+            // Replace eight soldiers and give each pair its own space ahead of the main line.
+            if (heavyTrial && y == 2 && x < 8)
+                Spawn(1, new Vector2(60.5f + x, 57.5f), heavy[x / 2]);
+            else
+                Spawn(1, new Vector2(60.1f + 0.76f * x + x / 5, 60.1f + 0.76f * y + y / 5),
+                    DefenderInRow(y));
+        }
+    }
+
     internal void StartCooperativeDefense()
     {
         StartDefense(true);

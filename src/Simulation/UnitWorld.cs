@@ -34,6 +34,16 @@ public sealed class Unit
     public int OwnerId { get; }
     public UnitDefinition Definition { get; }
     public bool IsZombie => Definition.IsZombie;
+    public int Experience { get; internal set; }
+    public bool Veteran => Definition.VeteranThreshold > 0 && Experience >= Definition.VeteranThreshold;
+    public bool MeleeMode { get; internal set; }
+    public WeaponDefinition PrimaryWeapon => Veteran ? Definition.VeteranWeapon : Definition.Weapon;
+    public WeaponDefinition Weapon => MeleeMode ? Definition.SecondaryWeapon : PrimaryWeapon;
+    public int RegenAtTick { get; internal set; }
+    public int BurnUntilTick { get; internal set; }
+    public int NextBurnTick { get; internal set; }
+    public int BurnSourceId { get; internal set; }
+    public bool Burning => BurnUntilTick > 0;
     internal int HealthHundredths { get; set; }
     public int Health
     {

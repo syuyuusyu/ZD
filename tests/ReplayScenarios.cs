@@ -10,6 +10,9 @@ internal static class ReplayScenarios
         var world = new UnitWorld(map);
         switch (name)
         {
+            case "abilities":
+                SpawnAbilities(world);
+                break;
             case "coop":
                 world.StartCooperativeDefense();
                 break;
@@ -20,8 +23,8 @@ internal static class ReplayScenarios
                 world.SpawnZombie(new Vector2(70.5f, 83.5f));
                 break;
             case "aggro":
-                world.Spawn(1, new Vector2(63.5f, 82.5f));
-                world.Spawn(1, new Vector2(64.5f, 82.5f));
+                world.Spawn(1, new Vector2(65.5f, 82.5f));
+                world.Spawn(1, new Vector2(66.5f, 82.5f));
                 world.SpawnZombie(new Vector2(68.5f, 82.5f));
                 world.SpawnZombie(new Vector2(76.5f, 82.5f));
                 break;
@@ -41,6 +44,26 @@ internal static class ReplayScenarios
         return world;
     }
 
+    // Isolated encounters, also used to check the TCP client's live state.
+    internal static void SpawnAbilities(UnitWorld world)
+    {
+        world.Spawn(1, new Vector2(10, 10), UnitType.Flamer);
+        world.Spawn(2, new Vector2(11, 10));
+        world.SpawnZombie(new Vector2(13, 10), type: UnitType.Chubby);
+        world.Spawn(2, new Vector2(32, 10), UnitType.RocketTrooper);
+        world.SpawnZombie(new Vector2(33, 10));
+        world.SpawnZombie(new Vector2(41, 10), type: UnitType.Chubby);
+        var sniper = world.Spawn(1, new Vector2(55, 10), UnitType.Sniper);
+        sniper.Experience = sniper.Definition.VeteranThreshold - 1;
+        world.SpawnZombie(new Vector2(59, 10));
+        world.Spawn(1, new Vector2(78, 10), UnitType.Mech);
+        world.SpawnZombie(new Vector2(83, 10));
+        world.SpawnZombie(new Vector2(83, 10.5f));
+        world.Spawn(2, new Vector2(100, 10), UnitType.Mutant);
+        world.SpawnZombie(new Vector2(101, 10));
+        world.SpawnZombie(new Vector2(101, 10.5f));
+    }
+
     internal static void Issue(string name, UnitWorld world, Action<IWorldCommand> submit,
         Action<Vector2I, TerrainEdit> edit)
     {
@@ -50,6 +73,13 @@ internal static class ReplayScenarios
         int[] soldiers = world.Units.Values.Where(u => u.CanControl(1)).Select(u => u.Id).ToArray();
         switch (name)
         {
+            case "abilities":
+                if (tick == 2)
+                {
+                    submit(new MoveCommand(1, 1, [1], new Vector2(3, 38), Kind: UnitOrderKind.ForceMove));
+                    submit(new MoveCommand(2, 1, [2], new Vector2(11, 27), Kind: UnitOrderKind.ForceMove));
+                }
+                break;
             case "orders":
                 if (tick == 1)
                 {
@@ -117,6 +147,11 @@ internal static class ReplayScenarios
             throw new Exception($"{name}: unit ended on blocked terrain");
         switch (name)
         {
+            case "abilities":
+                if (!world.Units[7].Veteran || world.Units.Values.Any(u => u.Burning) ||
+                    world.Units[2].HealthHundredths <= 10600)
+                    throw new Exception("abilities: promotion, burn expiry or passive healing");
+                break;
             case "orders":
                 if (soldiers != 100 || zombies != 0 || world.Points(1) != 495)
                     throw new Exception($"orders: population/tick mismatch soldiers={soldiers} zombies={zombies} tick={world.Tick}");
@@ -156,6 +191,7 @@ internal static class ReplayScenarios
         "aggro" => 160,
         "roam" => 120,
         "horde" => 120,
+        "abilities" => 160,
         _ => throw new ArgumentException($"Unknown replay scenario: {name}", nameof(name))
     };
 
@@ -168,6 +204,15 @@ internal static class ReplayScenarios
                 throw new Exception($"{name}: combat events are not ordered at tick {world.Tick}");
             lastSequence = e.Sequence;
         }
+        if (name == "abilities" && world.Tick == 1)
+        {
+            if (!world.Units[2].Burning || !world.Units[3].Burning || !world.Units[4].MeleeMode ||
+                !world.Units[7].Veteran || world.Units[7].NextAttackTick != 45)
+                throw new Exception("abilities: missed opening combat effects");
+        }
+        if (name == "abilities" && world.Tick == 61 && (world.Units[4].MeleeMode ||
+            !world.Events.Any(e => e.Kind == CombatEventKind.Shot && e.SourceId == 4 && e.TargetId == 6 && e.Amount == 93)))
+            throw new Exception($"abilities: rocket failed to switch back after three punches, next={world.Units[4].NextAttackTick}, target={world.Units[4].TargetId}, chubby={world.Units[6].Position}");
         if (name == "aggro")
         {
             if ((world.Tick == 1 && world.Units[3].TargetId != 2) || (world.Tick == 8 && world.Units[3].TargetId != 1))

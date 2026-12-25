@@ -40,11 +40,15 @@ public partial class MapHud : Node2D
     private int _ticks;
     private double _elapsed;
     private string _stats = "正在采样";
-    private (int Rangers, int Soldiers, int Snipers) _composition;
+    private (int Rangers, int Soldiers, int Snipers, int Flamers, int Rockets, int Mechs, int Mutants) _composition;
     private int _singleHealth;
+    private int _singleExperience, _singleCooldown;
+    private bool _singleVeteran, _singleBurning, _singleMelee;
     private string _selectionKinds = "";
     private string _unitDetails = "";
+    private string _weaponDetails = "";
     public int LocalPlayer { get; set; }
+    public bool HeavyTrial { get; set; }
 
     public override void _PhysicsProcess(double delta) => _ticks++;
 
@@ -136,7 +140,7 @@ public partial class MapHud : Node2D
 
     public void UpdateCommands(CommandMode mode, UnitWorld world, UnitOrders orders)
     {
-        int rangers = 0, soldiers = 0, snipers = 0;
+        int rangers = 0, soldiers = 0, snipers = 0, flamers = 0, rockets = 0, mechs = 0, mutants = 0;
         int waiting = 0, groups = 0;
         Unit example = null;
         bool mixed = false;
@@ -150,6 +154,10 @@ public partial class MapHud : Node2D
                 case UnitType.Ranger: rangers++; break;
                 case UnitType.Soldier: soldiers++; break;
                 case UnitType.Sniper: snipers++; break;
+                case UnitType.Flamer: flamers++; break;
+                case UnitType.RocketTrooper: rockets++; break;
+                case UnitType.Mech: mechs++; break;
+                case UnitType.Mutant: mutants++; break;
             }
             if (unit.Waiting) waiting++;
             if (example != null && (unit.CurrentOrder != example.CurrentOrder || unit.Holding != example.Holding ||
@@ -158,24 +166,63 @@ public partial class MapHud : Node2D
             if (example == null || unit.Orders.Count > example.Orders.Count) example = unit;
         }
 
-        var composition = (rangers, soldiers, snipers);
+        var composition = (rangers, soldiers, snipers, flamers, rockets, mechs, mutants);
         int health = orders.Selected.Count == 1 ? example?.Health ?? 0 : 0;
-        if (_composition != composition || _singleHealth != health)
+        int experience = health > 0 ? example.Experience : 0;
+        int cooldown = health > 0 ? Mathf.Max(0, example.NextAttackTick - world.Tick) : 0;
+        bool veteran = health > 0 && example.Veteran;
+        bool burning = health > 0 && example.Burning;
+        bool melee = health > 0 && example.MeleeMode;
+        if (_composition != composition || _singleHealth != health || _singleExperience != experience ||
+            _singleCooldown != cooldown || _singleVeteran != veteran || _singleBurning != burning || _singleMelee != melee)
         {
             _composition = composition;
             _singleHealth = health;
+            _singleExperience = experience;
+            _singleCooldown = cooldown;
+            _singleVeteran = veteran;
+            _singleBurning = burning;
+            _singleMelee = melee;
             _selectionKinds = "";
-            if (rangers > 0) _selectionKinds += $"游侠 {rangers}   ";
-            if (soldiers > 0) _selectionKinds += $"士兵 {soldiers}   ";
-            if (snipers > 0) _selectionKinds += $"狙击手 {snipers}   ";
+            void AddKind(string name, int count)
+            {
+                if (count > 0) _selectionKinds += health > 0 ? name : $"{name} {count}   ";
+            }
+            AddKind("游侠", rangers);
+            AddKind("士兵", soldiers);
+            AddKind("狙击手", snipers);
+            AddKind("喷火兵", flamers);
+            AddKind("火箭兵", rockets);
+            AddKind("重型机甲", mechs);
+            AddKind("近战变种人", mutants);
             _unitDetails = "";
+            _weaponDetails = "";
             if (health > 0)
             {
-                var unit = example.Definition;
-                var weapon = unit.Weapon;
+                var definition = example.Definition;
+                var weapon = example.Weapon;
                 float rate = UnitWorld.TicksPerSecond / (float)weapon.AttackTicks;
-                _unitDetails = _selectionKinds + $"生命 {health}/{unit.MaxHealth}   护甲 {unit.Defense.Physical}%   移速 {unit.MoveSpeed:0.#}" +
-                    $"   射程 {weapon.AttackRange:0.#}   伤害 {weapon.Damage}   攻速 {rate:0.##}/秒   声音 {weapon.NoiseRadius} 格";
+                string shape = weapon.Shape switch
+                {
+                    AttackShape.Circle => $"溅射 {weapon.Radius:0.#} 格",
+                    AttackShape.Cone => $"扇形 {weapon.ArcDegrees:0.#}°",
+                    _ => "单体"
+                };
+                string rank = veteran ? "老兵" : definition.VeteranThreshold > 0
+                    ? $"经验 {experience}/{definition.VeteranThreshold}" : "";
+                string weaponMode = definition.Type switch
+                {
+                    UnitType.Sniper => "优先高威胁",
+                    UnitType.RocketTrooper => melee ? "近战拳击" : "火箭炮",
+                    UnitType.Flamer => "点燃 · 有友伤",
+                    _ => ""
+                };
+                string damage = weapon.DirectDamage > 0 ? $"{weapon.DirectDamage} / {weapon.Damage}" : $"{weapon.Damage}";
+                string range = weapon.MinRange > 0 ? $"{weapon.MinRange}–{weapon.AttackRange}" : $"{weapon.AttackRange:0.#}";
+                _unitDetails = $"{_selectionKinds}   {rank}   生命 {health}/{definition.MaxHealth}   护甲 {definition.Defense.Physical}%   移速 {definition.MoveSpeed:0.#}   {weaponMode}" +
+                    (burning ? "   燃烧中" : "");
+                _weaponDetails = $"{shape}   射程 {range}   伤害 {damage}   攻速 {rate:0.##}/秒   冷却 {cooldown} 步   噪音 {weapon.NoiseRadius} 格" +
+                    (weapon.BlocksOnWalls ? "   墙体阻挡" : "");
             }
             QueueRedraw();
         }
@@ -250,7 +297,7 @@ public partial class MapHud : Node2D
         {
             DrawRect(SelectionPanel, _ink);
             string group = _activeGroup == 0 ? "" : $"   编队 {_activeGroup}";
-            Text(32, y + 18, _selectionKinds + group, _lime, 12);
+            Text(32, y + 18, (_selectedCount == 1 ? _selectionKinds : $"选中 {_selectedCount} 名守军") + group, _lime, 12);
             var current = _holding ? "坚守" : _waiting == _selectedCount ? "等待开路" : OrderLabel(_first);
             var next = _second == null ? "" : $" → {OrderLabel(_second)}";
             string rest = _orderCount > 2 ? $" +{_orderCount - 2}" : "";
@@ -394,6 +441,8 @@ public partial class MapHud : Node2D
         string hint = prep ? (LocalPlayer == 0 ? "Enter  提前迎战" : "Enter  双方确认后提前迎战")
             : _assaultBlocked ? (LocalPlayer == 2 ? "进攻受阻，请房主开路" : "进攻受阻   F3 开路")
             : LocalPlayer == 0 ? "守住指挥中心" : "至少守住一座指挥中心";
+        if (LocalPlayer == 0 && !_assaultBlocked)
+            hint = (prep ? "Enter 迎战" : "守住基地") + (HeavyTrial ? "   Shift+T 重开普通局" : "   Shift+T 重开重装局");
         Text(middle - 87, 66, hint, _assaultBlocked ? Warning : _muted, 13);
         Text(middle + 110, 66, _mutedAudio ? "V  已静音" : "V  音效开", _muted, 13);
         if (LocalPlayer != 0)
@@ -430,11 +479,15 @@ public partial class MapHud : Node2D
 
     private void DrawUnitDetails(Vector2 size)
     {
-        string text = _unitDetails.Length > 0 ? _unitDetails : size.X < 1100 ? _selectionKinds : "";
-        if (text.Length == 0 || size.X < 700) return;
+        string text = _selectedCount > 1 ? $"选中 {_selectedCount} 名守军" : _unitDetails;
+        if (text.Length == 0 || size.X < 420) return;
         float middle = size.X / 2;
-        DrawRect(new Rect2(middle - 264, 108, 528, 30), _ink);
-        Text(middle - 248, 129, text, _white, 12);
+        float panelWidth = Mathf.Min(size.X - 32, 568);
+        float top = LocalPlayer == 0 && _phase != DefensePhase.Sandbox ? 84 : 112;
+        DrawRect(new Rect2(middle - panelWidth / 2, top, panelWidth, 48), _ink);
+        int fontSize = size.X < 600 ? 10 : 13;
+        Text(middle - panelWidth / 2 + 12, top + 19, text, _white, fontSize);
+        Text(middle - panelWidth / 2 + 12, top + 38, _selectedCount > 1 ? _selectionKinds : _weaponDetails, _lime, fontSize);
     }
 
     private void DrawSandbox(Vector2 size)

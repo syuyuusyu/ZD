@@ -21,6 +21,7 @@ public partial class LanTests : Node
         try
         {
             Synchronization();
+            AbilitySnapshots();
             Defeat();
             await Menu();
             GD.Print("ZD_LAN_OK");
@@ -149,8 +150,11 @@ public partial class LanTests : Node
         guest.Submit(new BuildCommand(2, 12, BuildAction.Cancel, BuildingId: other));
         guest.Submit(new BuildCommand(2, 12, BuildAction.Cancel, BuildingId: other));
         guest.Submit(new BuildCommand(2, 13, BuildAction.Demolish, BuildingId: w.SecondBaseId));
-        w.SpawnZombie(new Vector2(81.8f, 82.5f));
+        var attacker = w.SpawnZombie(new Vector2(81.8f, 82.5f));
         Step(13);
+        Check(g.Units[attacker.Id].State == ZombieState.Windup && g.Units[attacker.Id].TargetId == wall &&
+            g.Buildings[wall].Health == 300, "Client did not observe melee windup");
+        for (int i = 0; i < attacker.Definition.Weapon.WindupTicks; i++) Step();
         Check(replies[^4].Result == CommandResult.Forbidden && replies[^2].Result == CommandResult.Duplicate &&
             replies[^1].Result == CommandResult.Forbidden && g.Points(2) == 800 && !g.Buildings.ContainsKey(other) &&
             g.Buildings[wall].Health == 290, "Damage, permission or refund");
@@ -190,6 +194,34 @@ public partial class LanTests : Node
         Check(!host.Connected && w.Tick == g.Tick, "Disconnected room advanced");
     }
 
+    private static void AbilitySnapshots()
+    {
+        using var host = LanSession.Host(0);
+        using var guest = LanSession.Join("127.0.0.1", host.Port);
+        Sync(host, guest);
+        var world = host.World;
+        ReplayScenarios.SpawnAbilities(world);
+        int Id(UnitType type) => world.Units.Values.Single(u => u.Definition.Type == type && u.Position.Y == 10).Id;
+        int sniper = Id(UnitType.Sniper), flamer = Id(UnitType.Flamer), rocket = Id(UnitType.RocketTrooper);
+        int ally = Id(UnitType.Soldier);
+        host.StepHost();
+        Sync(host, guest);
+        var units = guest.World.Units;
+        Check(units[sniper].Veteran && units[sniper].NextAttackTick == 45 && units[rocket].MeleeMode &&
+            units[ally].BurnSourceId == flamer && units[ally].Burning && units[ally].RegenAtTick > 1,
+            "Guest missed promotion, weapon switch, burn or regen delay");
+        host.Submit(new MoveCommand(1, 1, [flamer], new Vector2(3, 10), Kind: UnitOrderKind.ForceMove));
+        guest.Submit(new MoveCommand(2, 1, [ally], new Vector2(11, 27), Kind: UnitOrderKind.ForceMove));
+        Until(() => host.RemoteSequence == 1, host.Pump);
+        for (int i = 0; i < 20; i++)
+        {
+            host.StepHost();
+            Sync(host, guest);
+        }
+        Check(!units[ally].Burning && units[ally].BurnSourceId == 0 && units[ally].NextBurnTick == 0 &&
+            units[ally].HealthHundredths == 10600, $"Guest burn={units[ally].Burning}, hp={units[ally].HealthHundredths}");
+    }
+
     private static void Defeat()
     {
         using var host = LanSession.Host(0);
@@ -198,14 +230,19 @@ public partial class LanTests : Node
         var w = host.World;
         foreach (int id in w.Units.Keys.ToArray()) w.Destroy(id);
         w.Buildings[w.BaseId].Health = 1;
-        w.SpawnZombie(new Vector2(67.8f, 61));
-        host.StepHost();
-        Sync(host, guest);
+        void Breach(Vector2 position)
+        {
+            var zombie = w.SpawnZombie(position);
+            for (int i = 0; i <= zombie.Definition.Weapon.WindupTicks; i++)
+            {
+                host.StepHost();
+                Sync(host, guest);
+            }
+        }
+        Breach(new Vector2(67.8f, 61));
         Check(!guest.World.MatchFinished && guest.World.BaseHealth == 0, "Lost with a surviving HQ");
         w.Buildings[w.SecondBaseId].Health = 1;
-        w.SpawnZombie(new Vector2(64.2f, 61));
-        host.StepHost();
-        Sync(host, guest);
+        Breach(new Vector2(64.2f, 61));
         Check(guest.World.Phase == DefensePhase.Defeat, "Both bases down");
     }
 

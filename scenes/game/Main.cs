@@ -41,20 +41,18 @@ public partial class Main : Node2D
         GD.Print("ZD_BOOT_OK");
     }
 
-    private void BeginSinglePlayer()
+    private void BeginSinglePlayer(bool heavyTrial = false)
     {
         var map = new TestMap();
         var world = new UnitWorld(map);
-        for (int y = 0; y < 10; y++)
-        for (int x = 0; x < 10; x++)
-            world.Spawn(1, new Vector2(60.1f + 0.76f * x + x / 5, 60.1f + 0.76f * y + y / 5),
-                UnitWorld.DefenderInRow(y));
+        world.SpawnSingleDefenders(heavyTrial);
         if (!Sandbox)
         {
             world.StartDefense();
             world.SpawnRoamers();
         }
         Bind(world, map, 0);
+        _hud.HeavyTrial = heavyTrial;
     }
 
     private void Bind(UnitWorld world, TestMap map, int player)
@@ -143,6 +141,12 @@ public partial class Main : Node2D
     public override void _UnhandledInput(InputEvent input)
     {
         if (_menu.Opened) return;
+        if (_session == null && !Sandbox && input is InputEventKey
+            { Keycode: Key.T, ShiftPressed: true, CtrlPressed: false, AltPressed: false, MetaPressed: false, Pressed: true, Echo: false })
+        {
+            BeginSinglePlayer(!_hud.HeavyTrial);
+            return;
+        }
         if (World.MatchFinished)
         {
             if (_session == null && input is InputEventKey { Pressed: true, Echo: false } restart && restart.IsActionPressed("restart_match"))

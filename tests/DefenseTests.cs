@@ -23,6 +23,7 @@ public partial class DefenseTests : Node
             TestBlockedWave();
             TestWaveRosters();
             TestSoundAndControls();
+            TestHeavyTrial();
             await TestVictoryAndRestart();
             GD.Print("ZD_DEFENSE_OK");
             GetTree().Quit(0);
@@ -218,6 +219,25 @@ public partial class DefenseTests : Node
             return trace.ToString();
         }
         Check(Simulate(false) == Simulate(true), "Presentation changed hearing or movement");
+    }
+
+    private void TestHeavyTrial()
+    {
+        var game = CreateMatch();
+        void Toggle() => GetViewport().PushInput(new InputEventKey { Keycode = Key.T, ShiftPressed = true, Pressed = true }, true);
+        Toggle();
+        var trial = game.World;
+        foreach (var type in new[] { UnitType.Flamer, UnitType.RocketTrooper, UnitType.Mech, UnitType.Mutant })
+            Check(trial.Units.Values.Count(u => u.Definition.Type == type) == 2, $"Missing trial {type}");
+        Check(trial.Units.Count - trial.ZombieCount == 100 && trial.Points(1) == 800, "Trial budget");
+        Press(Key.Enter);
+        for (int i = 0; i < 450 && trial.Wave == 1; i++) game._PhysicsProcess(0.05);
+        Check(trial.TotalSpawned == 50 && trial.Wave == 2, "Heavy trial did not complete its first wave");
+        Toggle();
+        Check(game.World != trial && game.World.Units.Values.Count(u => u.Definition.Type == UnitType.Soldier) == 60,
+            "Did not restore standard defense");
+        GetTree().Root.RemoveChild(game);
+        game.Free();
     }
 
     private async Task TestVictoryAndRestart()
