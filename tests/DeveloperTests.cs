@@ -1,0 +1,371 @@
+using Godot;
+using System;
+using System.IO;
+using System.Linq;
+
+public partial class DeveloperTests : Node
+{
+    private static int _sequence = 4_000_000;
+
+    public override void _Ready()
+    {
+        try
+        {
+            TestIsolationAndTools();
+            TestFastProduction();
+            TestFreeBuild();
+            TestPanelAndQuickSave();
+            TestDeveloperSaveRoundTrip();
+            TestCombatResume();
+            TestRejectedDeveloperState();
+            GD.Print("ZD_DEVELOPER_OK");
+            GetTree().Quit();
+        }
+        catch (Exception error)
+        {
+            GD.PrintErr("ZD_DEVELOPER_FAILED: ", error);
+            GetTree().Quit(1);
+        }
+    }
+
+    private static void Check(bool condition, string message)
+    {
+        if (!condition) throw new Exception(message);
+    }
+
+    private static UnitWorld NewDeveloperWorld()
+    {
+        var world = new UnitWorld(new TestMap());
+        world.StartDeveloperTrial();
+        Check(world.DeveloperEnabled && world.EconomyEnabled && world.Units.Count == 5 &&
+            world.Buildings.Count == 1 && world.Buildings.Values.Single().Definition.Kind == BuildingKind.Headquarters &&
+            world.Tick == 0 && world.SecondBaseId == 0,
+            "Developer trial did not start as a single-player economy with its HQ and five defenders");
+        return world;
+    }
+
+    private static void TestIsolationAndTools()
+    {
+        var world = NewDeveloperWorld();
+        world.SetInstantProduction(true);
+        Check(world.InstantProduction, "Instant production did not turn on");
+        world.SetInstantProduction(false);
+        Check(!world.InstantProduction, "Instant production did not turn off");
+
+        world.FillDeveloperStock();
+        var full = world.Economy(1);
+        Check(full.Gold == full.GoldCap && full.Wood == full.Capacity && full.Stone == full.Capacity &&
+            full.Iron == full.Capacity && full.Oil == full.Capacity,
+            $"Developer stock did not fill all current caps: {full}");
+        world.UnlockDeveloperTech();
+        foreach (var product in new[]
+        {
+            Product.Farms, Product.Snipers, Product.Ballista, Product.Markets, Product.StoneWorkshops,
+            Product.Banks, Product.Cottages, Product.StoneHouses, Product.PowerPlants, Product.Foundries,
+            Product.AdvancedMills, Product.AdvancedFarms, Product.AdvancedQuarries, Product.OilPlatforms,
+            Product.EngineeringCenters, Product.RocketTroopers, Product.Mechs, Product.Mutants
+        })
+            Check(!full.Unlocked(product) && world.Economy(1).Unlocked(product),
+                $"Developer technology unlock missed {product}");
+
+        UnitType[] zombieTypes =
+        [UnitType.Runner, UnitType.Walker, UnitType.Executive, UnitType.Chubby,
+         UnitType.Vaulter, UnitType.Spitter, UnitType.Behemoth, UnitType.Giant];
+        foreach (var type in zombieTypes)
+            Check(world.SpawnDeveloperZombies(type, 1, new(30, 30)) == 1,
+                $"Developer spawn rejected valid zombie type {type}");
+        Check(world.AssaultCount == 0 && world.TotalSpawned == 0 &&
+              world.Units.Values.Where(u => u.IsZombie).All(u => !u.Assailant),
+            "Developer spawns changed the active wave");
+        int beforeInvalid = world.Units.Count;
+        Check(world.SpawnDeveloperZombies(UnitType.Runner, 0, new(30, 30)) == 0 &&
+            world.SpawnDeveloperZombies(UnitType.Runner, 101, new(30, 30)) == 0 &&
+            world.SpawnDeveloperZombies(UnitType.Ranger, 1, new(30, 30)) == 0 &&
+            world.SpawnDeveloperZombies(UnitType.Runner, 1, new(-1, 30)) == 0 &&
+            world.Units.Count == beforeInvalid, "Invalid developer spawn parameters were accepted");
+
+        var normal = new UnitWorld(new TestMap());
+        normal.StartEconomy();
+        var defense = new UnitWorld(new TestMap());
+        defense.StartDefense();
+        foreach (var other in new[] { normal, defense })
+        {
+            int units = other.Units.Count;
+            var balance = other.Economy(1);
+            Check(Rejected(other.StartDeveloperTrial), "Existing world converted to developer trial");
+            other.SetInstantProduction(true);
+            other.SetFreeBuild(true);
+            other.FillDeveloperStock();
+            other.UnlockDeveloperTech();
+            Check(!other.DeveloperEnabled && !other.InstantProduction && !other.FreeBuild &&
+                other.SpawnDeveloperZombies(UnitType.Runner, 1, new(30, 30)) == 0 &&
+                other.Units.Count == units && other.Buildings.Count == 1 && other.Economy(1) == balance,
+                "Developer tools changed a normal game");
+        }
+    }
+
+    private void TestPanelAndQuickSave()
+    {
+        string path = ProjectSettings.GlobalizePath($"user://trial-test-{Guid.NewGuid():N}.zds");
+        var game = GD.Load<PackedScene>("res://scenes/game/Main.tscn").Instantiate<Main>();
+        try
+        {
+            game.RulesPath = path + ".json";
+            game.DeveloperSavePath = path;
+            AddChild(game);
+            void Click(string name) => ((Button)game.FindChild(name, true, false)).EmitSignal(Button.SignalName.Pressed);
+            void KeyPress(Key key) => game._Input(new InputEventKey { Keycode = key, Pressed = true });
+            Click("Developer");
+            Check(game.World.DeveloperEnabled && game.Session == null, "Developer menu failed");
+            KeyPress(Key.F2);
+            Check(!game.GetChildren().OfType<LanMenu>().Single().Opened, "Trial opened lobby");
+            var panel = game.GetChildren().OfType<DeveloperPanel>().Single();
+            void Tool(string name) => ((Button)panel.FindChild(name, true, false)).EmitSignal(Button.SignalName.Pressed);
+            foreach (int rate in new[] { 8, 2, 4, 1 })
+            {
+                Tool("Speed" + rate);
+                int before = game.World.Tick;
+                game._PhysicsProcess(0.05);
+                Check(game.World.Tick == before + rate, $"Wrong trial speed {rate}");
+            }
+            KeyPress(Key.P);
+            int tick = game.World.Tick;
+            Tool("Fill");
+            Tool("Unlock");
+            ((CheckButton)panel.FindChild("Instant", true, false)).ButtonPressed = true;
+            game.Orders.Place(BuildingKind.Tent, new(61, 61));
+            game._PhysicsProcess(0.05);
+            Check(game.World.Tick == tick && game.World.Economy(1).Oil == 50, "Paused commands or tools failed");
+            KeyPress(Key.F5);
+            Check(File.Exists(path), "F5 did not save to disk");
+            Tool("Step");
+            Check(game.World.Tick == tick + 1 && game.World.Buildings.Count == 2, "Single-step did not advance");
+            var previous = game.World;
+            KeyPress(Key.F9);
+            game._PhysicsProcess(0.05);
+            Check(game.World != previous && game.World.Tick == tick && game.World.InstantProduction &&
+                  game.World.Buildings.Count == 1, "Quick load did not restore a paused trial");
+            game.Orders.Place(BuildingKind.Tent, new(63, 61));
+            KeyPress(Key.Period);
+            Check(game.World.Buildings.Count == 3 && game.World.Buildings.Values.All(b => b.Complete),
+                "Paused order or the next input sequence was lost after loading");
+            Tool("Save");
+            Tool("Load");
+            Check(game.World.Buildings.Count == 3, "Panel did not overwrite or restore the quick save");
+            var data = File.ReadAllBytes(path);
+            data[data.Length / 2] ^= 1;
+            File.WriteAllBytes(path, data);
+            previous = game.World;
+            Tool("Load");
+            Check(game.World == previous && !File.Exists(game.RulesPath), "Bad save replaced the game or local rules");
+        }
+        finally
+        {
+            game.QueueFree();
+            File.Delete(path);
+        }
+    }
+
+    private static void TestFreeBuild()
+    {
+        var coop = new UnitWorld(new TestMap());
+        coop.StartEconomy(cooperative: true);
+        var balance = coop.Economy(1);
+        coop.SetFreeBuild(true);
+        coop.FillDeveloperStock();
+        coop.UnlockDeveloperTech();
+        coop.SetInstantProduction(true);
+        Check(!coop.InstantProduction && !coop.FreeBuild && coop.Economy(1) == balance &&
+              coop.SpawnDeveloperZombies(UnitType.Giant, 1, new(61, 61)) == 0 &&
+              Rejected(() => { coop.SaveDeveloperState(); }), "Co-op accepted developer tools");
+
+        var world = NewDeveloperWorld();
+        world.SetInstantProduction(true);
+        world.SetFreeBuild(true);
+        Check(world.CheckPlacement(1, BuildingKind.OilPlatform, new(61, 61)) == CommandResult.NeedsOil &&
+              world.CheckPlacement(1, BuildingKind.Tent, new(68, 60)) == CommandResult.Occupied &&
+              world.CheckPlacement(1, BuildingKind.Tent, new(8, 8)) == CommandResult.NoCoverage,
+            "Free building bypassed terrain, occupancy or electricity coverage");
+        var origin = FindSite(world, BuildingKind.EngineeringCenter);
+        Place(world, BuildingKind.EngineeringCenter, origin);
+        var center = world.Buildings.Values.Single(b => b.Definition.Kind == BuildingKind.EngineeringCenter);
+        Check(center.Complete && world.Economy(1).Gold == 100, "Free building charged money or required tech");
+        world.SetInstantProduction(false);
+        world.Enqueue(new ProductionCommand(1, ++_sequence, center.Id, ProductionAction.Queue, Product.Mutant));
+        world.Step();
+        world = UnitWorld.LoadDeveloperState(world.SaveDeveloperState(), out _);
+        Check(world.FreeBuild && world.Buildings[center.Id].Jobs.Single() == Product.Mutant,
+            "Saved free jobs did not survive");
+        world.SetFreeBuild(false);
+        world.Enqueue(new ProductionCommand(1, ++_sequence, center.Id, ProductionAction.CancelLast));
+        world.Step();
+        Check(world.Economy(1).Gold == 100 && world.Economy(1).Oil == 0 &&
+              world.CheckProduction(1, center.Id, ProductionAction.Queue, Product.Mutant) == CommandResult.Locked,
+            "Free job refunded or permanently unlocked tech");
+        world.SetFreeBuild(true);
+        world.SetInstantProduction(true);
+        world.Enqueue(new ProductionCommand(1, ++_sequence, center.Id, ProductionAction.Queue, Product.Flamer));
+        world.Step();
+        Check(world.Units.Values.Any(u => u.Definition.Type == UnitType.Flamer), "Rapid training did not spawn a unit");
+        world.SetFreeBuild(false);
+        world.Enqueue(new BuildCommand(1, ++_sequence, BuildAction.Demolish, BuildingId: center.Id));
+        world.Step();
+        Check(!world.Buildings.ContainsKey(center.Id) && world.Economy(1).Gold == 100,
+            "Demolishing a free building created resources");
+    }
+
+    private static void TestFastProduction()
+    {
+        var world = NewDeveloperWorld();
+        world.FillDeveloperStock();
+        world.SetInstantProduction(true);
+
+        var hq = world.Buildings.Values.Single(b => b.Definition.Kind == BuildingKind.Headquarters);
+        Check(hq.Complete, "Instant production did not complete the headquarters");
+
+        foreach (var origin in new[] { new Vector2I(61, 61), new Vector2I(63, 61), new Vector2I(65, 61) })
+        {
+            var tentPlacement = world.CheckPlacement(1, BuildingKind.Tent, origin);
+            Check(tentPlacement == CommandResult.Success, $"Developer tent placement failed at {origin}: {tentPlacement}");
+            Place(world, BuildingKind.Tent, origin);
+        }
+        var tent = world.Buildings.Values.First(b => b.Definition.Kind == BuildingKind.Tent);
+        Check(world.Buildings.Values.Where(b => b.Definition.Kind == BuildingKind.Tent).All(b => b.Complete),
+            "Instant production did not complete a placed home");
+
+        // The homes supply the extra workers needed by a workshop in the initial single-HQ economy.
+        var workshopOrigin = FindSite(world, BuildingKind.Workshop);
+        var placement = world.CheckPlacement(1, BuildingKind.Workshop, workshopOrigin);
+        Check(placement == CommandResult.Success, $"Developer workshop placement failed: {placement}");
+        Place(world, BuildingKind.Workshop, workshopOrigin);
+        var workshop = world.Buildings.Values.Single(b => b.Definition.Kind == BuildingKind.Workshop);
+        Check(workshop.Complete, "Instant production did not complete a placed building");
+
+        // Quick production shortens time only; it does not bypass resources or placement rules.
+        world.IndustryTestSetStock(new Price());
+        Check(world.CheckProduction(1, workshop.Id, ProductionAction.Queue, Product.Markets) ==
+                CommandResult.InsufficientResources,
+            "Instant production bypassed research costs");
+        world.FillDeveloperStock();
+
+        world.Enqueue(new ProductionCommand(1, ++_sequence, workshop.Id, ProductionAction.Queue, Product.Markets));
+        world.Step();
+        Check(world.Economy(1).Unlocked(Product.Markets) &&
+            world.CheckProduction(1, workshop.Id, ProductionAction.Queue, Product.Markets) == CommandResult.Duplicate,
+            "Instant production did not finish research or incorrectly allowed duplicate research");
+
+        world.SetInstantProduction(false);
+        int before = world.Economy(1).Gold;
+        world.Enqueue(new ProductionCommand(1, ++_sequence, workshop.Id, ProductionAction.Queue, Product.Cottages));
+        world.Step();
+        Check(workshop.Jobs.Count == 1 && workshop.WorkTicks == 1, "Disabling instant production did not restore time");
+        world.UnlockDeveloperTech();
+        Check(workshop.Jobs.Count == 0 && workshop.WorkTicks == 0 && world.Economy(1).Gold == before,
+            "Unlocking technology failed to clear/refund unfinished research");
+        world.SetInstantProduction(true);
+        world.Enqueue(new ProductionCommand(1, ++_sequence, tent.Id, ProductionAction.Upgrade));
+        world.Step();
+        Check(tent.Definition.Kind == BuildingKind.Cottage && !tent.Upgrading,
+            "Instant production did not complete a valid housing upgrade");
+
+        world.SetInstantProduction(false);
+        Check(!world.InstantProduction, "Failed to turn off instant production");
+    }
+
+    private static void TestDeveloperSaveRoundTrip()
+    {
+        var world = NewDeveloperWorld();
+        world.FillDeveloperStock();
+        world.UnlockDeveloperTech();
+        world.SetInstantProduction(true);
+        world.Spawn(1, new Vector2(62.5f, 61.5f), UnitType.Ranger);
+        world.Spawn(1, new Vector2(63.5f, 61.5f), UnitType.Ranger);
+        world.Spawn(1, new Vector2(64.5f, 61.5f), UnitType.Ranger);
+        world.SpawnDeveloperZombies(UnitType.Runner, 2, new(90, 90));
+        world.Enqueue(new MoveCommand(1, ++_sequence, world.Units.Values.Where(u => !u.IsZombie)
+            .Select(u => u.Id).ToArray(), new Vector2(65.5f, 59.5f)));
+        world.Step();
+        Check(world.Units.Values.First(u => !u.IsZombie).Orders.Peek().Formation.Values.Any(plan => plan.Field != null),
+            "Fixture did not use a shared flow field");
+        byte[] saved = world.SaveDeveloperState();
+        Check(saved.Length > 0, "Developer save returned an empty payload");
+        var restored = UnitWorld.LoadDeveloperState(saved, out var map);
+        Check(map != null && restored.DeveloperEnabled && restored.InstantProduction &&
+            restored.Tick == world.Tick && restored.Units.Count == world.Units.Count &&
+            restored.Economy(1) == world.Economy(1),
+            "Developer save/load did not preserve its mode, clock, roster and economy state");
+        foreach (var original in world.Units.Values)
+        {
+            Check(restored.Units.TryGetValue(original.Id, out var copy) && copy.OwnerId == original.OwnerId &&
+                copy.Definition.Type == original.Definition.Type && copy.Position == original.Position &&
+                copy.CurrentOrder == original.CurrentOrder && copy.Destination == original.Destination,
+                $"Developer save/load lost unit, formation order or id {original.Id}");
+        }
+
+        for (int i = 0; i < 120; i++)
+        {
+            world.Step();
+            restored.Step();
+        }
+        Check(world.Tick == restored.Tick && world.Units.Values.OrderBy(u => u.Id)
+                .Select(u => (u.Id, u.Position, u.CurrentOrder, u.Destination))
+                .SequenceEqual(restored.Units.Values.OrderBy(u => u.Id)
+                    .Select(u => (u.Id, u.Position, u.CurrentOrder, u.Destination))),
+            "Developer save/load diverged after resuming a group move");
+    }
+
+    private static void TestCombatResume()
+    {
+        var world = new UnitWorld(new TestMap(), rules: UnitRules.Default.WithPowerGrid(new(18, 9)));
+        world.StartDeveloperTrial();
+        world.RequestWave();
+        world.Step();
+        world.SpawnDeveloperZombies(UnitType.Walker, 4, new(74, 65));
+        world.SpawnDeveloperZombies(UnitType.Spitter, 3, new(70, 68));
+        world.SpawnDeveloperZombies(UnitType.Giant, 1, new(77, 63));
+        for (int i = 0; i < 15 && world.AcidShots.Count == 0; i++) world.Step();
+        Check(world.AssaultCount == 50 && world.AcidShots.Count > 0, "Missing wave or acid projectile");
+        var loaded = UnitWorld.LoadDeveloperState(world.SaveDeveloperState(), out _);
+        Check(loaded.Rules.PowerGrid == world.Rules.PowerGrid && loaded.AssaultCount == world.AssaultCount &&
+            loaded.AcidShots.SequenceEqual(world.AcidShots), "Power radius, wave or active projectiles were lost");
+        for (int i = 0; i < 200; i++)
+        {
+            world.Step();
+            loaded.Step();
+        }
+        Check(loaded.SaveDeveloperState().SequenceEqual(world.SaveDeveloperState()),
+            "Combat diverged after loading an active wave");
+    }
+
+    private static void TestRejectedDeveloperState()
+    {
+        foreach (byte[] invalid in new[] { Array.Empty<byte>(), new byte[] { 0 }, new byte[32] })
+        {
+            bool rejected = false;
+            try { UnitWorld.LoadDeveloperState(invalid, out _); }
+            catch (Exception error) when (error is InvalidDataException or ArgumentException or EndOfStreamException)
+            { rejected = true; }
+            Check(rejected, "Developer loader accepted a truncated or malformed payload");
+        }
+    }
+
+    private static Vector2I FindSite(UnitWorld world, BuildingKind kind)
+    {
+        for (int y = 50; y < 74; y++)
+        for (int x = 58; x < 82; x++)
+            if (world.CheckPlacement(1, kind, new(x, y)) == CommandResult.Success) return new(x, y);
+        throw new Exception($"No site for {kind}: {world.Economy(1)}");
+    }
+
+    private static void Place(UnitWorld world, BuildingKind kind, Vector2I origin)
+    {
+        world.Enqueue(new BuildCommand(1, ++_sequence, BuildAction.Place, kind, origin));
+        world.Step();
+    }
+
+    private static bool Rejected(Action action)
+    {
+        try { action(); return false; }
+        catch (Exception error) when (error is InvalidOperationException or ArgumentException) { return true; }
+    }
+}

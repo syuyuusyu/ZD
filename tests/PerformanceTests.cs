@@ -18,7 +18,7 @@ public partial class PerformanceTests : Node
             var detail = args.Length > 2 ? Enum.Parse<UnitView.DetailMode>(args[2], true) : UnitView.DetailMode.Normal;
             if (ticks <= 0) throw new ArgumentOutOfRangeException(nameof(ticks));
             string[] cases = args.Length == 0 || args[0] == "all" ? BenchmarkScenario.Cases : args[0].Split(',');
-            if (cases.Except(BenchmarkScenario.Cases).Any(c => c is not ("front5000" or "front10000" or "front20000" or "front30000" or "heavy10000")))
+            if (cases.Except(BenchmarkScenario.Cases).Any(c => c is not ("front5000" or "front10000" or "front20000" or "front30000" or "heavy10000" or "vault10000" or "venom10000" or "sweep10000")))
                 throw new ArgumentException("Unknown benchmark");
             GD.Print($"M6_ENV {Engine.GetVersionInfo()["string"]} {DisplayServer.GetName()} {GetViewport().GetVisibleRect().Size} debug={OS.IsDebugBuild()}");
             var warm = new BenchmarkScenario("march1000");
@@ -134,8 +134,10 @@ public partial class PerformanceTests : Node
             $"rssMiB={peak / 1048576.0:F1} allocKiB={bytes / 1024.0:F1} gc={collections} pauseMs={gcMs:F3} " +
             $"planMs={world.PlanningMs - plan:F2} formationMs={world.FormationMs:F2} flows={world.FlowBuilds - flow} " +
             $"edits={scene.Changes} terrainMs={redraw:F2} candidates={candidates} combatCandidates={world.CombatCandidates} " +
-            $"noiseMs={world.NoiseMs:F2} combatMs={world.CombatMs:F2} investigating={scene.Investigating} " +
-            $"shots={scene.Shots} deaths={scene.Deaths} buildings={world.Buildings.Count} first={scene.FirstCrossing} crossed={scene.Crossed} hash={hash}");
+            $"noiseMs={world.NoiseMs:F2} combatMs={world.CombatMs:F2} investigating={scene.Investigating} distant={scene.DistantListeners} " +
+            $"shots={scene.Shots} deaths={scene.Deaths} buildings={world.Buildings.Count} first={scene.FirstCrossing} crossed={scene.Crossed} " +
+            $"acidLaunches={scene.AcidLaunches} acidImpacts={scene.AcidImpacts} " +
+            $"giantSwings={scene.GiantSwings} behemothSwings={scene.BehemothSwings} secondaryHits={scene.SecondaryHits} hash={hash}");
         units?.Free();
         buildings?.Free();
         terrain?.Free();

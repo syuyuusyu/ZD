@@ -1,4 +1,5 @@
 using Godot;
+using System;
 
 public partial class MapHud : Node2D
 {
@@ -44,6 +45,7 @@ public partial class MapHud : Node2D
     private int _singleHealth;
     private int _singleExperience, _singleCooldown;
     private bool _singleVeteran, _singleBurning, _singleMelee;
+    private bool _economyMode;
     private string _selectionKinds = "";
     private string _unitDetails = "";
     private string _weaponDetails = "";
@@ -54,6 +56,7 @@ public partial class MapHud : Node2D
 
     public override void _Process(double delta)
     {
+        if (_economyNoticeTime > 0 && (_economyNoticeTime = Math.Max(0, _economyNoticeTime - delta)) == 0) QueueRedraw();
         if (_refused > 0 && (_refused -= delta) <= 0) QueueRedraw();
         _elapsed += delta;
         if (_elapsed < 1) return;
@@ -74,18 +77,64 @@ public partial class MapHud : Node2D
 
     public void OnBuild(BuildCommand command, CommandResult result)
     {
-        _reason = Reason(result);
+        _reason = result == CommandResult.Forbidden && command.Action == BuildAction.Demolish &&
+            _economyMode && _economyWorld.Buildings.TryGetValue(command.BuildingId, out var b) &&
+            b.OwnerId == _economyPlayer && b.Definition.Kind is BuildingKind.StoneWorkshop or BuildingKind.Foundry
+            ? $"{EconomyBuildingName(b.Definition.Kind)}完工后不能拆除" : Reason(result, command.Kind);
         _refused = result == CommandResult.Success ? 0 : 1.5;
         QueueRedraw();
     }
 
-    private static string Reason(CommandResult result) => result switch
+    private static string Reason(CommandResult result, BuildingKind kind = default) => result switch
     {
-        CommandResult.BadTerrain => "只能在草地建造",
+        CommandResult.Duplicate => "相同生产指令已处理，未重复入队",
+        CommandResult.BadTerrain when kind is BuildingKind.Farm or BuildingKind.Fisher => "该建筑需要草地",
+        CommandResult.BadTerrain => "地形不可建造",
+        CommandResult.NeedsWood => "伐木场需紧邻森林，斜角不算",
+        CommandResult.NeedsMineral => "采石场需紧邻石、铁或金矿，斜角不算",
+        CommandResult.NeedsGrass => "农场中心 2×2 需要草地",
         CommandResult.Occupied => "占地内有丧尸或建筑",
-        CommandResult.NoExit => "部队让位需要留出通道",
+        CommandResult.NoExit => "施工会封住基地唯一出口，无法建造",
+        CommandResult.WallTooThick => "墙最多两层，请隔一格再建",
         CommandResult.Outside => "超出地图范围",
         CommandResult.InsufficientPoints => "建造点不足",
+        CommandResult.InsufficientResources => "资源不足",
+        CommandResult.NoWorkers => "剩余工人不足",
+        CommandResult.NoFood => "食物供给不足",
+        CommandResult.NoEnergy => "供电不足",
+        CommandResult.NoCoverage => "建筑占地需全部在电网内",
+        CommandResult.Locked => "需要先解锁对应科技",
+        CommandResult.QueueFull => "生产队列已满",
+        CommandResult.Limit => $"每位玩家只能建一座{EconomyBuildingName(kind)}",
+        CommandResult.Infected => "建筑已感染，请先消毒",
+        CommandResult.BuildingMargin when kind == BuildingKind.Relay => "输电塔之间至少留 4 格",
+        CommandResult.BuildingMargin when kind == BuildingKind.Warehouse =>
+            $"仓库之间至少留 {EconomyRules.WarehouseMargin} 格，与其他普通建筑至少留 1 格",
+        CommandResult.BuildingMargin when kind == BuildingKind.Market =>
+            $"市场之间至少留 {EconomyRules.MarketMargin} 格，与其他普通建筑至少留 1 格",
+        CommandResult.BuildingMargin when kind == BuildingKind.Bank =>
+            $"银行之间至少留 {EconomyRules.BankMargin} 格，与其他普通建筑至少留 1 格",
+        CommandResult.BuildingMargin when kind is BuildingKind.Mill or BuildingKind.AdvancedMill => "各级风车之间至少留 4 格，其他普通建筑至少留 1 格",
+        CommandResult.BuildingMargin => "建筑间需留出一格空地（含斜角）",
+        CommandResult.CollectionOverlap => "同类采集范围与其他设施重叠",
+        CommandResult.NoYield => "范围内没有可采资源，无法建造",
+        CommandResult.NeedsWater => "钓鱼小屋需建在草地，且至少一边紧邻水格（斜角不算）",
+        CommandResult.NeedPopulation => "本方人口未达到市场建造要求",
+        CommandResult.NeedWorkshop => "需要已完工、已接网的木工坊",
+        CommandResult.MarketLimit => $"每位玩家最多建 {EconomyRules.MarketLimit} 座市场",
+        CommandResult.StorageFull => "市场交易后资源仓储会超过上限",
+        CommandResult.NeedBankPopulation => "本方人口未达到银行建造要求",
+        CommandResult.NeedStoneWorkshop => "需要已完工、已接网的石工坊",
+        CommandResult.BankLimit => $"每位玩家最多建 {EconomyRules.BankLimit} 座银行",
+        CommandResult.NeedsOil => "油井必须完整覆盖 2×2 油田",
+        CommandResult.NeedFoundry => "需要已完工、已接网的铸造厂",
+        CommandResult.NeedEngineeringCenter => "需要已完工、已接网的工程中心",
+        CommandResult.OilShortage => "石油净产量不足",
+        CommandResult.WoodShortage => $"每座发电厂需要每轮至少 {EconomyRules.PowerPlantWood} 木净产量",
+        CommandResult.Upgrading => "升级期间不能拆除，请先取消升级",
+        CommandResult.NotEnoughAccess => "周边通道不足，兵营及工程中心需 12 格、住宅需 2 格",
+        CommandResult.TooManyNeighbors => "木墙最多邻接 5 面",
+        CommandResult.TentTooDeep => "住宅最多贴建两排，转角或第三排请隔一格",
         CommandResult.Forbidden => "只能管理自己的建筑",
         _ => "指令失效，请重新操作"
     };
@@ -97,11 +146,16 @@ public partial class MapHud : Node2D
         _ => "防御塔"
     };
 
-    private Rect2 CommandBar => new(GetViewportRect().Size.X / 2 - 276, GetViewportRect().Size.Y - 122, 552, 48);
+    private Rect2 CommandBar => _economyMode && _mode == CommandMode.Build
+        ? new Rect2(GetViewportRect().Size.X / 2 - 552, GetViewportRect().Size.Y - 214, 1104, 142)
+        : new Rect2(GetViewportRect().Size.X / 2 - 276, GetViewportRect().Size.Y - 122, 552, 48);
     private Rect2 SelectionPanel => new(18, CommandBar.Position.Y, 256, 48);
     private Rect2 GroupPanel => new(GetViewportRect().Size.X - 274, CommandBar.Position.Y, 256, 48);
     public bool InCommandBar(Vector2 point) => CommandBar.HasPoint(point) ||
-        (GetViewportRect().Size.X >= 1100 && ((_selectedCount > 0 && SelectionPanel.HasPoint(point)) ||
+        (_economyMode && (new Rect2(GetViewportRect().Size.X / 2 - 558, 16, 1116, 86).HasPoint(point) ||
+            new Rect2(18, GetViewportRect().Size.Y - 64, GetViewportRect().Size.X - 36, 44).HasPoint(point) ||
+            (_economyBuilding != null && new Rect2(18, 116, Mathf.Min(GetViewportRect().Size.X - 36, 540), 158).HasPoint(point)))) ||
+        (!_economyMode && GetViewportRect().Size.X >= 1100 && ((_selectedCount > 0 && SelectionPanel.HasPoint(point)) ||
             (_groups != 0 && GroupPanel.HasPoint(point))));
 
     public int GroupAt(Vector2 point)
@@ -114,10 +168,39 @@ public partial class MapHud : Node2D
     public int BarSlot(Vector2 point, CommandMode mode)
     {
         if (!CommandBar.HasPoint(point)) return 0;
+        if (_economyMode && mode == CommandMode.Build)
+        {
+            if (point.Y < CommandBar.Position.Y + 20)
+            {
+                float tabX = point.X - CommandBar.Position.X;
+                return _buildPage == 0 && tabX >= 106 && tabX < 206 ||
+                    _buildPage == 1 && tabX >= 4 && tabX < 104 ? 99 : 0;
+            }
+            float buildOffset = point.X - CommandBar.Position.X;
+            int column = (int)(buildOffset / (CommandBar.Size.X / EconomyColumns));
+            int row = point.Y < CommandBar.Position.Y + 76 ? 0 : 1;
+            int index = row * EconomyColumns + column;
+            if (BuildPage == 0) return index < 16 ? index + 1 : 0;
+            return index < 9 ? index + 17 : 0;
+        }
         float x = point.X - CommandBar.Position.X - 120;
         if (x < 0 || x >= 432) return 0;
         return mode == CommandMode.Build ? 1 + (int)(x / 144) : Actions[(int)(x / (432f / Actions.Length))].Slot;
     }
+
+    public static BuildingKind EconomyTool(int slot) => slot switch
+    {
+        1 => BuildingKind.Tent, 2 => BuildingKind.Hunter, 3 => BuildingKind.Sawmill,
+        4 => BuildingKind.Quarry, 5 => BuildingKind.Farm, 6 => BuildingKind.Mill,
+        7 => BuildingKind.Barracks, 8 => BuildingKind.Workshop, 9 => BuildingKind.Wall,
+        10 => BuildingKind.Tower, 11 => BuildingKind.Relay, 12 => BuildingKind.Fisher,
+        13 => BuildingKind.Warehouse, 14 => BuildingKind.Market,
+        15 => BuildingKind.StoneWorkshop, 16 => BuildingKind.Bank,
+        17 => BuildingKind.Cottage, 18 => BuildingKind.StoneHouse, 19 => BuildingKind.PowerPlant,
+        20 => BuildingKind.Foundry, 21 => BuildingKind.AdvancedMill, 22 => BuildingKind.AdvancedFarm,
+        23 => BuildingKind.AdvancedQuarry, 24 => BuildingKind.OilPlatform, 25 => BuildingKind.EngineeringCenter,
+        _ => BuildingKind.Headquarters
+    };
 
     public void UpdateDefense(UnitWorld world, bool muted)
     {
@@ -204,7 +287,7 @@ public partial class MapHud : Node2D
                 float rate = UnitWorld.TicksPerSecond / (float)weapon.AttackTicks;
                 string shape = weapon.Shape switch
                 {
-                    AttackShape.Circle => $"溅射 {weapon.Radius:0.#} 格",
+                    AttackShape.Circle => $"溅射 {weapon.Radius:0.##} 格",
                     AttackShape.Cone => $"扇形 {weapon.ArcDegrees:0.#}°",
                     _ => "单体"
                 };
@@ -218,8 +301,8 @@ public partial class MapHud : Node2D
                     _ => ""
                 };
                 string damage = weapon.DirectDamage > 0 ? $"{weapon.DirectDamage} / {weapon.Damage}" : $"{weapon.Damage}";
-                string range = weapon.MinRange > 0 ? $"{weapon.MinRange}–{weapon.AttackRange}" : $"{weapon.AttackRange:0.#}";
-                _unitDetails = $"{_selectionKinds}   {rank}   生命 {health}/{definition.MaxHealth}   护甲 {definition.Defense.Physical}%   移速 {definition.MoveSpeed:0.#}   {weaponMode}" +
+                string range = weapon.MinRange > 0 ? $"{weapon.MinRange}–{weapon.AttackRange}" : $"{weapon.AttackRange:0.##}";
+                _unitDetails = $"{_selectionKinds}   {rank}   生命 {health}/{definition.MaxHealth}   护甲 {definition.Defense.Physical}%   移速 {definition.MoveSpeed:0.##}   {weaponMode}" +
                     (burning ? "   燃烧中" : "");
                 _weaponDetails = $"{shape}   射程 {range}   伤害 {damage}   攻速 {rate:0.##}/秒   冷却 {cooldown} 步   噪音 {weapon.NoiseRadius} 格" +
                     (weapon.BlocksOnWalls ? "   墙体阻挡" : "");
@@ -355,7 +438,7 @@ public partial class MapHud : Node2D
         }
         return _selectedCount > 0
             ? "右键  移动    Shift  追加    Ctrl + 1～9  编队    双按定位"
-            : "左键  点选 / 框选      方向键 / 中键  平移      滚轮  缩放";
+            : "左键  点选 / 框选    贴边 / 中键  平移    滚轮  缩放    F11  全屏";
     }
 
     public void UpdateMap(MapCamera camera, Vector2I? cell, Terrain? terrain, int count, int selected, Rect2? box,
@@ -388,7 +471,7 @@ public partial class MapHud : Node2D
         if (_camera == null) return;
         var size = GetViewportRect().Size;
         var projection = _camera.Projection;
-        var accent = _building != null || _terrain is Terrain.Water or Terrain.Rock ? new Color("ffb86b") : _lime;
+        var accent = _building != null || _terrain is Terrain.Water or Terrain.Rock or Terrain.Gold ? new Color("ffb86b") : _lime;
         if (_box is Rect2 box)
         {
             DrawRect(box, _lime with { A = 0.15f });
@@ -404,11 +487,15 @@ public partial class MapHud : Node2D
             DrawPolyline(outline, accent, 2.5f, true);
         }
 
-        if (_phase != DefensePhase.Sandbox) DrawDefense(size);
+        if (_economyMode) DrawEconomy(size);
+        else if (_phase != DefensePhase.Sandbox) DrawDefense(size);
         else DrawSandbox(size);
-        DrawUnitDetails(size);
-        DrawCommandBar();
-        DrawStatus(size, projection, accent);
+        if (!_economyMode)
+        {
+            DrawUnitDetails(size);
+            DrawCommandBar();
+            DrawStatus(size, projection, accent);
+        }
         if (_phase is DefensePhase.Victory or DefensePhase.Defeat) DrawResult(size);
     }
 
@@ -474,7 +561,7 @@ public partial class MapHud : Node2D
         DrawRect(new Rect2(center - new Vector2(200, 94), 400, 4), color);
         Text(center.X - 159, center.Y - 33, won ? "成功抵御五波尸潮" : "指挥中心已陷落", color, 28);
         Text(center.X - 158, center.Y + 6, $"第 {_wave} 波      尸潮击杀 {_spawned - _zombies}      存活守军 {_unitCount}", _white);
-        Text(center.X - 158, center.Y + 55, LocalPlayer == 0 ? "按 R 重新开始" : "按 F2 返回房间", _lime, 18);
+        Text(center.X - 158, center.Y + 55, LocalPlayer == 0 ? "按 R 返回开局设置" : "按 F2 返回房间", _lime, 18);
     }
 
     private void DrawUnitDetails(Vector2 size)
@@ -526,6 +613,8 @@ public partial class MapHud : Node2D
             Terrain.Water => "水面   不可通行",
             Terrain.Bridge => "桥梁   减速通行",
             Terrain.Rock => "岩石   不可通行",
+            Terrain.Dirt => "泥地   可通行   可建造",
+            Terrain.Gold => "金矿   可通行   不可建",
             _ => _camera.Pointer is Vector2 mouse && !InCommandBar(mouse) ? "地图外" : "移动鼠标查看"
         };
         DrawCircle(new Vector2(37, y + 23), 5, _cell.HasValue ? accent : _muted);

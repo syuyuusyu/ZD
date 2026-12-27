@@ -8,8 +8,8 @@ using System.Threading.Tasks;
 // All callbacks run on the main thread. Only the host advances the simulation.
 public sealed partial class LanSession : IDisposable
 {
-    private const int Protocol = 0x5a440803;
-    private const byte Hello = 1, Frame = 2, Command = 3, Result = 4, Applied = 5, Resync = 6;
+    private const int Protocol = 0x5a44090c;
+    private const byte Hello = 1, Frame = 2, Command = 3, Result = 4, Applied = 5, Resync = 6, Roster = 7;
     private readonly List<TerrainChange> _changes = new();
     private TcpListener _listener;
     private TcpClient _client;
@@ -29,23 +29,24 @@ public sealed partial class LanSession : IDisposable
     public int RemoteSequence { get; private set; }
     public int Corrections { get; private set; }
     public TestMap Map { get; } = new();
-    public UnitWorld World { get; }
+    public UnitWorld World { get; private set; }
     public event Action FrameApplied;
     public event Action<int, IWorldCommand, CommandResult> Confirmed;
 
-    private LanSession(bool host)
+    private LanSession(bool host, UnitRules rules = null, bool economy = false)
     {
         IsHost = host;
-        World = new UnitWorld(Map);
         if (!host) return;
-        World.StartCooperativeDefense();
+        World = new UnitWorld(Map, rules: rules);
+        if (economy) World.StartEconomy(cooperative: true);
+        else World.StartCooperativeDefense();
         Map.Changed += _changes.Add;
         World.Resolved += OnResult;
     }
 
-    public static LanSession Host(int port)
+    public static LanSession Host(int port, UnitRules rules = null, bool economy = false)
     {
-        var session = new LanSession(true);
+        var session = new LanSession(true, rules, economy);
         session._listener = new TcpListener(IPAddress.Any, port);
         session._listener.Start(1);
         session.Port = ((IPEndPoint)session._listener.LocalEndpoint).Port;
@@ -75,7 +76,7 @@ public sealed partial class LanSession : IDisposable
                 _wire = new LanWire(_client.Client);
                 _lastMessage = System.Environment.TickCount64;
             }
-            if (!World.MatchFinished && System.Environment.TickCount64 - _lastMessage > 10000)
+            if (World?.MatchFinished != true && System.Environment.TickCount64 - _lastMessage > 10000)
                 throw new IOException("连接超时，本局已停止");
             if (_connecting != null)
             {
@@ -98,8 +99,20 @@ public sealed partial class LanSession : IDisposable
         {
             case Hello when IsHost && !Connected:
                 if (reader.ReadInt32() != Protocol) throw new InvalidDataException("双方游戏版本不一致");
+                _wire.Send(Roster, w =>
+                {
+                    w.Write(Protocol);
+                    w.Write(System.Text.Encoding.UTF8.GetBytes(World.Rules.ToJson()));
+                });
                 Connected = true;
                 SendFrame(true);
+                break;
+            case Roster when !IsHost && World == null:
+                if (reader.ReadInt32() != Protocol) throw new InvalidDataException("双方游戏版本不一致");
+                long size = reader.BaseStream.Length - reader.BaseStream.Position;
+                if (size is <= 0 or > UnitRules.MaxBytes) throw new InvalidDataException("房主配置大小无效");
+                string json = System.Text.Encoding.UTF8.GetString(reader.ReadBytes((int)size));
+                World = new UnitWorld(Map, rules: UnitRules.Parse(json));
                 break;
             case Command when IsHost && Connected:
                 var input = LanCommands.Read(reader);
@@ -115,7 +128,7 @@ public sealed partial class LanSession : IDisposable
             case Resync when IsHost && Connected:
                 SendFrame(true);
                 break;
-            case Frame when !IsHost:
+            case Frame when !IsHost && World != null:
                 ReceiveFrame(reader);
                 break;
             case Result when !IsHost && Connected:

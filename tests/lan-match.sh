@@ -17,7 +17,7 @@ trap cleanup EXIT
 trap 'exit 1' INT TERM
 touch "$logs"/host "$logs"/client
 runner=(godot --headless --path . res://tests/LanMatch.tscn --)
-"${runner[@]}" host >"$logs"/host 2>&1 &
+"${runner[@]}" host "$@" >"$logs"/host 2>&1 &
 host_pid=$!
 port=""
 for ((i=0; i<200; i++)); do
@@ -27,7 +27,7 @@ for ((i=0; i<200; i++)); do
     sleep 0.1
 done
 [[ -n "$port" ]] || { echo "Host failed to open a LAN session" >&2; exit 1; }
-"${runner[@]}" client "$port" >"$logs"/client 2>&1 &
+"${runner[@]}" client "$port" "$@" >"$logs"/client 2>&1 &
 client_pid=$!
 wait "$client_pid"
 wait "$host_pid"

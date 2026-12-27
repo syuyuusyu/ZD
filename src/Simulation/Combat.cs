@@ -3,8 +3,8 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 
-public enum ZombieState { Idle, Wander, Investigate, Chase, Attack, Assault, Windup }
-public enum CombatEventKind { Shot, Noise, Damage, Death }
+public enum ZombieState { Idle, Wander, Investigate, Chase, Attack, Assault, Windup, Vaulting = 7 }
+public enum CombatEventKind { Shot, Noise, Damage, Death, AcidLaunch, AcidImpact, Sweep }
 
 public readonly record struct CombatEvent(int Tick, int Sequence, CombatEventKind Kind,
     int SourceId, int TargetId, Vector2 From, Vector2 To, int Amount);
@@ -23,9 +23,10 @@ public readonly record struct ZombieTarget(int Id, Vector2 Point, float Distance
 
 public sealed partial class UnitWorld
 {
+    public const int VaultTicks = 5;
     private const int BurnInterval = 5;
     private const int BurnDuration = BurnInterval * 4;
-    private const int RegenDelay = TicksPerSecond * 5;
+    private const int RegenDelay = TicksPerSecond * 2;
 
     private readonly Func<ZombieTarget, ZombieTarget, bool> _preferTarget;
     private readonly List<CombatEvent> _combatEvents = new();
@@ -34,6 +35,7 @@ public sealed partial class UnitWorld
     private readonly Dictionary<int, (Vector2 Point, float Score)> _heard = new();
     private readonly List<Unit> _combatNearby = new();
     private readonly List<Unit> _combatUnits = new();
+    private readonly List<Building> _firingTowers = new();
 
     // Only map zombies investigating an obstructed sound need a local field.
     private readonly Dictionary<(int Region, Vector2I Goal), (Vector2 Stop, FlowField Field)> _localPaths = new();
@@ -69,6 +71,7 @@ public sealed partial class UnitWorld
 
     private void ResolveCombat()
     {
+        ResolveAcidShots();
         if (ZombieCount == 0)
         {
             foreach (var unit in _units.Values)
@@ -90,11 +93,12 @@ public sealed partial class UnitWorld
         foreach (var noise in _audibleNoise)
         {
             if (AssaultCount == ZombieCount) break;
-            _index.Query(noise.From, noise.Amount, _combatNearby);
+            if (noise.Amount <= 0) continue;
+            _index.QueryHearing(noise.From, noise.Amount, _combatNearby);
+            float radiusSquared = (float)noise.Amount * noise.Amount;
             foreach (var unit in _combatNearby)
             {
-                if (!unit.IsZombie || unit.Assailant) continue;
-                float score = unit.Position.DistanceSquaredTo(noise.From) / (noise.Amount * noise.Amount);
+                float score = unit.Position.DistanceSquaredTo(noise.From) / radiusSquared;
                 if (!_heard.TryGetValue(unit.Id, out var old) || score < old.Score)
                     _heard[unit.Id] = (noise.From, score);
             }
@@ -120,17 +124,32 @@ public sealed partial class UnitWorld
         }
         foreach (var building in _buildings.Values)
         {
-            if (!building.Complete || building.Definition.Weapon is not WeaponDefinition weapon ||
+            if (!building.Complete || building.Infected || !building.Powered || building.Definition.Weapon == null ||
                 Tick < building.NextAttackTick) continue;
+            _firingTowers.Add(building);
+        }
+        if (EconomyEnabled && _firingTowers.Count > 1)
+            _firingTowers.Sort(static (a, b) => a.Id.CompareTo(b.Id));
+        foreach (var building in _firingTowers)
+        {
+            var weapon = building.Definition.Weapon;
             var target = FindVisibleZombie(building.Center, building.Id, weapon);
             if (target == null) continue;
             building.NextAttackTick = Tick + weapon.AttackTicks;
             Shoot(building.Id, building.Center, target, weapon);
         }
+        _firingTowers.Clear();
 
         foreach (var unit in _units.Values)
         {
+            if (unit.AggroSourceId != 0 && !TryGetAggroSource(unit, out _, out _))
+                unit.AggroSourceId = unit.AggroUntilTick = 0;
             if (unit.TargetId == 0 || _units.ContainsKey(unit.TargetId) || _buildings.ContainsKey(unit.TargetId)) continue;
+            if (unit.State == ZombieState.Vaulting)
+            {
+                EndVault(unit);
+                continue;
+            }
             unit.TargetId = 0;
             if (!unit.IsZombie || unit.State == ZombieState.Windup) continue;
             unit.State = unit.Assailant ? ZombieState.Assault : ZombieState.Wander;
@@ -187,7 +206,6 @@ public sealed partial class UnitWorld
         unit.TargetId = target?.Id ?? 0;
         if (target == null || !ready) return;
         unit.NextAttackTick = Tick + weapon.AttackTicks;
-        MarkCombat(unit);
         Shoot(unit.Id, unit.Position, target, weapon);
     }
 
@@ -221,7 +239,7 @@ public sealed partial class UnitWorld
         if (weapon.NoiseRadius > 0) EmitNoise(sourceId, from, weapon.NoiseRadius);
         if (weapon.Shape == AttackShape.Single)
         {
-            DamageUnit(sourceId, from, target, directDamage, weapon.DamageType, weapon.Ignites);
+            DamageUnit(sourceId, from, target, directDamage, weapon.DamageType, weapon.Ignites, refreshAggro: true);
             return;
         }
 
@@ -245,22 +263,28 @@ public sealed partial class UnitWorld
                 if (!CanFireThrough(center, victim.Position, sourceId, weapon.BlocksOnWalls)) continue;
             }
             int damage = victim == target ? directDamage : weapon.Damage;
-            DamageUnit(sourceId, from, victim, damage, weapon.DamageType, weapon.Ignites);
+            DamageUnit(sourceId, from, victim, damage, weapon.DamageType, weapon.Ignites, refreshAggro: true);
         }
     }
 
-    private void DamageUnit(int source, Vector2 from, Unit target, int amount, DamageType type, bool ignites = false)
+    private void DamageUnit(int source, Vector2 from, Unit target, int amount, DamageType type,
+        bool ignites = false, bool refreshAggro = false)
     {
         int damage = Math.Min(target.HealthHundredths,
             target.Definition.Defense.DamageHundredths(amount, type));
         if (damage <= 0) return;
-        MarkCombat(target);
         int previousHealth = target.Health;
         target.HealthHundredths -= damage;
         // Preserve the integer presentation event. Fractional health stays in the simulation.
         EmitCombat(CombatEventKind.Damage, source, target.Id, from, target.Position, previousHealth - target.Health);
         if (target.HealthHundredths != 0)
         {
+            if (target.Definition.RegenFactor > 0) target.RegenAtTick = Tick + RegenDelay;
+            if (refreshAggro && target.IsZombie)
+            {
+                target.AggroSourceId = source;
+                target.AggroUntilTick = Tick + AggroTicks;
+            }
             if (ignites && target.Definition.Defense.Fire < 100)
             {
                 if (target.NextBurnTick == 0) target.NextBurnTick = Tick + BurnInterval;
@@ -274,11 +298,6 @@ public sealed partial class UnitWorld
             attacker.Experience = Math.Min(attacker.Definition.VeteranThreshold, attacker.Experience + experience);
         EmitCombat(CombatEventKind.Death, source, target.Id, target.Position, target.Position, 0);
         Destroy(target.Id);
-    }
-
-    private void MarkCombat(Unit unit)
-    {
-        if (!unit.IsZombie && unit.Definition.RegenPerSecond > 0) unit.RegenAtTick = Tick + RegenDelay;
     }
 
     private void AdvanceCombatStatus(Unit unit)
@@ -295,24 +314,27 @@ public sealed partial class UnitWorld
         }
         if (unit.HealthHundredths == 0 || unit.RegenAtTick == 0 || Tick < unit.RegenAtTick) return;
         int maximum = unit.Definition.MaxHealth * 100;
-        int healing = unit.Definition.RegenPerSecond * (100 / TicksPerSecond);
-        unit.HealthHundredths = Math.Min(maximum, unit.HealthHundredths + healing);
-        if (unit.HealthHundredths == maximum) unit.RegenAtTick = 0;
+        int healing = (int)Math.Round(maximum * unit.Definition.RegenFactor, MidpointRounding.AwayFromZero);
+        unit.HealthHundredths += Math.Min(maximum - unit.HealthHundredths, healing);
+        unit.RegenAtTick = unit.HealthHundredths == maximum ? 0 : Tick + TicksPerSecond;
     }
 
-    private void DamageBuilding(Unit attacker, Building target, int amount)
+    private void DamageBuilding(int source, Vector2 from, Building target, int amount)
     {
         int damage = Math.Min(target.Health, amount);
         if (damage <= 0) return;
+        int previous = target.Health;
         target.Health -= damage;
-        EmitCombat(CombatEventKind.Damage, attacker.Id, target.Id, attacker.Position, target.Center, damage);
+        if (EconomyEnabled) TryInfect(target);
+        EmitCombat(CombatEventKind.Damage, source, target.Id, from, target.Center, previous - target.Health);
         if (target.Health != 0) return;
-        EmitCombat(CombatEventKind.Death, attacker.Id, target.Id, target.Center, target.Center, 0);
+        EmitCombat(CombatEventKind.Death, source, target.Id, target.Center, target.Center, 0);
         RemoveBuilding(target);
     }
 
     private void ResolveZombie(Unit unit)
     {
+        if (unit.State == ZombieState.Vaulting) return;
         var weapon = unit.Definition.Weapon;
         if (unit.State == ZombieState.Windup)
         {
@@ -323,25 +345,35 @@ public sealed partial class UnitWorld
             Strike(unit, weapon);
         }
 
+        if (unit.Definition.Type == UnitType.Vaulter && unit.VaultDirection != Vector2I.Zero)
+            ForgetDistantVault(unit);
         // Re-rank even during cooldown. Changing targets never resets the attack timer.
-        var target = FindLocalTarget(unit);
+        bool spitter = unit.Definition.Type == UnitType.Spitter;
+        ZombieTarget target;
+        if (spitter) target = FindAcidTarget(unit, weapon);
+        else
+        {
+            target = unit.AggroSourceId != 0 ? FindAggroTarget(unit) : default;
+            if (target.Id == 0) target = FindLocalTarget(unit);
+        }
+        if (unit.Definition.NeedsWidePath) target = ResolveWideTarget(unit, target);
         unit.TargetId = target.Id;
         if (target.Id != 0)
         {
             unit.Investigation = null;
             unit.NextWanderTick = 0;
-            unit.Approach = target.Point.MoveToward(unit.Position, 0.01f);
+            if (unit.Definition.Type == UnitType.Vaulter && _buildings.TryGetValue(target.Id, out var wall) &&
+                wall.Definition.Kind == BuildingKind.Wall && PrepareVault(unit, wall.Origin)) return;
+            unit.Approach = unit.Definition.NeedsWidePath ? target.Point : target.Point.MoveToward(unit.Position, 0.01f);
             float reach = weapon.AttackRange;
-            if (target.DistanceSquared > reach * reach)
+            if (target.DistanceSquared > reach * reach ||
+                (unit.Definition.NeedsWidePath && !_planner.Grid.Clear(unit.Position, target.Point.MoveToward(unit.Position, 0.01f))))
             {
                 unit.State = ZombieState.Chase;
                 return;
             }
-            unit.State = ZombieState.Attack;
-            if (Tick < unit.NextAttackTick) return;
-            unit.NextAttackTick = Tick + weapon.AttackTicks;
-            if (weapon.WindupTicks > 0) unit.State = ZombieState.Windup;
-            else Strike(unit, weapon);
+            if (spitter) LaunchAcid(unit, target, weapon);
+            else BeginZombieAttack(unit, weapon);
             return;
         }
 
@@ -370,6 +402,148 @@ public sealed partial class UnitWorld
         unit.State = unit.Investigation.HasValue ? ZombieState.Investigate : ZombieState.Wander;
     }
 
+    private void BeginZombieAttack(Unit unit, WeaponDefinition weapon)
+    {
+        unit.State = ZombieState.Attack;
+        if (Tick < unit.NextAttackTick) return;
+        unit.NextAttackTick = Tick + weapon.AttackTicks;
+        if (weapon.WindupTicks > 0) unit.State = ZombieState.Windup;
+        else Strike(unit, weapon);
+    }
+
+    private static readonly Vector2I[] VaultDirections =
+        { Vector2I.Left, Vector2I.Right, Vector2I.Up, Vector2I.Down };
+
+    private bool PrepareVault(Unit unit, Vector2I wall)
+    {
+        var from = unit.Position;
+        var offset = wall - (Vector2I)from;
+        Vector2I direction = Vector2I.Zero;
+        Vector2 approach = default;
+        float bestDistance = float.PositiveInfinity;
+
+        foreach (var candidate in VaultDirections)
+        {
+            // Approach from the side the actor is already on. Centering first
+            // makes the later jump cardinal even when approaching a corner.
+            if (Along(offset, candidate) <= 0) continue;
+            var point = (Vector2)(wall - candidate) + Vector2.One * 0.5f;
+            float distance = from.DistanceSquaredTo(point);
+            if (distance >= bestDistance || !_planner.Grid.Clear(from, point) ||
+                !TryVaultLanding(wall, candidate, out _)) continue;
+            (direction, approach, bestDistance) = (candidate, point, distance);
+        }
+
+        if (direction == Vector2I.Zero) return false;
+        if (from != approach)
+        {
+            unit.Approach = approach;
+            unit.State = ZombieState.Chase;
+            return true;
+        }
+        unit.State = ZombieState.Vaulting;
+        unit.Approach = (Vector2)wall + Vector2.One * 0.5f;
+        unit.VaultEndTick = Tick + VaultTicks;
+        unit.VaultDirection = direction;
+        unit.VaultLanding = Vector2I.Zero;
+        return true;
+    }
+
+    // Fixed order keeps placement independent of spatial bucket insertion order.
+    private static readonly Vector2[] LandingOffsets =
+    [
+        Vector2.Zero,
+        new(-1, 1), new(-1, -1), new(1, 1), new(1, -1),
+        Vector2.Left, Vector2.Right, Vector2.Up, Vector2.Down
+    ];
+
+    private bool TryVaultLanding(Vector2I wall, Vector2I direction, out Vector2 landing)
+    {
+        var cell = wall + direction;
+        if (_buildings.TryGetValue(_map.BuildingAt(cell), out var next) &&
+            next.Definition.Kind == BuildingKind.Wall) cell += direction;
+        var center = (Vector2)cell + Vector2.One * 0.5f;
+        landing = center;
+        if (!_map.IsWalkable(cell) || IsExit(cell)) return false;
+        // A unit in a neighboring cell cannot reach the center, but can overlap
+        // an off-center position. Collect nearby bodies once for all candidates.
+        if (!_index.Occupied(cell)) return true;
+        const float separation = UnitRadius * 2;
+        _index.Query(center, 1f, _combatNearby);
+        foreach (var offset in LandingOffsets)
+        {
+            var point = center + offset * (0.5f - UnitRadius);
+            bool clear = true;
+            foreach (var other in _combatNearby)
+            {
+                if (point.DistanceSquaredTo(other.Position) >= separation * separation) continue;
+                clear = false;
+                break;
+            }
+            if (!clear) continue;
+            landing = point;
+            return true;
+        }
+        return false;
+    }
+
+    private bool VaultWallPresent(Unit unit) => unit.TargetId != 0 &&
+        _map.BuildingAt((Vector2I)unit.Position + unit.VaultDirection) == unit.TargetId;
+
+    private Vector2 LandVault(Unit unit)
+    {
+        if (!VaultWallPresent(unit))
+        {
+            EndVault(unit);
+            return unit.Position;
+        }
+
+        var direction = unit.VaultDirection;
+        var wall = (Vector2I)unit.Position + direction;
+        if (!TryVaultLanding(wall, direction, out var landing))
+        {
+            unit.VaultEndTick = 0;
+            unit.VaultDirection = Vector2I.Zero;
+            BeginZombieAttack(unit, unit.Definition.Weapon);
+            return unit.Position;
+        }
+
+        EndVault(unit);
+        unit.VaultDirection = direction;
+        unit.VaultLanding = (Vector2I)landing;
+        return landing;
+    }
+
+    private static void EndVault(Unit unit)
+    {
+        unit.VaultEndTick = 0;
+        unit.VaultDirection = Vector2I.Zero;
+        unit.VaultLanding = Vector2I.Zero;
+        unit.TargetId = 0;
+        unit.State = unit.Assailant ? ZombieState.Assault : ZombieState.Wander;
+        unit.NextWanderTick = 0;
+    }
+
+    private static int Along(Vector2I offset, Vector2I direction) => offset.X * direction.X + offset.Y * direction.Y;
+
+    private static void ForgetDistantVault(Unit unit)
+    {
+        var offset = unit.Position - ((Vector2)unit.VaultLanding + Vector2.One * 0.5f);
+        float range = unit.Definition.SightRange;
+        if (offset.Dot((Vector2)unit.VaultDirection) >= -0.5f && offset.LengthSquared() <= range * range) return;
+        unit.VaultDirection = Vector2I.Zero;
+        unit.VaultLanding = Vector2I.Zero;
+    }
+
+    private static bool IsCrossedWall(Unit unit, Building building)
+    {
+        if (building.Definition.Kind != BuildingKind.Wall) return false;
+        var offset = unit.VaultLanding - building.Origin;
+        var direction = unit.VaultDirection;
+        int depth = Along(offset, direction);
+        return depth is 1 or 2 && Math.Abs(offset.X * direction.Y - offset.Y * direction.X) <= unit.Definition.SightRange;
+    }
+
     private void Strike(Unit attacker, WeaponDefinition weapon)
     {
         var from = attacker.Position;
@@ -378,19 +552,65 @@ public sealed partial class UnitWorld
 
         if (_units.TryGetValue(attacker.TargetId, out var defender))
         {
-            if (InReach(defender.Position)) DamageUnit(attacker.Id, from, defender, weapon.Damage, weapon.DamageType);
+            if (!InReach(defender.Position)) return;
+            if (weapon.Shape == AttackShape.Cone) Sweep(attacker, defender.Position, weapon);
+            else DamageUnit(attacker.Id, from, defender, weapon.Damage, weapon.DamageType);
         }
         else if (_buildings.TryGetValue(attacker.TargetId, out var building))
         {
-            Vector2 origin = building.Origin;
-            if (InReach(from.Clamp(origin, origin + Vector2.One * building.Definition.Size)))
-                DamageBuilding(attacker, building, weapon.Damage);
+            var point = BuildingEdge(from, building);
+            if (!InReach(point)) return;
+            if (weapon.Shape == AttackShape.Cone) Sweep(attacker, point, weapon);
+            else DamageBuilding(attacker.Id, from, building, weapon.Damage);
         }
+    }
+
+    private static Vector2 BuildingEdge(Vector2 from, Building building)
+    {
+        Vector2 origin = building.Origin;
+        return from.Clamp(origin, origin + Vector2.One * building.Definition.Size);
+    }
+
+    private bool TryGetAggroSource(Unit zombie, out Unit defender, out Building tower)
+    {
+        defender = null;
+        tower = null;
+        int source = zombie.AggroSourceId;
+        if (source == 0 || Tick >= zombie.AggroUntilTick) return false;
+        if (_units.TryGetValue(source, out defender)) return !defender.IsZombie && defender.HealthHundredths > 0;
+        return _buildings.TryGetValue(source, out tower) && tower.Health > 0 && tower.Complete &&
+            !tower.Infected && tower.Definition.Kind == BuildingKind.Tower;
+    }
+
+    private ZombieTarget FindAggroTarget(Unit zombie)
+    {
+        if (!TryGetAggroSource(zombie, out var defender, out var tower)) return default;
+        return FindAggroTarget(zombie, defender, tower);
+    }
+
+    private ZombieTarget FindAggroTarget(Unit zombie, Unit defender, Building tower)
+    {
+        var from = zombie.Position;
+        var point = defender != null ? defender.Position : BuildingEdge(from, tower);
+        var grid = _planner.Grid;
+        if (grid.Clear(from, point.MoveToward(from, 0.01f), out var blocked))
+            return new ZombieTarget(zombie.AggroSourceId, point, from.DistanceSquaredTo(point),
+                defender != null ? defender.Definition.Attraction : tower.Definition.Attraction);
+
+        if (!_buildings.TryGetValue(_map.BuildingAt(blocked), out var wall) ||
+            wall.Definition.Kind != BuildingKind.Wall ||
+            (zombie.VaultDirection != Vector2I.Zero && IsCrossedWall(zombie, wall))) return default;
+
+        point = BuildingEdge(from, wall);
+        return grid.Clear(from, point.MoveToward(from, 0.01f))
+            ? new ZombieTarget(wall.Id, point, from.DistanceSquaredTo(point), wall.Definition.Attraction)
+            : default;
     }
 
     private const float DefenderAttractionRange = 3f;
 
-    private ZombieTarget FindLocalTarget(Unit zombie)
+    private ZombieTarget FindLocalTarget(Unit zombie, float defenderRange = DefenderAttractionRange,
+        float minimumDistanceSquared = -1)
     {
         var from = zombie.Position;
         float radius = zombie.Definition.SightRange;
@@ -398,7 +618,7 @@ public sealed partial class UnitWorld
         void Consider(int id, Vector2 point, int attraction)
         {
             float distance = from.DistanceSquaredTo(point);
-            if (distance > radius * radius) return;
+            if (distance <= minimumDistanceSquared || distance > radius * radius) return;
             var candidate = new ZombieTarget(id, point, distance, attraction);
             if (best.Id != 0 && !_preferTarget(candidate, best)) return;
             // Stop just outside a footprint. A wall on this segment is itself a candidate,
@@ -408,17 +628,25 @@ public sealed partial class UnitWorld
 
         if (_units.Count > ZombieCount)
         {
-            _index.Query(from, Math.Min(radius, DefenderAttractionRange), _combatNearby, soldiersOnly: true);
+            _index.Query(from, Math.Min(radius, defenderRange), _combatNearby, soldiersOnly: true);
             foreach (var other in _combatNearby)
                 Consider(other.Id, other.Position, other.Definition.Attraction);
         }
         if (_buildings.Count == 0) return best;
         foreach (var building in NearbyBuildings((Vector2I)from))
         {
-            Vector2 origin = building.Origin;
-            var edge = from.Clamp(origin, origin + Vector2.One * building.Definition.Size);
-            Consider(building.Id, edge, building.Definition.Attraction);
+            if (building.Infected) continue;
+            if (zombie.VaultDirection != Vector2I.Zero && IsCrossedWall(zombie, building)) continue;
+            Consider(building.Id, BuildingEdge(from, building), building.Definition.Attraction);
         }
+        // Infected facilities stop attracting attacks, but must not become indestructible
+        // barricades. An assault can clear a ruin that physically blocks its next step.
+        if (EconomyEnabled && best.Id == 0 && zombie.Assailant &&
+            _buildings.TryGetValue(zombie.AssaultBaseId, out var hq) &&
+            AssaultField(hq).Next((Vector2I)from) is Vector2I step &&
+            !_planner.Grid.Clear(from, (Vector2)step + Vector2.One / 2, out var blocked) &&
+            _buildings.TryGetValue(_map.BuildingAt(blocked), out var ruin) && ruin.Infected)
+            Consider(ruin.Id, BuildingEdge(from, ruin), 0);
         return best;
     }
 
@@ -433,7 +661,7 @@ public sealed partial class UnitWorld
         if (_sightVersion != _map.Version)
         {
             foreach (var list in _sight) list?.Clear();
-            int range = Mathf.CeilToInt(UnitDefinition.MaxZombieSightRange);
+            int range = Mathf.CeilToInt(Rules.MaxZombieSightRange);
             foreach (var building in _buildings.Values)
             {
                 var min = (building.Origin - Vector2I.One * range).Max(Vector2I.Zero) / Block;
@@ -469,10 +697,19 @@ public sealed partial class UnitWorld
     private Vector2 MoveZombie(Unit unit)
     {
         unit.InvestigationEnded = false;
+        if (unit.Definition.NeedsWidePath) return MoveWideZombie(unit);
         switch (unit.State)
         {
+            case ZombieState.Vaulting:
+                if (!VaultWallPresent(unit)) EndVault(unit);
+                return unit.Position;
             case ZombieState.Chase:
-                if (!_units.ContainsKey(unit.TargetId) && !_buildings.ContainsKey(unit.TargetId))
+                if (unit.AggroSourceId != 0 && unit.TargetId == unit.AggroSourceId && Tick >= unit.AggroUntilTick)
+                    return unit.Position;
+                if (!_units.ContainsKey(unit.TargetId) &&
+                    (!_buildings.TryGetValue(unit.TargetId, out var building) ||
+                    (unit.AggroSourceId != 0 && building.Definition.Kind == BuildingKind.Wall &&
+                    !TryGetAggroSource(unit, out _, out _))))
                     return unit.Position;
                 return StepZombieToward(unit, unit.Approach);
             case ZombieState.Assault:
@@ -494,7 +731,7 @@ public sealed partial class UnitWorld
                         break;
                     }
                 }
-                return unit.Position.MoveToward(unit.Approach, unit.Definition.MoveSpeed / (3 * TicksPerSecond));
+                return unit.Position.MoveToward(unit.Approach, unit.Definition.WalkSpeed / TicksPerSecond);
             default:
                 return unit.Position;
         }
@@ -551,7 +788,16 @@ public sealed partial class UnitWorld
     private Vector2 StepZombieToward(Unit unit, Vector2 goal)
     {
         if (!_planner.Grid.Clear(unit.Position, goal))
+        {
+            // A wall placed behind the horde can block the route back to the HQ.
+            // In that case the crossed wall must be eligible for targeting again.
+            if (unit.State == ZombieState.Assault && unit.VaultDirection != Vector2I.Zero)
+            {
+                unit.VaultDirection = Vector2I.Zero;
+                unit.VaultLanding = Vector2I.Zero;
+            }
             goal = (Vector2)(Vector2I)unit.Position + Vector2.One * 0.5f;
+        }
         return Steer(unit, goal);
     }
 }

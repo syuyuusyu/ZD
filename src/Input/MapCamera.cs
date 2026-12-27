@@ -11,6 +11,7 @@ public partial class MapCamera : Camera2D
     public Vector2? Pointer { get; private set; }
 
     private bool _dragging;
+    internal System.Func<Vector2, bool> OverDeveloperPanel { get; set; }
 
     public override void _Ready()
     {
@@ -33,6 +34,12 @@ public partial class MapCamera : Camera2D
     {
         if (!GetWindow().HasFocus())
             return;
+
+        if (input is InputEventMouse over && !_dragging && OverDeveloperPanel?.Invoke(over.Position) == true)
+        {
+            Pointer = null;
+            return;
+        }
 
         if (input is InputEventMouse mouse)
             Pointer = GetViewportRect().HasPoint(mouse.Position) ? mouse.Position : null;

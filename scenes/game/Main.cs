@@ -4,6 +4,7 @@ public enum CommandMode { Normal, ForceMove, Build, Edit, AttackMove }
 
 public partial class Main : Node2D
 {
+    private static bool _windowInitialized;
     private TestMap _map;
     private MapCamera _camera;
     private MapHud _hud;
@@ -13,17 +14,32 @@ public partial class Main : Node2D
     public bool Muted => _audio.Muted;
     private int PlayerId => _hud.LocalPlayer == 2 ? 2 : 1;
     private LanMenu _menu;
+    private UnitTuningMenu _tuning;
+    private UnitRules _localRules = UnitRules.Default;
+    private bool _unreadableFile;
+    internal string RulesPath { get; set; }
     private LanSession _session;
     internal LanSession Session => _session;
     private int _renderedVersion;
     private BuildingView _buildings;
     private BuildingDefinition _tool;
+    private int _selectedBuilding;
     private CommandMode _mode;
     public UnitWorld World { get; private set; }
     public UnitOrders Orders { get; private set; }
 
     public override void _Ready()
     {
+        // Keep the player's F11 choice across restarts and leave test scenes alone.
+        if (!_windowInitialized && !Sandbox && GetTree().CurrentScene == this && DisplayServer.GetName() != "headless")
+        {
+            _windowInitialized = true;
+            // Godot removes window options from OS.GetCmdlineArgs() during startup.
+            if (GetWindow().Mode == Window.ModeEnum.Windowed &&
+                !System.Array.Exists(System.Environment.GetCommandLineArgs(),
+                    arg => arg is "--windowed" or "-w" or "--resolution" or "--wid"))
+                GetWindow().Mode = Window.ModeEnum.Fullscreen;
+        }
         _camera = GetNode<MapCamera>("Camera");
         _hud = GetNode<MapHud>("Overlay/Hud");
         _audio = new BattleAudio(this);
@@ -35,18 +51,76 @@ public partial class Main : Node2D
         _menu.JoinRequested += ConnectRoom;
         _menu.Cancelled += CancelMenu;
         _menu.LeaveRequested += () => LeaveRoom("已退出联机对局。");
-        BeginSinglePlayer();
+        if (!Sandbox && (GetTree().CurrentScene == this || RulesPath != null))
+        {
+            RulesPath ??= ProjectSettings.GlobalizePath("user://units.json");
+            _localRules = UnitRuleFile.Load(RulesPath, out string warning);
+            _unreadableFile = warning.Length > 0;
+            _camera.SetProcess(false);
+            _camera.SetProcessInput(false);
+            _hud.Hide();
+            _tuning = new UnitTuningMenu();
+            AddChild(_tuning);
+            _tuning.Requested += StartWithRules;
+            _tuning.Open(_localRules, warning);
+        }
+        else BeginSinglePlayer();
         // Sample the canvas after the camera has handled continuous movement.
         ProcessPriority = 1;
         GD.Print("ZD_BOOT_OK");
     }
 
-    private void BeginSinglePlayer(bool heavyTrial = false)
+    private void StartWithRules(UnitRules rules, int mode)
+    {
+        if (_tuning == null || World != null || _session != null || _menu.Opened) return;
+        bool changed = rules.ToJson() != _localRules.ToJson();
+        if (mode != 0 && _unreadableFile && changed)
+        {
+            _tuning.ShowError("原配置无法读取。请先备份原文件，再点保存配置以替换它。");
+            return;
+        }
+        if (mode == 0 || changed)
+        {
+            try { UnitRuleFile.Save(RulesPath, rules); }
+            catch (System.Exception e) when (e is System.IO.IOException or System.UnauthorizedAccessException)
+            {
+                _tuning.ShowError("写入失败，请检查用户目录权限或磁盘空间。原配置未更改。");
+                return;
+            }
+        }
+        _localRules = rules;
+        if (mode == 0)
+        {
+            _unreadableFile = false;
+            _tuning.Saved(rules);
+            return;
+        }
+        if (mode == 3)
+        {
+            _tuning.Saved(rules);
+            _tuning.Hide();
+            _menu.ShowMenu();
+            return;
+        }
+        if (mode == 5)
+        {
+            var map = new TestMap();
+            var world = new UnitWorld(map, rules: rules);
+            world.StartDeveloperTrial();
+            Bind(world, map, 0);
+            OpenDeveloperTools();
+            return;
+        }
+        BeginSinglePlayer(mode == 2, mode == 4);
+    }
+
+    private void BeginSinglePlayer(bool heavyTrial = false, bool economy = false)
     {
         var map = new TestMap();
-        var world = new UnitWorld(map);
-        world.SpawnSingleDefenders(heavyTrial);
-        if (!Sandbox)
+        var world = new UnitWorld(map, rules: _localRules);
+        if (economy) world.StartEconomy();
+        else world.SpawnSingleDefenders(heavyTrial);
+        if (!Sandbox && !economy)
         {
             world.StartDefense();
             world.SpawnRoamers();
@@ -57,10 +131,21 @@ public partial class Main : Node2D
 
     private void Bind(UnitWorld world, TestMap map, int player)
     {
+        if (_tuning != null)
+        {
+            _tuning.Requested -= StartWithRules;
+            _tuning.Hide();
+            _tuning.QueueFree();
+            _tuning = null;
+            _camera.SetProcess(true);
+            _camera.SetProcessInput(true);
+            _hud.Show();
+        }
         if (Orders != null) GetWindow().FocusExited -= Orders.CancelDrag;
         _audio.Stop();
         _map = map;
         World = world;
+        _selectedBuilding = 0;
         _view.LocalPlayer = _buildings.LocalPlayer = _hud.LocalPlayer = player;
         Orders = new UnitOrders(World, _camera, PlayerId, player == 0 ? null : _session.Submit);
         GetWindow().FocusExited += Orders.CancelDrag;
@@ -71,7 +156,14 @@ public partial class Main : Node2D
             if (command.PlayerId == PlayerId) _hud.OnBuild(command, result);
         };
         World.EditResolved += _hud.OnEdit;
+        if (world.EconomyEnabled)
+            world.Resolved += (command, result) =>
+            {
+                if (command is ProductionCommand production && command.PlayerId == PlayerId) _hud.OnProduction(production, result);
+            };
+        _hud.UpdateEconomy(world, PlayerId, 0);
         SetMode(CommandMode.Normal);
+        if (world.EconomyEnabled) _camera.Zoom = Vector2.One * 0.78f;
         _camera.CenterOn(_camera.Projection.ToWorld(new Vector2(64, 64)));
         RebuildTerrain();
     }
@@ -79,7 +171,7 @@ public partial class Main : Node2D
     public override void _ExitTree()
     {
         _session?.Dispose();
-        GetWindow().FocusExited -= Orders.CancelDrag;
+        if (Orders != null) GetWindow().FocusExited -= Orders.CancelDrag;
         _audio.Stop();
     }
 
@@ -87,7 +179,7 @@ public partial class Main : Node2D
     {
         try
         {
-            _session = address == null ? LanSession.Host(port) : LanSession.Join(address, port);
+            _session = address == null ? LanSession.Host(port, _localRules, _menu.HostEconomy) : LanSession.Join(address, port);
             _menu.ShowWaiting(address == null ? $"房间已创建，等待队友加入。端口 {port}" : $"正在连接 {address}:{port}");
         }
         catch (System.Exception e) when (e is System.Net.Sockets.SocketException or System.ArgumentException)
@@ -104,6 +196,11 @@ public partial class Main : Node2D
             _session = null;
         }
         _menu.CloseMenu();
+        if (_tuning != null)
+        {
+            _tuning.Show();
+            return;
+        }
         _camera.SetProcess(true);
         _camera.SetProcessInput(true);
     }
@@ -121,8 +218,34 @@ public partial class Main : Node2D
 
     public override void _Input(InputEvent input)
     {
-        if (input is not InputEventKey { Pressed: true, Echo: false } key ||
-            (key.Keycode != Key.F2 && !(_menu.Opened && key.Keycode == Key.Escape))) return;
+        if (_developer != null && input is InputEventMouseButton { Pressed: false, ButtonIndex: MouseButton.Left } mouse &&
+            _developer.Contains(mouse.Position)) Orders.CancelDrag();
+        if (input is not InputEventKey { Pressed: true, Echo: false } key) return;
+        if (_developer != null && DeveloperKey(key))
+        {
+            GetViewport().SetInputAsHandled();
+            return;
+        }
+        if (key.Keycode == Key.F11)
+        {
+            GetViewport().SetInputAsHandled();
+            Orders?.CancelDrag();
+            _camera.ResetPointer();
+            var window = GetWindow();
+            window.Mode = window.Mode is Window.ModeEnum.Fullscreen or Window.ModeEnum.ExclusiveFullscreen
+                ? Window.ModeEnum.Windowed : Window.ModeEnum.Fullscreen;
+            return;
+        }
+        if (_tuning != null && !_menu.Opened)
+        {
+            if (key.Keycode == Key.F2)
+            {
+                GetViewport().SetInputAsHandled();
+                _tuning.OpenLan();
+            }
+            return;
+        }
+        if (key.Keycode != Key.F2 && !(_menu.Opened && key.Keycode == Key.Escape)) return;
         GetViewport().SetInputAsHandled();
         if (_menu.Opened)
         {
@@ -140,8 +263,9 @@ public partial class Main : Node2D
 
     public override void _UnhandledInput(InputEvent input)
     {
-        if (_menu.Opened) return;
-        if (_session == null && !Sandbox && input is InputEventKey
+        if (_menu.Opened || World == null) return;
+        if (_developer != null && DeveloperPointer(input)) return;
+        if (_session == null && !Sandbox && !World.EconomyEnabled && input is InputEventKey
             { Keycode: Key.T, ShiftPressed: true, CtrlPressed: false, AltPressed: false, MetaPressed: false, Pressed: true, Echo: false })
         {
             BeginSinglePlayer(!_hud.HeavyTrial);
@@ -160,6 +284,12 @@ public partial class Main : Node2D
         }
         if (input is InputEventMouseButton { Pressed: true } click)
         {
+            if (World.EconomyEnabled && _selectedBuilding != 0 && click.ButtonIndex == MouseButton.Left &&
+                _hud.EconomyActionAt(click.Position, out var product) is ProductionAction action)
+            {
+                Orders.Produce(_selectedBuilding, action, product);
+                return;
+            }
             if (click.ButtonIndex == MouseButton.Right && _mode != CommandMode.Normal)
             {
                 SetMode(CommandMode.Normal);
@@ -172,6 +302,16 @@ public partial class Main : Node2D
                 if (group > 0 && _mode == CommandMode.Normal) Orders.RecallGroup(group);
                 else HandleBar(_hud.BarSlot(click.Position, _mode));
                 return;
+            }
+            if (World.EconomyEnabled && _mode == CommandMode.Normal)
+            {
+                _selectedBuilding = 0;
+                if (click.ButtonIndex == MouseButton.Left && BuildingUnder(Pick(click.Position)) is { } site)
+                {
+                    Orders.ClearSelection();
+                    _selectedBuilding = site.Id;
+                    return;
+                }
             }
             if (click.ButtonIndex == MouseButton.Left && _mode != CommandMode.Normal)
             {
@@ -205,13 +345,26 @@ public partial class Main : Node2D
 
     private void SetMode(CommandMode mode)
     {
+        if (_spawnCount > 0) CancelSpawn();
         Orders.CancelDrag();
+        _selectedBuilding = 0;
         _tool = null;
+        _hud.ResetBuildPage();
         _mode = mode;
     }
 
     private void HandleBar(int slot)
     {
+        if (World.EconomyEnabled && _mode == CommandMode.Build)
+        {
+            if (slot == 99)
+            {
+                _tool = null;
+                _hud.ToggleBuildPage();
+            }
+            else if (slot is >= 1 and <= 25) _tool = World.DefinitionFor(MapHud.EconomyTool(slot));
+            return;
+        }
         if (slot < 1 || slot > 5) return;
         if (_mode == CommandMode.Build)
         {
@@ -246,7 +399,7 @@ public partial class Main : Node2D
             _session.Pump();
             if (_session.Error != null)
             {
-                if (!World.MatchFinished || _hud.LocalPlayer == 0) LeaveRoom(_session.Error);
+                if (_hud.LocalPlayer == 0 || !World.MatchFinished) LeaveRoom(_session.Error);
                 return;
             }
             if (!_session.Connected) return;
@@ -259,9 +412,12 @@ public partial class Main : Node2D
             if (_session.IsHost) _session.StepHost();
             return;
         }
-        if (_menu.Opened || World.MatchFinished) return;
-        World.Step();
-        PresentStep();
+        if (World == null || _menu.Opened || World.MatchFinished) return;
+        for (int i = 0; i < _simulationSpeed && !World.MatchFinished; i++)
+        {
+            World.Step();
+            PresentStep();
+        }
     }
 
     private void PresentStep()
@@ -274,7 +430,8 @@ public partial class Main : Node2D
             SetMode(CommandMode.Normal);
     }
 
-    private Vector2I? HoverCell => _camera.Pointer is Vector2 mouse && !_hud.InCommandBar(mouse) ? Pick(mouse) : null;
+    private Vector2I? HoverCell => _camera.Pointer is Vector2 mouse && !_hud.InCommandBar(mouse) &&
+        _developer?.Contains(mouse) != true ? Pick(mouse) : null;
 
     private Building BuildingUnder(Vector2I? cell) =>
         cell.HasValue && World.Buildings.TryGetValue(_map.BuildingAt(cell.Value), out var building) ? building : null;
@@ -282,24 +439,36 @@ public partial class Main : Node2D
     private void HandleKey(InputEventKey key)
     {
         if (key.AltPressed || key.MetaPressed) return;
+        if (_mode == CommandMode.Build && World.EconomyEnabled && key.Keycode is Key.Pageup or Key.Pagedown)
+        {
+            HandleBar(99);
+            return;
+        }
+        if (_mode == CommandMode.Build && World.EconomyEnabled && !key.CtrlPressed &&
+            key.Keycode is Key.Key0 or Key.Kp0 or Key.E or Key.F or Key.G or Key.M or Key.H or Key.N)
+        {
+            _hud.ResetBuildPage();
+            HandleBar(key.Keycode switch { Key.N => 16, Key.H => 15, Key.M => 14, Key.G => 13, Key.F => 12, Key.E => 11, _ => 10 });
+            return;
+        }
         for (int n = 1; n <= 9; n++)
         {
             if (!key.IsActionPressed($"slot_{n}")) continue;
             if (_mode == CommandMode.Build)
             {
-                if (!key.CtrlPressed) HandleBar(n);
+                if (!key.CtrlPressed) HandleBar(World.EconomyEnabled ? n + 16 * _hud.BuildPage : n);
             }
             else if (_mode == CommandMode.Normal)
             {
                 if (key.CtrlPressed) Orders.StoreGroup(n);
-                else Orders.RecallGroup(n);
+                else { _selectedBuilding = 0; Orders.RecallGroup(n); }
             }
             return;
         }
         if (key.CtrlPressed) return;
         if (key.IsActionPressed("cancel_mode"))
         {
-            if (_mode == CommandMode.Normal) Orders.ClearSelection();
+            if (_mode == CommandMode.Normal) { _selectedBuilding = 0; Orders.ClearSelection(); }
             else SetMode(CommandMode.Normal);
         }
         else if (key.IsActionPressed("toggle_sound")) _audio.Toggle();
@@ -310,7 +479,7 @@ public partial class Main : Node2D
         }
         else if (key.IsActionPressed("build_menu"))
             SetMode(_mode == CommandMode.Build ? CommandMode.Normal : CommandMode.Build);
-        else if (PlayerId == 1 && key.IsActionPressed("debug_terrain"))
+        else if (!World.EconomyEnabled && PlayerId == 1 && key.IsActionPressed("debug_terrain"))
             SetMode(_mode == CommandMode.Edit ? CommandMode.Normal : CommandMode.Edit);
         else if (key.IsActionPressed("debug_paths")) _view.ShowPaths = !_view.ShowPaths;
         else if (key.IsActionPressed("toggle_projection"))
@@ -346,10 +515,14 @@ public partial class Main : Node2D
 
     public override void _Process(double delta)
     {
+        if (World == null) return;
+        if (_developer != null) UpdateDeveloperTools();
+        if (_selectedBuilding != 0 && !World.Buildings.ContainsKey(_selectedBuilding)) _selectedBuilding = 0;
+        _hud.UpdateEconomy(World, PlayerId, _selectedBuilding);
         var cell = HoverCell;
         var placement = _tool != null && cell.HasValue
             ? World.CheckPlacement(PlayerId, _tool.Kind, cell.Value) : CommandResult.Outside;
-        _buildings.Preview(_tool, _tool == null ? null : cell, placement == CommandResult.Success);
+        _buildings.Preview(_tool, _tool == null ? null : cell, placement == CommandResult.Success, _selectedBuilding);
         _hud.UpdateBuild(World.Points(PlayerId), _tool, placement, BuildingUnder(cell));
         _hud.UpdateDefense(World, Muted);
         _hud.UpdateCommands(_mode, World, Orders);

@@ -64,6 +64,11 @@ public sealed class Unit
     public bool Assailant { get; }
     public int AssaultBaseId { get; internal set; }
     internal int NextAttackTick;
+    internal int AggroSourceId;
+    internal int AggroUntilTick;
+    internal int VaultEndTick;
+    internal Vector2I VaultDirection;
+    internal Vector2I VaultLanding;
     internal Vector2 Approach;
     internal int NextWanderTick;
     internal bool InvestigationEnded;
@@ -131,14 +136,22 @@ public readonly record struct MoveCommand(int PlayerId, int Sequence, int[] Unit
 public readonly record struct StopCommand(int PlayerId, int Sequence, int[] UnitIds) : IWorldCommand;
 public readonly record struct HoldCommand(int PlayerId, int Sequence, int[] UnitIds) : IWorldCommand;
 
+public readonly record struct AcidShot(int SourceId, Vector2 From, Vector2 To, int ImpactTick);
+
 public sealed partial class UnitWorld
 {
     public const int TicksPerSecond = 20;
+    public const int AcidFlightTicks = TicksPerSecond / 2;
+    internal const int AggroTicks = 3 * TicksPerSecond;
     private const float FormationSpacing = 0.7f;
+    internal const float UnitRadius = 0.2f;
 
     private readonly TestMap _map;
-    private readonly SpatialGrid _index = new();
+    private readonly SpatialGrid _index;
     private readonly List<Unit> _nearby = new();
+    private readonly List<Unit> _landingVaulters = new();
+    private readonly List<AcidShot> _acidShots = new();
+    public IReadOnlyList<AcidShot> AcidShots => _acidShots;
     private readonly RoutePlanner _planner;
     private readonly Queue<(Vector2I Cell, TerrainEdit Edit)> _edits = new();
     private readonly Dictionary<int, Unit> _units = new();
@@ -146,6 +159,7 @@ public sealed partial class UnitWorld
     private readonly Dictionary<int, int> _lastSequence = new();
     private int _lastEntityId;
 
+    public UnitRules Rules { get; }
     public IReadOnlyDictionary<int, Unit> Units { get; }
     public int Tick { get; private set; }
     public event Action<MoveCommand, bool> CommandResolved;
@@ -159,10 +173,12 @@ public sealed partial class UnitWorld
     internal long Candidates => _index.Candidates;
     internal double FormationMs { get; private set; }
 
-    public UnitWorld(TestMap map, Func<ZombieTarget, ZombieTarget, bool> preferTarget = null)
+    public UnitWorld(TestMap map, Func<ZombieTarget, ZombieTarget, bool> preferTarget = null, UnitRules rules = null)
     {
+        Rules = rules ?? UnitRules.Default;
         _preferTarget = preferTarget ?? ZombieTarget.PreferNearest;
         _map = map;
+        _index = new SpatialGrid(Rules);
         _planner = new RoutePlanner(map);
         Units = new ReadOnlyDictionary<int, Unit>(_units);
         Buildings = new ReadOnlyDictionary<int, Building>(_buildings);
@@ -177,23 +193,24 @@ public sealed partial class UnitWorld
     public Unit SpawnZombie(Vector2 position, bool assault = false, UnitType type = UnitType.Runner) =>
         SpawnUnit(0, position, type, assault);
 
-    private Unit SpawnUnit(int ownerId, Vector2 position, UnitType type, bool assault)
+    private Unit SpawnUnit(int ownerId, Vector2 position, UnitType type, bool assault, bool developerSpawn = false)
     {
-        var definition = UnitDefinition.For(type);
+        var definition = Rules.For(type);
         if (definition == null || definition.IsZombie != (ownerId == 0) ||
-            (definition.InitialMapOnly && (assault || Tick != 0)))
+            (definition.InitialMapOnly && (assault || Tick != 0 && !developerSpawn)))
             throw new ArgumentOutOfRangeException(nameof(type));
-        if (!IsWalkable(position))
+        if (!(definition.NeedsWidePath ? CanStandWide(position) : IsWalkable(position)))
             throw new ArgumentOutOfRangeException(nameof(position));
 
         var unit = new Unit(checked(++_lastEntityId), ownerId, position, definition, assault);
         _units.Add(unit.Id, unit);
         _index.Add(unit);
         if (unit.IsZombie) ZombieCount++;
+        else if (EconomyEnabled) ChangeEconomyUnits(unit, 1);
         if (assault)
         {
             AssaultCount++;
-            unit.AssaultBaseId = NearestBase((Vector2I)position);
+            unit.AssaultBaseId = definition.NeedsWidePath ? NearestWideBase(position) : NearestBase((Vector2I)position);
         }
         return unit;
     }
@@ -206,6 +223,7 @@ public sealed partial class UnitWorld
             _exits.Remove(id);
             unit.Health = 0;
             if (unit.IsZombie) ZombieCount--;
+            else if (EconomyEnabled) ChangeEconomyUnits(unit, -1);
             if (unit.Assailant) AssaultCount--;
         }
     }
@@ -233,6 +251,7 @@ public sealed partial class UnitWorld
             case StopCommand stop: Enqueue(stop); break;
             case HoldCommand hold: Enqueue(hold); break;
             case BuildCommand build: Enqueue(build); break;
+            case ProductionCommand production: Enqueue(production); break;
             case ReadyCommand ready: _commands.Enqueue(ready); break;
             default: throw new ArgumentException("Unknown world command");
         }
@@ -257,6 +276,7 @@ public sealed partial class UnitWorld
                 result = command switch
                 {
                     BuildCommand build => ApplyBuild(build),
+                    ProductionCommand production when EconomyEnabled => ApplyProduction(production),
                     ReadyCommand ready => ApplyReady(ready),
                     MoveCommand move when ApplyMove(move) => CommandResult.Success,
                     StopCommand stop when ApplyStop(stop) => CommandResult.Success,
@@ -268,9 +288,13 @@ public sealed partial class UnitWorld
         }
 
         AdvanceConstruction();
+        if (EconomyEnabled) AdvanceEconomy();
         while (_edits.TryDequeue(out var edit))
         {
-            bool ok = _map.TryEdit(edit.Cell, edit.Edit, Tick, _index.Occupied(edit.Cell) || IsExit(edit.Cell));
+            bool occupied = _index.Occupied(edit.Cell) || IsExit(edit.Cell);
+            if (!occupied && edit.Edit is TerrainEdit.PlaceRock or TerrainEdit.RemoveBridge)
+                occupied = WideUnitOverlaps(edit.Cell);
+            bool ok = !EconomyEnabled && _map.TryEdit(edit.Cell, edit.Edit, Tick, occupied);
             EditResolved?.Invoke(edit.Cell, ok);
         }
 
@@ -278,6 +302,11 @@ public sealed partial class UnitWorld
         foreach (var unit in _units.Values)
         {
             Vector2 next = unit.Position;
+            if (unit.State == ZombieState.Vaulting && Tick >= unit.VaultEndTick)
+            {
+                _landingVaulters.Add(unit);
+                continue;
+            }
             if (unit.IsZombie)
                 next = MoveZombie(unit);
             else if (_exits.TryGetValue(unit.Id, out var exit))
@@ -289,14 +318,17 @@ public sealed partial class UnitWorld
 
                 if (unit.Route.TryPeek(out var waypoint)) next = Steer(unit, waypoint);
             }
-            unit.Advance(next);
-            if ((Vector2I)unit.Position != (Vector2I)unit.PreviousPosition)
-            {
-                _index.Remove(unit, unit.PreviousPosition);
-                _index.Add(unit);
-            }
+            AdvanceUnit(unit, next);
         }
 
+        // Ordinary movement may open or occupy landing cells. Resolve competing
+        // jumps against the updated index in ID order, independent of dictionary slots.
+        if (_landingVaulters.Count > 0)
+        {
+            _landingVaulters.Sort((a, b) => a.Id.CompareTo(b.Id));
+            foreach (var unit in _landingVaulters) AdvanceUnit(unit, LandVault(unit));
+            _landingVaulters.Clear();
+        }
         _nearby.Clear();
         ResolveCombat();
         ResolveDefense();
@@ -304,6 +336,14 @@ public sealed partial class UnitWorld
         if (results != null)
             foreach (var (command, result) in results)
                 Report(command, result);
+    }
+
+    private void AdvanceUnit(Unit unit, Vector2 next)
+    {
+        unit.Advance(next);
+        if ((Vector2I)unit.Position == (Vector2I)unit.PreviousPosition) return;
+        _index.Remove(unit, unit.PreviousPosition);
+        _index.Add(unit);
     }
 
     internal void Report(IWorldCommand command, CommandResult result)
@@ -499,7 +539,7 @@ public sealed partial class UnitWorld
 
     private bool HasRoomToWait(Vector2 point)
     {
-        var margin = Vector2.One * 0.2f;
+        var margin = Vector2.One * UnitRadius;
         return IsWalkable(point - margin) && IsWalkable(point + margin) &&
             IsWalkable(point - margin.Orthogonal()) && IsWalkable(point + margin.Orthogonal());
     }

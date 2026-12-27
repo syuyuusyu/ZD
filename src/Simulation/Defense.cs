@@ -49,7 +49,8 @@ public sealed partial class UnitWorld
     public int ReadyMask { get; private set; }
     public int Wave { get; private set; }
     public int WaveSize => Wave == 0 ? 0 : Waves[Wave - 1].Size;
-    public int SecondsLeft => Phase == DefensePhase.Preparing ? (_waveTick - Tick + TicksPerSecond - 1) / TicksPerSecond : 0;
+    public int SecondsLeft => Phase == DefensePhase.Preparing && _waveTick > 0
+        ? (_waveTick - Tick + TicksPerSecond - 1) / TicksPerSecond : 0;
     public int TotalSpawned { get; private set; }
 
     // Scenario setup is separate from the empty world used for tools and simulation tests.
@@ -58,13 +59,14 @@ public sealed partial class UnitWorld
         var origin = new Vector2I(68, 60);
         var second = new Vector2I(60, 60);
         bool Empty(Vector2I cell) =>
-            CheckPlacement(1, BuildingKind.Headquarters, cell, out var occupants, out _) == CommandResult.Success && occupants == null;
+            CheckPlacement(1, BuildingKind.Headquarters, cell, out var occupants, out _, out _) == CommandResult.Success && occupants == null;
         if (Tick != 0 || BaseId != 0 || !Empty(origin) || (cooperative && !Empty(second)))
             throw new InvalidOperationException("Defense requires a fresh world with an empty base site.");
         BaseId = AddBase(1, origin);
         if (cooperative) SecondBaseId = AddBase(2, second);
         _points[1] = _points[2] = 800;
         PrepareWave(40);
+        if (EconomyEnabled) _waveTick = 0; // Both players can finish their opening before wave one.
     }
 
     // Ten rows allow the same 2:6:2 formation for either army size.
@@ -99,7 +101,7 @@ public sealed partial class UnitWorld
     private int AddBase(int playerId, Vector2I origin)
     {
         int id = checked(++_lastEntityId);
-        var hq = BuildingDefinition.Headquarters;
+        var hq = DefinitionFor(BuildingKind.Headquarters);
         _buildings.Add(id, new Building(id, playerId, hq, origin) { ProgressTicks = hq.BuildTicks });
         _map.SetBuilding(origin, hq.Size, id, Tick);
         return id;
@@ -149,7 +151,7 @@ public sealed partial class UnitWorld
     private void AdvanceWaves()
     {
         AssaultBlocked = false;
-        if (Phase == DefensePhase.Preparing && (Tick >= _waveTick || _startRequested))
+        if (Phase == DefensePhase.Preparing && ((_waveTick > 0 && Tick >= _waveTick) || _startRequested))
         {
             _startRequested = false;
             ReadyMask = 0;
@@ -186,10 +188,10 @@ public sealed partial class UnitWorld
     {
         if (BaseId == 0) return;
         if (BaseHealth <= 0 && SecondBaseHealth <= 0) Phase = DefensePhase.Defeat;
-        else if (Phase == DefensePhase.Fighting && PendingSpawns == 0 && AssaultCount == 0)
+        else if (Phase == DefensePhase.Fighting && PendingSpawns == 0 && AssaultCount == 0 && _acidShots.Count == 0)
         {
             if (Wave == Waves.Length) Phase = DefensePhase.Victory;
-            else PrepareWave(15);
+            else PrepareWave(EconomyEnabled ? 60 : 15);
         }
     }
 
@@ -237,5 +239,31 @@ public sealed partial class UnitWorld
         }
         var next = AssaultField(hq).Next(cell).Value;
         return (Vector2)next + Vector2.One / 2;
+    }
+
+    private int NearestWideBase(Vector2 from)
+    {
+        int best = 0, cost = int.MaxValue;
+        foreach (var hq in _buildings.Values)
+        {
+            if (!hq.Complete || hq.Definition.Kind != BuildingKind.Headquarters ||
+                !WideTerrain.TryNext(from, new(hq.Center, 0, 0), out _, out int candidate)) continue;
+            if (candidate < cost || (candidate == cost && hq.Id < best))
+                (best, cost) = (hq.Id, candidate);
+        }
+        return best;
+    }
+
+    private bool TryWideAssault(Unit unit, out Vector2 next)
+    {
+        var from = unit.Position;
+        if (_buildings.TryGetValue(unit.AssaultBaseId, out var hq) &&
+            WideTerrain.TryNext(from, new(hq.Center, 0, 0), out next, out _)) return true;
+
+        unit.AssaultBaseId = NearestWideBase(from);
+        if (_buildings.TryGetValue(unit.AssaultBaseId, out hq))
+            return WideTerrain.TryNext(from, new(hq.Center, 0, 0), out next, out _);
+        next = from;
+        return false;
     }
 }

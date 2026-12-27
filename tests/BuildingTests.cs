@@ -36,6 +36,7 @@ public partial class BuildingTests : Node
         try
         {
             TestPlacement();
+            TestWallThickness();
             TestEvacuation();
             TestReservation();
             TestFormationEvacuation();
@@ -56,6 +57,56 @@ public partial class BuildingTests : Node
             GD.PrintErr("ZD_BUILDINGS_FAILED: ", error);
             GetTree().Quit(1);
         }
+    }
+
+    private static void TestWallThickness()
+    {
+        // The center and each arm must be rejected when placed last, even at the map edge.
+        Vector2I[] cross = [Vector2I.Zero, Vector2I.Left, Vector2I.Right, Vector2I.Up, Vector2I.Down];
+        for (int missing = 0; missing < cross.Length; missing++)
+        {
+            var s = new Scenario();
+            var center = missing % 2 == 0 ? Vector2I.One : new Vector2I(126, 126);
+            for (int i = 0; i < cross.Length; i++)
+                if (i != missing) s.Place(1, i + 1, BuildingKind.Wall, center + cross[i]);
+            var gap = center + cross[missing];
+            var first = s.World.Buildings.Values.First();
+            s.Send(new BuildCommand(1, 10, BuildAction.Pause, BuildingId: first.Id), CommandResult.Success);
+            int points = s.World.Points(2), version = s.Map.Version;
+            Check(s.World.CheckPlacement(2, BuildingKind.Wall, gap) == CommandResult.WallTooThick,
+                $"Preview accepted a wall surrounded on all four sides at {center}");
+            s.Place(2, 1, BuildingKind.Wall, gap, CommandResult.WallTooThick);
+            Check(s.World.Points(2) == points && s.Map.Version == version && s.Map.BuildingAt(gap) == 0,
+                "Rejected wall charged points or changed the map");
+            s.Send(new BuildCommand(1, 11, BuildAction.Cancel, BuildingId: first.Id), CommandResult.Success);
+            s.Place(2, 2, BuildingKind.Wall, gap);
+        }
+
+        foreach (bool vertical in new[] { false, true })
+        {
+            Vector2I Cell(int x, int y) => vertical ? new(y, x) : new(x, y);
+            var bands = new Scenario();
+            int sequence = 0;
+            foreach (int y in new[] { 5, 6, 8, 9 })
+            for (int x = 3; x <= 12; x++)
+                bands.Place(1, ++sequence, BuildingKind.Wall, Cell(x, y));
+            foreach (int y in new[] { 4, 7, 10 })
+            {
+                var extra = Cell(7, y);
+                Check(bands.World.CheckPlacement(1, BuildingKind.Wall, extra) == CommandResult.WallTooThick,
+                    $"Preview allowed a third layer at {extra}");
+                bands.Place(1, ++sequence, BuildingKind.Wall, extra, CommandResult.WallTooThick);
+            }
+            bands.Place(1, ++sequence, BuildingKind.Wall, Cell(3, 7));
+            bands.Place(1, ++sequence, BuildingKind.Wall, Cell(4, 7), CommandResult.WallTooThick);
+        }
+
+        var mixed = new Scenario();
+        mixed.Place(1, 1, BuildingKind.Tower, new(5, 5));
+        for (int i = 0; i < 3; i++)
+            mixed.Place(1, i + 2, BuildingKind.Wall, new(7, 5 + i));
+        mixed.Place(1, 5, BuildingKind.Wall, new(5, 7));
+        mixed.Place(1, 6, BuildingKind.Wall, new(6, 7));
     }
 
     private static void Check(bool condition, string message)

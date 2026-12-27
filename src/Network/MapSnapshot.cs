@@ -50,7 +50,7 @@ public sealed partial class TestMap
         {
             var cell = full ? new Vector2I(i % Size, i / Size) : new Vector2I(reader.ReadByte(), reader.ReadByte());
             var tile = (Terrain)reader.ReadByte();
-            if (!Contains(cell) || tile > Terrain.Bridge) throw new InvalidDataException("Invalid terrain");
+            if (!Contains(cell) || tile > Terrain.Oil) throw new InvalidDataException("Invalid terrain");
             _cells[cell.X, cell.Y] = tile == Terrain.Bridge ? Terrain.Water : tile;
             _bridges[cell.X, cell.Y] = tile == Terrain.Bridge;
         }

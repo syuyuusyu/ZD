@@ -38,11 +38,11 @@ public partial class AbilityTests : Node
         var mutant = UnitDefinition.For(UnitType.Mutant);
         var flamer = UnitDefinition.For(UnitType.Flamer);
         Check(rocket.SecondaryWeapon is { Shape: AttackShape.Cone, AttackRange: 1.5f, Radius: 1, ArcDegrees: 120 } &&
-              rocket.Weapon is { Shape: AttackShape.Circle, MinRange: 3, AttackRange: 10, Radius: 1.8f, DirectDamage: 93 },
+              rocket.Weapon is { Shape: AttackShape.Circle, MinRange: 3, AttackRange: 10, Radius: 1.8f, DirectDamage: 0 },
             "Rocket melee and rocket minimum/maximum range definitions");
-        Check(mech.Weapon is { Shape: AttackShape.Circle, Radius: 1, Damage: 36 } &&
-              mutant.Weapon is { Shape: AttackShape.Cone, Radius: 2, ArcDegrees: 120 } &&
-              flamer.Weapon is { Shape: AttackShape.Cone, AttackRange: 3.5f, ArcDegrees: 60, Damage: 24,
+        Check(mech.SightRange == 12 && mech.Weapon is { Shape: AttackShape.Circle, Radius: 0.8f, Damage: 36 } &&
+              mutant.Weapon is { Shape: AttackShape.Cone, Radius: 2.6f, ArcDegrees: 120 } &&
+              flamer.Weapon is { Shape: AttackShape.Cone, AttackRange: 3.5f, ArcDegrees: 20, Damage: 24,
                   DamageType: DamageType.Fire, Ignites: true }, "Area weapon definitions");
 
         var world = World();
@@ -87,10 +87,13 @@ public partial class AbilityTests : Node
         splash.Step();
         Check(!artillery.MeleeMode && splash.Events.Any(e => e.Kind == CombatEventKind.Shot &&
               e.SourceId == artillery.Id && e.TargetId == primary.Id), "Rocket failed to fire outside its minimum range");
-        Check(primary.HealthHundredths == 50000 - 93 * 85 && secondary.HealthHundredths == 50000 - 70 * 85 &&
+        Check(primary.HealthHundredths == 50000 - 70 * 85 && secondary.HealthHundredths == 50000 - 70 * 85 &&
               edge.HealthHundredths == 50000 - 70 * 85 && outside.HealthHundredths == 50000 &&
               beyondRange.HealthHundredths == 50000,
-            "Rocket direct damage or 1.8-tile circular splash boundary");
+            "Rocket 70-damage circular splash boundary");
+        Check(primary.TargetId == artillery.Id && secondary.TargetId == artillery.Id && edge.TargetId == artillery.Id &&
+              outside.AggroSourceId == 0 && beyondRange.AggroSourceId == 0,
+            "Rocket retaliation did not match the area actually damaged");
 
         var blockedPunch = World();
         var wallShooter = blockedPunch.Spawn(1, new Vector2(64.8f, 82.5f), UnitType.RocketTrooper);
@@ -111,7 +114,7 @@ public partial class AbilityTests : Node
         world.Step();
         Check(world.Events.Any(e => e.Kind == CombatEventKind.Shot && e.SourceId == mech.Id && e.TargetId == primary.Id) &&
               primary.HealthHundredths == 50000 - 36 * 85 && splash.HealthHundredths == 50000 - 36 * 85 &&
-              outside.HealthHundredths == 50000, "Mech 36-damage, one-tile circular attack");
+              outside.HealthHundredths == 50000, "Mech 36-damage, 0.8-tile circular attack");
 
         var mutantWorld = World();
         var mutant = mutantWorld.Spawn(1, new Vector2(64.5f, 82.5f), UnitType.Mutant);
@@ -141,6 +144,11 @@ public partial class AbilityTests : Node
         Check(!fireproof.Burning && fireproof.Health == fireproof.Definition.MaxHealth && ally.Burning,
             "Fire immunity or allied ignition");
         Check(target.Burning, "Flamer did not ignite its primary target");
+        int deadline = target.AggroUntilTick;
+        world.Enqueue(new MoveCommand(1, 2, [flamer.Id], new Vector2(60, 82.5f), Kind: UnitOrderKind.ForceMove));
+        for (int i = 0; i < 5; i++) world.Step();
+        Check(target.AggroSourceId == flamer.Id && target.AggroUntilTick == deadline && target.Health == 475,
+            "A periodic burn should damage the target without refreshing retaliation");
         var burnWorld = World();
         var firstFlamer = burnWorld.Spawn(1, new Vector2(64.5f, 82.5f), UnitType.Flamer);
         var secondFlamer = burnWorld.Spawn(2, new Vector2(64.5f, 83.5f), UnitType.Flamer);
@@ -177,7 +185,7 @@ public partial class AbilityTests : Node
     {
         foreach (var (type, threshold, range, damage, ticks) in new[]
         {
-            (UnitType.Ranger, 60, 6.5f, 12, 10),
+            (UnitType.Ranger, 60, 6.5f, 120, 10),
             (UnitType.Soldier, 80, 5.5f, 26, 8),
             (UnitType.Sniper, 140, 8f, 110, 22)
         })
@@ -210,9 +218,11 @@ public partial class AbilityTests : Node
         Check(soldier.Health < soldier.Definition.MaxHealth, "Could not establish combat damage for regen test");
         regenWorld.Destroy(attacker.Id);
         int injured = soldier.HealthHundredths;
-        for (int i = 0; i < 99; i++) regenWorld.Step();
-        Check(soldier.HealthHundredths == injured, "Regeneration began before 100 out-of-combat ticks");
+        int quietTicks = 2 * UnitWorld.TicksPerSecond;
+        for (int i = 0; i < quietTicks - 1; i++) regenWorld.Step();
+        Check(soldier.HealthHundredths == injured, "Regeneration began before 40 out-of-combat ticks");
         regenWorld.Step();
-        Check(soldier.HealthHundredths > injured, "Out-of-combat unit did not regenerate after 100 ticks");
+        Check(soldier.HealthHundredths == injured + 480,
+            "Soldier did not regenerate 4% of maximum health after 40 quiet ticks");
     }
 }

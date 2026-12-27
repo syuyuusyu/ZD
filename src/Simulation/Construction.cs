@@ -8,6 +8,9 @@ public sealed partial class UnitWorld
     // The local prototype has two independent player accounts.
     private readonly Dictionary<int, int> _points = new() { [1] = 500, [2] = 500 };
     private readonly Dictionary<int, Building> _buildings = new();
+    private readonly List<Building> _economyConstruction = new();
+    private readonly HashSet<int> _visitedTents = new();
+    private readonly List<Vector2I> _tentOrigins = new();
     private readonly record struct Exit(Building Site, Vector2I Inside, Vector2 Destination);
     private readonly Dictionary<int, Exit> _exits = new();
 
@@ -17,16 +20,18 @@ public sealed partial class UnitWorld
     public void Enqueue(BuildCommand command) => _commands.Enqueue(command);
 
     public CommandResult CheckPlacement(int playerId, BuildingKind kind, Vector2I origin) =>
-        CheckPlacement(playerId, kind, origin, out _, out _);
+        CheckPlacement(playerId, kind, origin, out _, out _, out _);
 
     private CommandResult CheckPlacement(int playerId, BuildingKind kind, Vector2I origin,
-        out List<Unit> occupants, out List<Vector2I> exits)
+        out List<Unit> occupants, out List<Vector2I> exits, out Harvest harvest)
     {
         occupants = null;
         exits = null;
-        if (!_points.ContainsKey(playerId)) return CommandResult.Forbidden;
+        harvest = default;
+        if (!_points.ContainsKey(playerId) || EconomyEnabled && !HasEconomyAccount(playerId))
+            return CommandResult.Forbidden;
         if (!CanPlaceInDefense(kind)) return CommandResult.Forbidden;
-        var definition = BuildingDefinition.For(kind);
+        var definition = DefinitionFor(kind);
         if (definition == null) return CommandResult.Invalid;
         int limit = TestMap.Size - definition.Size;
         if (origin.X < 0 || origin.Y < 0 || origin.X > limit || origin.Y > limit)
@@ -36,19 +41,32 @@ public sealed partial class UnitWorld
         for (int x = 0; x < definition.Size; x++)
         {
             var cell = origin + new Vector2I(x, y);
-            if (_map[cell] != Terrain.Grass) return CommandResult.BadTerrain;
+            var terrainResult = CheckFoundation(kind, _map[cell], EconomyEnabled);
+            if (terrainResult != CommandResult.Success) return terrainResult;
             if (_map.BuildingAt(cell) != 0) return CommandResult.Occupied;
             if (IsExit(cell)) return CommandResult.NoExit;
+            if (WideUnitOverlaps(cell)) return CommandResult.Occupied;
             foreach (var unit in _index.At(cell))
             {
                 if (unit.IsZombie) return CommandResult.Occupied;
                 (occupants ??= new()).Add(unit);
             }
         }
-        if (Points(playerId) < definition.Cost) return CommandResult.InsufficientPoints;
+        if (kind == BuildingKind.Wall && WouldEncloseWall(origin)) return CommandResult.WallTooThick;
+        if (EconomyEnabled)
+        {
+            if (!HasPower(definition, origin)) return CommandResult.NoCoverage;
+            var result = CheckEconomySpacing(kind, origin, definition.Size);
+            if (result != CommandResult.Success) return result;
+            result = CheckCollection(kind, origin, out harvest);
+            if (result != CommandResult.Success) return result;
+            result = CheckEconomyPlacement(playerId, kind, origin);
+            if (result != CommandResult.Success) return result;
+        }
+        else if (Points(playerId) < definition.Cost) return CommandResult.InsufficientPoints;
         if (occupants == null) return CommandResult.Success;
 
-        // The entire footprint is clear grass, so any open side cell is reachable from within.
+        // The entire footprint is clear ground, so any open side cell is reachable from within.
         exits = new();
         int size = definition.Size;
         for (int i = 0; i < size; i++)
@@ -60,6 +78,157 @@ public sealed partial class UnitWorld
         }
         exits.RemoveAll(cell => !_map.IsWalkable(cell) || _index.At(cell).Any(u => u.IsZombie));
         return exits.Count == 0 ? CommandResult.NoExit : CommandResult.Success;
+    }
+
+    private static CommandResult CheckFoundation(BuildingKind kind, Terrain terrain, bool economy)
+    {
+        if (kind == BuildingKind.OilPlatform)
+            return terrain == Terrain.Oil ? CommandResult.Success : CommandResult.NeedsOil;
+        if (terrain == Terrain.Grass) return CommandResult.Success;
+        if (!economy || !TestMap.IsBuildable(terrain) || kind == BuildingKind.Fisher) return CommandResult.BadTerrain;
+        return ResourceCollection.IsFarm(kind) ? CommandResult.NeedsGrass : CommandResult.Success;
+    }
+
+    private CommandResult CheckEconomySpacing(BuildingKind kind, Vector2I origin, int size)
+    {
+        if (EconomyRules.IsHousing(kind) && ExceedsTentRows(origin, size)) return CommandResult.TentTooDeep;
+        int access = RequiredAccess(kind);
+        if (access != 0 && CountOpenSides(origin, size, default, 0) < access) return CommandResult.NotEnoughAccess;
+
+        int sameKindMargin = kind switch
+        {
+            BuildingKind.Mill or BuildingKind.AdvancedMill or BuildingKind.Relay => 4,
+            BuildingKind.Warehouse => EconomyRules.WarehouseMargin,
+            BuildingKind.Market => EconomyRules.MarketMargin,
+            BuildingKind.Bank => EconomyRules.BankMargin,
+            _ => 0
+        };
+        int scan = Math.Max(1, sameKindMargin);
+        var min = (origin - Vector2I.One * scan).Max(Vector2I.Zero);
+        var max = (origin + Vector2I.One * (size + scan - 1)).Min(Vector2I.One * (TestMap.Size - 1));
+        Span<int> seen = stackalloc int[(max.X - min.X + 1) * (max.Y - min.Y + 1)];
+        int seenCount = 0, sameKind = 0;
+        const int wallNeighborLimit = 5;
+
+        for (int y = min.Y; y <= max.Y; y++)
+        for (int x = min.X; x <= max.X; x++)
+        {
+            int id = _map.BuildingAt(new Vector2I(x, y));
+            if (id == 0 || seen[..seenCount].Contains(id)) continue;
+            seen[seenCount++] = id;
+            var neighbor = _buildings[id];
+            var otherKind = neighbor.Definition.Kind;
+            int otherSize = neighbor.Definition.Size;
+            var delta = neighbor.Origin - origin;
+            int gapX = Math.Max(delta.X - size, -delta.X - otherSize);
+            int gapY = Math.Max(delta.Y - size, -delta.Y - otherSize);
+            int gap = Math.Max(gapX, gapY);
+
+            bool sameMill = kind is BuildingKind.Mill or BuildingKind.AdvancedMill &&
+                otherKind is BuildingKind.Mill or BuildingKind.AdvancedMill;
+            if ((otherKind == kind || sameMill) && gap < sameKindMargin)
+                return CommandResult.BuildingMargin;
+            if (gap != 0) continue;
+
+            if (kind is not (BuildingKind.Wall or BuildingKind.Relay or BuildingKind.OilPlatform) &&
+                otherKind is not (BuildingKind.Wall or BuildingKind.Relay or BuildingKind.OilPlatform) &&
+                !(EconomyRules.IsHousing(kind) && EconomyRules.IsHousing(otherKind))) return CommandResult.BuildingMargin;
+
+            if (kind == BuildingKind.Wall && otherKind == kind &&
+                (++sameKind > wallNeighborLimit || AtNeighborLimit(neighbor, wallNeighborLimit)))
+                return CommandResult.TooManyNeighbors;
+
+            int neighborAccess = RequiredAccess(otherKind);
+            if (neighborAccess != 0 && CountOpenSides(neighbor.Origin, otherSize, origin, size) < neighborAccess)
+                return CommandResult.NotEnoughAccess;
+        }
+        return CommandResult.Success;
+    }
+
+    // Treat the proposed site as a bridge between all touching groups. A legal
+    // group fits in a horizontal or vertical strip two tent footprints wide.
+    private bool ExceedsTentRows(Vector2I origin, int size)
+    {
+        _visitedTents.Clear();
+        _tentOrigins.Clear();
+        _tentOrigins.Add(origin);
+        var min = origin;
+        var max = origin;
+        for (int i = 0; i < _tentOrigins.Count; i++)
+        {
+            var current = _tentOrigins[i];
+            for (int y = -1; y <= size; y++)
+            for (int x = -1; x <= size; x++)
+            {
+                if (x >= 0 && x < size && y >= 0 && y < size) continue;
+                int id = _map.BuildingAt(current + new Vector2I(x, y));
+                if (id == 0 || !_visitedTents.Add(id)) continue;
+                var neighbor = _buildings[id];
+                if (!EconomyRules.IsHousing(neighbor.Definition.Kind)) continue;
+                min = min.Min(neighbor.Origin);
+                max = max.Max(neighbor.Origin);
+                if (max.X - min.X > size && max.Y - min.Y > size) return true;
+                _tentOrigins.Add(neighbor.Origin);
+            }
+        }
+        return false;
+    }
+
+    private static int RequiredAccess(BuildingKind kind) => kind switch
+    {
+        BuildingKind.Tent or BuildingKind.Cottage or BuildingKind.StoneHouse => 2,
+        BuildingKind.Barracks or BuildingKind.EngineeringCenter => 12,
+        _ => 0
+    };
+
+    private int CountOpenSides(Vector2I origin, int size, Vector2I blocked, int blockedSize)
+    {
+        // Access measures permanent obstructions. Units on open tiles can move away.
+        int Open(Vector2I cell) => _map.IsWalkable(cell) &&
+            (cell.X < blocked.X || cell.X >= blocked.X + blockedSize ||
+             cell.Y < blocked.Y || cell.Y >= blocked.Y + blockedSize) ? 1 : 0;
+
+        int count = 0;
+        for (int i = 0; i < size; i++)
+        {
+            count += Open(origin + new Vector2I(i, -1));
+            count += Open(origin + new Vector2I(i, size));
+            count += Open(origin + new Vector2I(-1, i));
+            count += Open(origin + new Vector2I(size, i));
+        }
+        return count;
+    }
+
+    private bool AtNeighborLimit(Building building, int limit)
+    {
+        int size = building.Definition.Size;
+        Span<int> seen = stackalloc int[limit];
+        int count = 0;
+        for (int y = -1; y <= size; y++)
+        for (int x = -1; x <= size; x++)
+        {
+            int id = _map.BuildingAt(building.Origin + new Vector2I(x, y));
+            if (id == 0 || id == building.Id || seen[..count].Contains(id) ||
+                _buildings[id].Definition.Kind != building.Definition.Kind) continue;
+            seen[count++] = id;
+            if (count == limit) return true;
+        }
+        return false;
+    }
+
+    private bool WouldEncloseWall(Vector2I origin)
+    {
+        // The new tile can be either the center or the last arm of a cross.
+        bool Wall(Vector2I cell) => cell == origin ||
+            (_buildings.TryGetValue(_map.BuildingAt(cell), out var building) &&
+             building.Definition.Kind == BuildingKind.Wall);
+
+        bool Enclosed(Vector2I cell) => Wall(cell) &&
+            Wall(cell + Vector2I.Left) && Wall(cell + Vector2I.Right) &&
+            Wall(cell + Vector2I.Up) && Wall(cell + Vector2I.Down);
+
+        return Enclosed(origin) || Enclosed(origin + Vector2I.Left) || Enclosed(origin + Vector2I.Right) ||
+            Enclosed(origin + Vector2I.Up) || Enclosed(origin + Vector2I.Down);
     }
 
     private bool IsExit(Vector2I cell)
@@ -112,17 +281,28 @@ public sealed partial class UnitWorld
     private CommandResult ApplyBuild(BuildCommand command)
     {
         int player = command.PlayerId;
+        if (EconomyEnabled && !HasEconomyAccount(player)) return CommandResult.Forbidden;
         if (command.Action == BuildAction.Place)
         {
-            var result = CheckPlacement(player, command.Kind, command.Origin, out var occupants, out var exits);
+            var result = CheckPlacement(player, command.Kind, command.Origin, out var occupants, out var exits, out var harvest);
             if (result != CommandResult.Success) return result;
 
-            var definition = BuildingDefinition.For(command.Kind);
-            var site = new Building(checked(++_lastEntityId), player, definition, command.Origin);
+            var definition = DefinitionFor(command.Kind);
+            var site = new Building(checked(++_lastEntityId), player, definition, command.Origin) { Harvest = harvest };
             _buildings.Add(site.Id, site);
-            _points[player] -= definition.Cost;
+            if (EconomyEnabled)
+            {
+                site.FreeConstruction = FreeBuild;
+                if (!site.FreeConstruction) ChangeStock(player, EconomyRules.Building(command.Kind).Cost, -1);
+                if (command.Kind == BuildingKind.Warehouse) _warehouses.Add(site);
+                if (command.Kind == BuildingKind.Market) _markets.Add(site);
+                if (command.Kind == BuildingKind.Bank) _banks.Add(site);
+                SetCollectionClaims(site, reserve: true);
+            }
+            else _points[player] -= definition.Cost;
             if (occupants != null) ClearSite(site, occupants, exits);
             _map.SetBuilding(site.Origin, definition.Size, site.Id, Tick);
+            if (EconomyEnabled) RefreshCoveredFoodSources(site);
             return CommandResult.Success;
         }
 
@@ -130,6 +310,10 @@ public sealed partial class UnitWorld
         if (!_buildings.TryGetValue(command.BuildingId, out var building)) return CommandResult.Invalid;
         if (building.OwnerId != player) return CommandResult.Forbidden;
         if (building.Id == BaseId || building.Id == SecondBaseId) return CommandResult.Forbidden;
+        if (building.Infected) return CommandResult.Infected;
+        if (command.Action == BuildAction.Demolish && building.Complete &&
+            building.Definition.Kind is BuildingKind.StoneWorkshop or BuildingKind.Foundry) return CommandResult.Forbidden;
+        if (building.Upgrading) return CommandResult.Upgrading;
         switch (command.Action)
         {
             case BuildAction.Pause when !building.Complete && !building.Paused:
@@ -141,8 +325,10 @@ public sealed partial class UnitWorld
                 break;
             case BuildAction.Cancel when !building.Complete:
             case BuildAction.Demolish when building.Complete:
-                if (!building.Complete) _points[player] += building.Definition.Cost;
                 RemoveBuilding(building);
+                // Refunds use the capacity remaining after a warehouse is removed.
+                if (EconomyEnabled) RefundConstruction(building);
+                else if (!building.Complete) _points[player] += building.Definition.Cost;
                 break;
             default:
                 return CommandResult.Invalid;
@@ -152,15 +338,43 @@ public sealed partial class UnitWorld
 
     private void AdvanceConstruction()
     {
+        if (!EconomyEnabled)
+        {
+            foreach (var site in _buildings.Values) AdvanceSite(site);
+            return;
+        }
+
         foreach (var site in _buildings.Values)
         {
-            if (site.Clearing) site.Clearing = _exits.Values.Any(exit => exit.Site == site);
-            if (site.Complete || site.Paused || site.Clearing) continue;
-            site.ProgressTicks++;
-            if (site.ProgressTicks % TicksPerSecond == 1 || site.NoiseOnResume)
-                EmitNoise(site.Id, site.Center, 12);
-            site.NoiseOnResume = false;
+            if (!site.Complete || site.Upgrading) _economyConstruction.Add(site);
+            if (Operating(site) && EconomyRules.IsTimedCollector(site.Definition.Kind))
+                AdvanceHarvest(site);
         }
+        if (_economyConstruction.Count > 1)
+            _economyConstruction.Sort(static (left, right) => left.Id.CompareTo(right.Id));
+        bool coverageChanged = false;
+        foreach (var site in _economyConstruction)
+        {
+            if (site.Upgrading)
+            {
+                if (Operating(site)) AdvanceUpgrade(site);
+                continue;
+            }
+            AdvanceSite(site);
+            coverageChanged |= site.Complete && PowerGridRules.IsSource(site.Definition.Kind);
+        }
+        _economyConstruction.Clear();
+        if (coverageChanged) RebuildPowerGrid();
+    }
+
+    private void AdvanceSite(Building site)
+    {
+        if (site.Clearing) site.Clearing = _exits.Values.Any(exit => exit.Site == site);
+        if (site.Complete || site.Paused || site.Clearing || !site.Powered) return;
+        site.ProgressTicks = InstantProduction ? site.Definition.BuildTicks : site.ProgressTicks + 1;
+        if (InstantProduction || site.ProgressTicks % TicksPerSecond == 1 || site.NoiseOnResume)
+            EmitNoise(site.Id, site.Center, 12);
+        site.NoiseOnResume = false;
     }
 
     internal void RemoveBuilding(Building building)
@@ -170,6 +384,18 @@ public sealed partial class UnitWorld
                 if (exit.Site == building) _exits.Remove(id);
         _assaultFields.Remove(building.Id);
         if (_buildings.Remove(building.Id))
+        {
+            if (EconomyEnabled)
+            {
+                SetCollectionClaims(building, reserve: false);
+                if (building.Definition.Kind == BuildingKind.Warehouse) _warehouses.Remove(building);
+                if (building.Definition.Kind == BuildingKind.Market) _markets.Remove(building);
+                if (building.Definition.Kind == BuildingKind.Bank) _banks.Remove(building);
+                if (building.Complete && !building.Infected && PowerGridRules.IsSource(building.Definition.Kind))
+                    RebuildPowerGrid();
+            }
             _map.SetBuilding(building.Origin, building.Definition.Size, 0, Tick);
+            if (EconomyEnabled) RefreshCoveredFoodSources(building);
+        }
     }
 }

@@ -3,4 +3,7 @@
     <TargetFramework>net10.0</TargetFramework>
     <EnableDynamicLoading>true</EnableDynamicLoading>
   </PropertyGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="config/units.json" LogicalName="ZD.units.json" />
+  </ItemGroup>
 </Project>

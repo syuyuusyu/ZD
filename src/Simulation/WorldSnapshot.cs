@@ -12,6 +12,8 @@ public sealed partial class UnitWorld
     private const int MapCells = TestMap.Size * TestMap.Size;
     private const byte MeleeFlag = 1 << 6;
     private const byte BurnFlag = 1 << 7;
+    private const byte ZombieRegenFlag = 1 << 5;
+    private const byte EconomyFlag = 1 << 7;
 
     // Scratch storage for the host's canonical order and the client's entity reconciliation.
     private readonly List<Unit> _snapshotUnits = new();
@@ -19,6 +21,7 @@ public sealed partial class UnitWorld
     private readonly List<UnitOrder> _snapshotOrders = new();
     private readonly Dictionary<UnitOrder, int> _snapshotOrderIds = new();
     private readonly HashSet<int> _snapshotRemainingIds = new();
+    private int _collectionTerrainVersion = -1;
 
     internal void WriteSnapshot(BinaryWriter writer)
     {
@@ -27,7 +30,19 @@ public sealed partial class UnitWorld
         WriteAccounts(writer, _points);
         WriteAccounts(writer, _lastSequence);
 
-        writer.Write((byte)Phase);
+        writer.Write((byte)((int)Phase | (EconomyEnabled ? EconomyFlag : 0)));
+        if (EconomyEnabled)
+            for (int player = 1; player <= 2; player++)
+            {
+                var stock = _stock[player];
+                writer.Write7BitEncodedInt(stock.Gold);
+                writer.Write7BitEncodedInt(stock.Wood);
+                writer.Write7BitEncodedInt(stock.Stone);
+                writer.Write7BitEncodedInt(stock.Iron);
+                writer.Write7BitEncodedInt(stock.Oil);
+                writer.Write7BitEncodedInt(_tech[player]);
+                writer.Write((byte)_saleRemainder[player]);
+            }
         writer.Write7BitEncodedInt(BaseId);
         writer.Write7BitEncodedInt(SecondBaseId);
         writer.Write7BitEncodedInt(ReadyMask);
@@ -73,6 +88,15 @@ public sealed partial class UnitWorld
             WritePoint(writer, exit.Destination);
         }
 
+        writer.Write7BitEncodedInt(_acidShots.Count);
+        foreach (var shot in _acidShots)
+        {
+            writer.Write7BitEncodedInt(shot.SourceId);
+            WritePoint(writer, shot.From);
+            WritePoint(writer, shot.To);
+            writer.Write7BitEncodedInt(shot.ImpactTick);
+        }
+
         WriteEvents(writer, _combatEvents);
         WriteEvents(writer, _pendingNoise);
         WriteEvents(writer, _audibleNoise);
@@ -82,12 +106,31 @@ public sealed partial class UnitWorld
     // and transient scratch state are reconstructed as needed and have no wire format.
     internal void ReadSnapshot(BinaryReader reader)
     {
+        ResetWideFields();
         Tick = ReadNumber(reader);
         _lastEntityId = ReadNumber(reader);
         ReadAccounts(reader, _points);
         ReadAccounts(reader, _lastSequence);
 
-        Phase = (DefensePhase)ReadByte(reader, (byte)DefensePhase.Defeat);
+        byte phase = reader.ReadByte();
+        EconomyEnabled = (phase & EconomyFlag) != 0;
+        Phase = (DefensePhase)(phase & ~EconomyFlag);
+        if (Phase > DefensePhase.Defeat) throw new InvalidDataException("Invalid defense phase.");
+        if (EconomyEnabled)
+        {
+            Array.Clear(_economyUnits);
+            for (int player = 1; player <= 2; player++)
+            {
+                const int limit = EconomyRules.MaxStorage;
+                _stock[player] = new Price(ReadNumber(reader, limit * EconomyRules.GoldStorageFactor),
+                    ReadNumber(reader, limit), ReadNumber(reader, limit), ReadNumber(reader, limit),
+                    Oil: ReadNumber(reader, limit));
+                _tech[player] = ReadNumber(reader);
+                if (!EconomyRules.ValidResearch(_tech[player]))
+                    throw new InvalidDataException("Invalid research flags.");
+                _saleRemainder[player] = ReadByte(reader, EconomyRules.TradeSize - 1);
+            }
+        }
         BaseId = ReadNumber(reader, _lastEntityId);
         SecondBaseId = ReadNumber(reader, _lastEntityId);
         ReadyMask = ReadNumber(reader, 3);
@@ -118,6 +161,7 @@ public sealed partial class UnitWorld
                 throw new InvalidDataException("Invalid construction exit.");
         }
 
+        ReadAcidShots(reader);
         ReadEvents(reader, _combatEvents);
         ReadEvents(reader, _pendingNoise);
         ReadEvents(reader, _audibleNoise);
@@ -142,7 +186,7 @@ public sealed partial class UnitWorld
                 throw new InvalidDataException("Duplicate player account.");
     }
 
-    private static void WriteBuilding(BinaryWriter writer, Building building)
+    private void WriteBuilding(BinaryWriter writer, Building building)
     {
         writer.Write7BitEncodedInt(building.Id);
         writer.Write7BitEncodedInt(building.OwnerId);
@@ -152,11 +196,27 @@ public sealed partial class UnitWorld
         writer.Write7BitEncodedInt(building.ProgressTicks);
         writer.Write7BitEncodedInt(building.NextAttackTick);
         writer.Write((byte)((building.Clearing ? 1 : 0) | (building.Paused ? 2 : 0) |
-            (building.NoiseOnResume ? 4 : 0)));
+            (building.NoiseOnResume ? 4 : 0) | (building.Infected ? 8 : 0) | (building.Upgrading ? 16 : 0)));
+        if (!EconomyEnabled) return;
+        if (DeveloperEnabled)
+            writer.Write((byte)((building.FreeConstruction ? 1 : 0) | (building.FreeUpgrade ? 2 : 0) |
+                                (building.FreeJobs << 2)));
+        if (building.Upgrading) writer.Write7BitEncodedInt(building.UpgradeTicks);
+        if (EconomyRules.IsTimedCollector(building.Definition.Kind))
+            writer.Write7BitEncodedInt(building.HarvestTicks);
+        writer.Write((byte)building.Jobs.Count);
+        if (building.Jobs.Count == 0) return;
+        foreach (var product in building.Jobs) writer.Write((byte)product);
+        writer.Write7BitEncodedInt(building.WorkTicks);
     }
 
     private void ReadBuildings(BinaryReader reader)
     {
+        bool collectionsChanged = _collectionTerrainVersion != _map.TerrainVersion;
+        bool gridChanged = false;
+        _warehouses.Clear();
+        _markets.Clear();
+        _banks.Clear();
         _snapshotRemainingIds.Clear();
         _snapshotRemainingIds.UnionWith(_buildings.Keys);
         _map.ResetOccupancy();
@@ -166,31 +226,108 @@ public sealed partial class UnitWorld
         {
             int id = ReadEntityId(reader, ref lastId);
             int owner = ReadNumber(reader);
-            var definition = BuildingDefinition.For((BuildingKind)reader.ReadByte());
+            var definition = DefinitionFor((BuildingKind)reader.ReadByte());
             var origin = ReadCell(reader);
-            if (owner == 0 || definition == null || origin.X + definition.Size > TestMap.Size ||
+            if (owner == 0 || (EconomyEnabled && owner > 2) || definition == null || origin.X + definition.Size > TestMap.Size ||
                 origin.Y + definition.Size > TestMap.Size)
                 throw new InvalidDataException("Invalid building.");
 
             if (!_buildings.TryGetValue(id, out var building) || building.OwnerId != owner ||
                 building.Definition != definition || building.Origin != origin)
-                _buildings[id] = building = new Building(id, owner, definition, origin);
+            {
+                // Recalculate food after restoring all footprints, including walls.
+                collectionsChanged = true;
+                gridChanged |= PowerGridRules.IsSource(definition.Kind) ||
+                    building != null && PowerGridRules.IsSource(building.Definition.Kind);
+                _buildings[id] = building = new Building(id, owner, definition, origin)
+                {
+                    // A later topology change in this frame refreshes all sites together.
+                    Powered = HasPower(definition, origin)
+                };
+            }
+            bool wasSource = building.Complete && !building.Infected && building.Health > 0;
             building.Health = ReadNumber(reader, definition.MaxHealth);
             building.ProgressTicks = ReadNumber(reader, definition.BuildTicks);
             building.NextAttackTick = ReadNumber(reader);
-            byte flags = ReadByte(reader, 7);
+            byte flags = ReadByte(reader, EconomyEnabled ? (byte)31 : (byte)7);
             building.Clearing = (flags & 1) != 0;
             building.Paused = (flags & 2) != 0;
             building.NoiseOnResume = (flags & 4) != 0;
+            building.Infected = (flags & 8) != 0;
+            if (DeveloperEnabled)
+            {
+                byte paid = ReadByte(reader, 127);
+                building.FreeConstruction = (paid & 1) != 0;
+                building.FreeUpgrade = (paid & 2) != 0;
+                building.FreeJobs = paid >> 2;
+                if (building.FreeUpgrade && (flags & 16) == 0)
+                    throw new InvalidDataException("Unexpected trial upgrade flag.");
+            }
+            building.UpgradeTicks = -1;
+            if ((flags & 16) != 0)
+            {
+                var target = UpgradeRule(building);
+                if (!building.Complete || building.Paused || building.Clearing || target?.Requires is not Product tech ||
+                    (!building.FreeUpgrade && (_tech[owner] & (1 << (int)tech)) == 0))
+                    throw new InvalidDataException("Invalid building upgrade.");
+                building.UpgradeTicks = ReadNumber(reader, target.Definition.BuildTicks - 1);
+            }
+            if (PowerGridRules.IsSource(definition.Kind))
+                gridChanged |= wasSource != (building.Complete && !building.Infected && building.Health > 0);
+            if (EconomyEnabled) ReadProduction(reader, building);
             for (int y = 0; y < definition.Size; y++)
             for (int x = 0; x < definition.Size; x++)
-                if (_map.BuildingAt(origin + new Vector2I(x, y)) != 0)
-                    throw new InvalidDataException("Overlapping buildings.");
+            {
+                var cell = origin + new Vector2I(x, y);
+                if (_map.BuildingAt(cell) != 0 || EconomyEnabled &&
+                    CheckFoundation(definition.Kind, _map[cell], true) != CommandResult.Success)
+                    throw new InvalidDataException("Invalid building footprint.");
+            }
             _map.RestoreBuilding(origin, definition.Size, id);
+            if (definition.Kind == BuildingKind.Warehouse) _warehouses.Add(building);
+            if (definition.Kind == BuildingKind.Market) _markets.Add(building);
+            if (definition.Kind == BuildingKind.Bank) _banks.Add(building);
             _snapshotRemainingIds.Remove(id);
         }
-        foreach (int id in _snapshotRemainingIds) _buildings.Remove(id);
+        foreach (int id in _snapshotRemainingIds)
+        {
+            if (!_buildings.Remove(id, out var removed) || !EconomyEnabled) continue;
+            collectionsChanged = true;
+            gridChanged |= PowerGridRules.IsSource(removed.Definition.Kind);
+        }
         _snapshotRemainingIds.Clear();
+        // Progress, damage and infection do not change the collection area.
+        if (EconomyEnabled && collectionsChanged) RebuildCollections();
+        if (EconomyEnabled && gridChanged) RebuildPowerGrid();
+        _collectionTerrainVersion = EconomyEnabled ? _map.TerrainVersion : -1;
+    }
+
+    private void ReadProduction(BinaryReader reader, Building building)
+    {
+        var kind = building.Definition.Kind;
+        if (!building.FreeConstruction && EconomyRules.Building(kind).Requires is Product prerequisite &&
+            (_tech[building.OwnerId] & (1 << (int)prerequisite)) == 0)
+            throw new InvalidDataException("Building technology is missing.");
+        if (building.Infected && (!building.Complete || EconomyRules.Building(kind).Defense == 0))
+            throw new InvalidDataException("Invalid infected building.");
+        if (EconomyRules.IsTimedCollector(kind))
+            building.HarvestTicks = ReadNumber(reader, building.Complete ? EconomyRules.HarvestPeriod - 1 : 0);
+        building.Jobs.Clear();
+        int count = ReadByte(reader, EconomyRules.QueueLimit);
+        if (building.FreeJobs >> count != 0) throw new InvalidDataException("Unexpected trial queue flags.");
+        for (int i = 0; i < count; i++)
+        {
+            var product = (Product)reader.ReadByte();
+            var item = EconomyRules.Item(product);
+            int tech = _tech[building.OwnerId];
+            bool free = (building.FreeJobs & (1 << i)) != 0;
+            if (!building.Complete || item == null || item.Facility != kind || (free && item.Unit == null) ||
+                (!free && item.Requires is Product required && (tech & (1 << (int)required)) == 0) ||
+                (item.Unit == null && (building.Jobs.Contains(product) || (tech & (1 << (int)product)) != 0)))
+                throw new InvalidDataException("Invalid production queue.");
+            building.Jobs.Add(product);
+        }
+        building.WorkTicks = count == 0 ? 0 : ReadNumber(reader, EconomyRules.Item(building.Jobs[0]).Ticks);
     }
 
     private static void WriteOrder(BinaryWriter writer, UnitOrder order)
@@ -268,20 +405,23 @@ public sealed partial class UnitWorld
         {
             int id = ReadEntityId(reader, ref lastId);
             int owner = ReadNumber(reader);
-            var definition = UnitDefinition.For((UnitType)reader.ReadByte());
-            if (definition == null || definition.IsZombie != (owner == 0))
+            var definition = Rules.For((UnitType)reader.ReadByte());
+            if (definition == null || definition.IsZombie != (owner == 0) || (EconomyEnabled && owner > 2))
                 throw new InvalidDataException("Unknown unit type or incompatible owner.");
             byte flags = reader.ReadByte();
             var state = (ZombieState)((flags >> 3) & 7);
             bool assault = (flags & 4) != 0;
             bool melee = (flags & MeleeFlag) != 0;
-            if (state > ZombieState.Windup || (owner != 0 && (assault || state == ZombieState.Windup)) ||
+            if ((state == ZombieState.Vaulting && definition.Type != UnitType.Vaulter) ||
+                (owner != 0 && (assault || state == ZombieState.Windup)) ||
                 (melee && definition.SecondaryWeapon == null) ||
                 (assault && definition.InitialMapOnly) || _buildings.ContainsKey(id))
                 throw new InvalidDataException("Invalid unit.");
             int health = ReadNumber(reader, definition.MaxHealth * 100);
             if (health == 0) throw new InvalidDataException("Dead unit in active roster.");
             var position = ReadPosition(reader);
+            if (definition.NeedsWidePath && !CanStandWide(position))
+                throw new InvalidDataException("Invalid wide unit footprint.");
             var previous = (flags & 1) != 0 ? ReadPosition(reader) : position;
 
             bool addToIndex;
@@ -323,8 +463,9 @@ public sealed partial class UnitWorld
                 ReadZombie(reader, unit);
                 continue;
             }
+            if (EconomyEnabled) ChangeEconomyUnits(unit, 1);
             unit.Experience = ReadNumber(reader, definition.VeteranThreshold);
-            unit.RegenAtTick = ReadNumber(reader);
+            unit.RegenAtTick = ReadRegenAtTick(reader, unit);
             unit.RouteVersion = ReadVersion(reader);
             unit.Slot = ReadPoint(reader);
             unit.FormationCenter = ReadPoint(reader);
@@ -347,13 +488,23 @@ public sealed partial class UnitWorld
         unit.Health = 0;
     }
 
+    private int ReadRegenAtTick(BinaryReader reader, Unit unit)
+    {
+        int tick = ReadNumber(reader);
+        if (tick != 0 && (tick - Tick is <= 0 or > RegenDelay || unit.Definition.RegenFactor <= 0 ||
+            unit.HealthHundredths >= unit.Definition.MaxHealth * 100))
+            throw new InvalidDataException("Invalid regeneration state.");
+        return tick;
+    }
+
     private static void WriteZombie(BinaryWriter writer, Unit unit)
     {
         writer.Write7BitEncodedInt(unit.AssaultBaseId);
         writer.Write7BitEncodedInt(unit.NextWanderTick);
         byte flags = (byte)((unit.Investigation.HasValue ? 1 : 0) |
             (unit.InvestigatedPoint.HasValue ? 2 : 0) | (unit.InvestigationEnded ? 4 : 0) |
-            (unit.Approach != Vector2.Zero ? 8 : 0));
+            (unit.Approach != Vector2.Zero ? 8 : 0) | (unit.AggroSourceId != 0 ? 16 : 0) |
+            (unit.RegenAtTick != 0 ? ZombieRegenFlag : 0));
         writer.Write(flags);
         if (unit.Investigation is Vector2 investigation) WritePoint(writer, investigation);
         if (unit.InvestigatedPoint is Vector2 investigated)
@@ -363,19 +514,79 @@ public sealed partial class UnitWorld
             writer.Write7BitEncodedInt(unit.InvestigationVersion);
         }
         if ((flags & 8) != 0) WritePoint(writer, unit.Approach);
+        if ((flags & 16) != 0)
+        {
+            writer.Write7BitEncodedInt(unit.AggroSourceId);
+            writer.Write7BitEncodedInt(unit.AggroUntilTick);
+        }
+        if ((flags & ZombieRegenFlag) != 0) writer.Write7BitEncodedInt(unit.RegenAtTick);
+        if (unit.Definition.Type != UnitType.Vaulter) return;
+        writer.Write((sbyte)unit.VaultDirection.X);
+        writer.Write((sbyte)unit.VaultDirection.Y);
+        if (unit.State == ZombieState.Vaulting) writer.Write7BitEncodedInt(unit.VaultEndTick);
+        else if (unit.VaultDirection != Vector2I.Zero) WriteCell(writer, unit.VaultLanding);
     }
 
     private void ReadZombie(BinaryReader reader, Unit unit)
     {
         unit.AssaultBaseId = ReadNumber(reader, _lastEntityId);
         unit.NextWanderTick = ReadNumber(reader);
-        byte flags = ReadByte(reader, 15);
+        byte flags = ReadByte(reader, 63);
         unit.Investigation = (flags & 1) != 0 ? ReadPoint(reader) : null;
         unit.InvestigatedPoint = (flags & 2) != 0 ? ReadPoint(reader) : null;
         unit.InvestigationStop = unit.InvestigatedPoint.HasValue ? ReadPoint(reader) : Vector2.Zero;
         unit.InvestigationVersion = unit.InvestigatedPoint.HasValue ? ReadNumber(reader) : 0;
         unit.InvestigationEnded = (flags & 4) != 0;
         unit.Approach = (flags & 8) != 0 ? ReadPoint(reader) : Vector2.Zero;
+        if ((flags & 16) != 0)
+        {
+            unit.AggroSourceId = ReadNumber(reader, _lastEntityId);
+            unit.AggroUntilTick = ReadNumber(reader);
+            if (unit.AggroSourceId == 0 || unit.AggroSourceId == unit.Id ||
+                unit.AggroUntilTick - Tick is <= 0 or > AggroTicks)
+                throw new InvalidDataException("Invalid retaliation state.");
+        }
+        else unit.AggroSourceId = unit.AggroUntilTick = 0;
+        unit.RegenAtTick = (flags & ZombieRegenFlag) != 0 ? ReadRegenAtTick(reader, unit) : 0;
+        if (unit.Definition.Type != UnitType.Vaulter) return;
+        var direction = new Vector2I(reader.ReadSByte(), reader.ReadSByte());
+        if (direction.LengthSquared() > 1) throw new InvalidDataException("Invalid vault direction.");
+        unit.VaultDirection = direction;
+        unit.VaultEndTick = 0;
+        unit.VaultLanding = Vector2I.Zero;
+        if (unit.State == ZombieState.Vaulting)
+        {
+            unit.VaultEndTick = ReadNumber(reader);
+            if (unit.VaultEndTick - Tick is <= 0 or > VaultTicks || direction == Vector2I.Zero ||
+                !_buildings.TryGetValue(unit.TargetId, out var wall) || wall.Definition.Kind != BuildingKind.Wall ||
+                wall.Origin != (Vector2I)unit.Position + direction)
+                throw new InvalidDataException("Invalid vault state.");
+        }
+        else if (direction != Vector2I.Zero) unit.VaultLanding = ReadCell(reader);
+    }
+
+    private void ReadAcidShots(BinaryReader reader)
+    {
+        _acidShots.Clear();
+        int count = ReadNumber(reader, MaxSnapshotUnits);
+        if (count == 0) return;
+        var weapon = Rules.For(UnitType.Spitter)?.Weapon ?? throw new InvalidDataException("Missing acid weapon.");
+        float range = weapon.AttackRange;
+        for (int i = 0; i < count; i++)
+        {
+            int source = ReadNumber(reader, _lastEntityId);
+            var from = ReadPosition(reader);
+            var to = ReadPosition(reader);
+            int impact = ReadNumber(reader);
+            // A dead source is legal. Equal deadlines follow the launchers' combat order.
+            if (source == 0 || impact - Tick is <= 0 or > AcidFlightTicks ||
+                from.DistanceSquaredTo(to) > range * range || _buildings.ContainsKey(source) ||
+                (_units.TryGetValue(source, out var unit) && unit.Definition.Type != UnitType.Spitter) ||
+                (i != 0 && (impact < _acidShots[^1].ImpactTick ||
+                    (impact == _acidShots[^1].ImpactTick && source <= _acidShots[^1].SourceId))))
+                throw new InvalidDataException("Invalid acid shot.");
+            _acidShots.Add(new AcidShot(source, from, to, impact));
+        }
     }
 
     private static void WriteEvents(BinaryWriter writer, List<CombatEvent> events)
@@ -399,9 +610,15 @@ public sealed partial class UnitWorld
         events.Clear();
         int count = ReadNumber(reader, MaxSnapshotEvents);
         for (int i = 0; i < count; i++)
-            events.Add(new CombatEvent(ReadNumber(reader), ReadNumber(reader),
-                (CombatEventKind)ReadByte(reader, (byte)CombatEventKind.Death),
-                ReadNumber(reader), ReadNumber(reader), ReadPoint(reader), ReadPoint(reader), ReadNumber(reader)));
+        {
+            var entry = new CombatEvent(ReadNumber(reader), ReadNumber(reader),
+                (CombatEventKind)ReadByte(reader, (byte)CombatEventKind.Sweep),
+                ReadNumber(reader), ReadNumber(reader), ReadPoint(reader), ReadPoint(reader), ReadNumber(reader));
+            if (entry.Kind == CombatEventKind.Sweep &&
+                entry.Amount is not ((int)UnitType.Behemoth or (int)UnitType.Giant))
+                throw new InvalidDataException("Invalid sweep source type.");
+            events.Add(entry);
+        }
     }
 
     private int ReadEntityId(BinaryReader reader, ref int lastId)

@@ -15,8 +15,9 @@ public partial class LanMatch : Node
             var args = OS.GetCmdlineUserArgs();
             if (args.Length == 0) throw new Exception("Expected host or client arguments");
             bool host = args[0] == "host";
+            bool economy = args[^1] == "--economy";
             using var session = host
-                ? LanSession.Host(0)
+                ? LanSession.Host(0, economy ? EconomyMatch.WideGrid : null, economy)
                 : LanSession.Join("127.0.0.1", int.Parse(args[1]));
             if (host) GD.Print($"ZD_LAN_READY {session.Port}");
 
@@ -31,16 +32,24 @@ public partial class LanMatch : Node
 
             var world = session.World;
             Check(world.BaseId != 0 && world.SecondBaseId != 0, "Expected two command centers");
-            Check(world.Points(1) == 800 && world.Points(2) == 800, "Both players must start with 800 points");
-            Check(world.Units.Values.Count(u => u.OwnerId == 1 && u.CanControl(1)) == 50, "P1 must start with 50 soldiers");
-            Check(world.Units.Values.Count(u => u.OwnerId == 2 && u.CanControl(2)) == 50, "P2 must start with 50 soldiers");
+            Check(world.EconomyEnabled == economy, "Unexpected ruleset");
+            int startingSize = economy ? 5 : 50;
+            if (!economy) Check(world.Points(1) == 800 && world.Points(2) == 800, "Both players must start with 800 points");
+            for (int seat = 1; seat <= 2; seat++)
+                Check(world.Units.Values.Count(u => u.OwnerId == seat && u.CanControl(seat)) == startingSize, "Incorrect starting force");
 
             // Compare every applied step, including economic changes, combat events and queue order.
             using var timeline = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
             session.FrameApplied += () => timeline.AppendData(LanTests.State(session));
-            ReplayMatch.IssueOpening(world, host ? 1 : 2, session.Submit);
+            if (!economy) ReplayMatch.IssueOpening(world, host ? 1 : 2, session.Submit);
+            else if (host) EconomyMatch.Watch(world);
+            else
+            {
+                EconomyMatch.Issue(world, 2, session.Submit);
+                session.FrameApplied += () => EconomyMatch.Issue(world, 2, session.Submit);
+            }
 
-            if (host)
+            if (host && !economy)
             {
                 while (session.RemoteSequence < ReplayMatch.OpeningSequence)
                 {
@@ -71,14 +80,23 @@ public partial class LanMatch : Node
                         GD.Print($"ZD_LAN_WAVE {wave} tick={world.Tick} spawned={world.TotalSpawned} p1hp={world.BaseHealth} p2hp={world.SecondBaseHealth} soldiers={world.Units.Count - world.ZombieCount}");
                     }
 
-                    for (int steps = 0; !world.MatchFinished && steps < 8 && world.Tick - session.AcknowledgedTick <= 8; steps++)
+                    int burst = economy ? 32 : 8;
+                    for (int steps = 0; !world.MatchFinished && steps < burst && world.Tick - session.AcknowledgedTick <= burst; steps++)
                     {
                         session.Pump();
                         CheckSession(session);
+                        // Do not advance an opening order until the guest has seen the same snapshot.
+                        if (economy && world.Tick % EconomyRules.Period == 0)
+                        {
+                            int expected = EconomyMatch.Issue(world, 2, _ => { });
+                            if (session.RemoteSequence < expected) break;
+                            EconomyMatch.Issue(world, 1, session.Submit);
+                        }
+                        if (economy) EconomyMatch.Reinforce(world, session.Submit);
                         session.StepHost();
-                        script.IssueReinforcements(world, session.Submit);
+                        if (!economy) script.IssueReinforcements(world, session.Submit);
                         sawDeath |= world.Events.Any(e => e.Kind == CombatEventKind.Death);
-                        if (world.Tick == 1)
+                        if (!economy && world.Tick == 1)
                             bothBuilt = ReplayMatch.HasBothTowers(world);
                     }
                 }
@@ -100,11 +118,13 @@ public partial class LanMatch : Node
 
             if (host)
             {
-                ReplayMatch.Check(world);
+                if (economy)
+                    Check(world.Phase == DefensePhase.Victory && world.TotalSpawned == 1850, "Economy match did not finish all waves");
+                else ReplayMatch.Check(world);
                 Check(wave == 5, "Did not observe all five real waves");
                 Check(sawDeath, "No zombie death was observed");
                 Check(session.RemoteSequence > 0, "Host received no guest command");
-                Check(bothBuilt, "Both players must build a tower through their own command stream");
+                if (!economy) Check(bothBuilt, "Both players must build a tower through their own command stream");
             }
             else
                 Check(world.Phase == DefensePhase.Victory, $"Defeat at wave {world.Wave}, soldiers={world.Units.Count - world.ZombieCount}");

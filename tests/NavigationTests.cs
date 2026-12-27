@@ -142,7 +142,8 @@ public partial class NavigationTests : Node
 
         Check(!navigation.Clear(new Vector2(64.5f, 80.5f), new Vector2(66.5f, 80.5f)),
             "Long segment crossed rock");
-        Check(!navigation.Clear(new Vector2(64.5f, 80.5f), new Vector2(65.5f, 81.5f)),
+        Check(!navigation.Clear(new Vector2(64.5f, 80.5f), new Vector2(65.5f, 81.5f), out var blocked) &&
+            blocked == new Vector2I(65, 80),
             "Diagonal cut through rock corner");
         Check(navigation.Clear(new Vector2(63.5f, 81.5f), new Vector2(67.5f, 81.5f)),
             "Clear segment rejected");

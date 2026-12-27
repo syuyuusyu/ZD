@@ -6,7 +6,11 @@ using System.Collections.Generic;
 public sealed partial class UnitWorld
 {
     internal static UnitType FinalWaveType(int index) => Waves[^1].TypeAt(index);
-    internal void ResetBenchmarkFields() => _assaultFields.Clear();
+    internal void ResetBenchmarkFields()
+    {
+        _assaultFields.Clear();
+        ResetWideFields();
+    }
 
     internal Building AddBenchmarkTower(Vector2I origin)
     {
@@ -100,14 +104,23 @@ internal static class BenchmarkBattle
         }
     }
 
-    internal static void Noise(UnitWorld world, TestMap map, int sources)
+    internal const int NoiseRadius = 12;
+
+    internal static void Noise(UnitWorld world, TestMap map, int sources, bool mixed = false)
     {
         if (sources is not (1 or 8 or 32)) throw new ArgumentOutOfRangeException(nameof(sources));
         int count = 0;
         foreach (var point in Positions(map))
         {
-            world.SpawnZombie(point);
-            if (++count == 5000) return;
+            var type = mixed ? (count % 10) switch
+            {
+                0 => UnitType.Behemoth,
+                1 => UnitType.Giant,
+                _ => UnitType.Runner
+            } : UnitType.Runner;
+            if (type == UnitType.Giant && !world.CanStandWide(point)) continue;
+            world.SpawnZombie(point, type: type);
+            if (++count == (mixed ? 10000 : 5000)) return;
         }
         throw new InvalidOperationException("Insufficient walkable cells");
     }
@@ -116,7 +129,7 @@ internal static class BenchmarkBattle
     {
         if (sources == 1)
         {
-            world.EmitNoise(-1, new Vector2(64.5f, 82.5f), 12);
+            world.EmitNoise(-1, new Vector2(64.5f, 82.5f), NoiseRadius);
             return;
         }
         if (sources is not (8 or 32)) throw new ArgumentOutOfRangeException(nameof(sources));
@@ -125,7 +138,7 @@ internal static class BenchmarkBattle
         for (int y = 0; y < rows; y++)
         for (int x = 0; x < columns; x++)
             world.EmitNoise(-(y * columns + x + 1),
-                new Vector2((x + 0.5f) * TestMap.Size / columns, (y + 0.5f) * TestMap.Size / rows), 12);
+                new Vector2((x + 0.5f) * TestMap.Size / columns, (y + 0.5f) * TestMap.Size / rows), NoiseRadius);
     }
 
     internal static void Deaths(UnitWorld world, TestMap map)

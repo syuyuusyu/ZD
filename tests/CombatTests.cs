@@ -15,6 +15,10 @@ public partial class CombatTests : Node
     {
         try
         {
+            TestShotAggroExpiry();
+            TestShotAggroSourceDeath();
+            TestShotAggroSourcesAndWalls();
+            TestTowerShotAggro();
             TestNearest();
             TestSightBuckets();
             TestAttraction();
@@ -37,6 +41,89 @@ public partial class CombatTests : Node
         }
     }
 
+    private static (UnitWorld World, Unit Zombie, Unit Shooter) StartRangedAttack()
+    {
+        var world = new UnitWorld(new TestMap());
+        world.StartDefense();
+        var zombie = world.SpawnZombie(new Vector2(64.5f, 59.5f), true, UnitType.Chubby);
+        var shooter = world.Spawn(1, new Vector2(57.5f, 59.5f), UnitType.Sniper);
+
+        world.Step();
+        Check(zombie.TargetId == world.BaseId && world.Events.Any(e => e.Kind == CombatEventKind.Damage &&
+            e.SourceId == shooter.Id && e.TargetId == zombie.Id), "Expected a sniper hit while pursuing the base");
+        return (world, zombie, shooter);
+    }
+
+    private static void TestShotAggroExpiry()
+    {
+        var (world, zombie, shooter) = StartRangedAttack();
+        int hitTick = world.Tick;
+        Check(zombie.AggroSourceId == shooter.Id && zombie.AggroUntilTick == hitTick + UnitWorld.AggroTicks,
+            "Shot did not set the source and exact 60-tick aggro deadline");
+        world.Enqueue(new MoveCommand(1, 1, [shooter.Id], new Vector2(49.5f, 59.5f),
+            Kind: UnitOrderKind.ForceMove));
+        world.Step();
+        Check(zombie.TargetId == shooter.Id,
+            "Wave zombie did not retaliate against the soldier that last hit it from beyond three tiles");
+        while (world.Tick < hitTick + UnitWorld.AggroTicks - 1) world.Step();
+        Check(zombie.AggroSourceId == shooter.Id && zombie.TargetId == shooter.Id && zombie.Position.X < 60,
+            "Shot aggro expired before 60 ticks");
+        world.Step();
+        Check(zombie.AggroSourceId == 0 && zombie.State == ZombieState.Assault && zombie.AssaultBaseId == world.BaseId,
+            "Shot aggro did not expire exactly at 60 ticks");
+    }
+
+    private static void TestShotAggroSourceDeath()
+    {
+        var (world, zombie, shooter) = StartRangedAttack();
+        world.Step();
+        Check(zombie.TargetId == shooter.Id, "Could not establish aggro before source death");
+        world.Destroy(shooter.Id);
+        world.Step();
+        Check(zombie.AggroSourceId == 0 && zombie.TargetId == world.BaseId,
+            "Zombie retained aggro on a destroyed attacker");
+    }
+
+    private static void TestShotAggroSourcesAndWalls()
+    {
+        var (world, zombie, first) = StartRangedAttack();
+        var last = world.Spawn(2, new Vector2(57.5f, 58.5f), UnitType.Sniper);
+        world.Step();
+        Check(zombie.TargetId == first.Id && zombie.AggroSourceId == last.Id &&
+            zombie.AggroUntilTick == world.Tick + UnitWorld.AggroTicks,
+            "Most recent hit did not replace the previous aggro source");
+        world.Step();
+        Check(zombie.TargetId == last.Id, "Zombie did not retaliate against the latest attacker");
+
+        var blocked = new UnitWorld(new TestMap());
+        blocked.StartDefense();
+        blocked.Enqueue(new BuildCommand(1, 1, BuildAction.Place, BuildingKind.Wall, new Vector2I(60, 59)));
+        var wallZombie = blocked.SpawnZombie(new Vector2(64.5f, 59.5f), true, UnitType.Chubby);
+        var hiddenShooter = blocked.Spawn(1, new Vector2(57.5f, 59.5f), UnitType.Sniper);
+        blocked.Step();
+        var wall = blocked.Buildings.Values.Single(b => b.Definition.Kind == BuildingKind.Wall);
+        Check(blocked.Events.Any(e => e.Kind == CombatEventKind.Damage && e.SourceId == hiddenShooter.Id &&
+                e.TargetId == wallZombie.Id), "Shooter did not hit through the low wall setup");
+        blocked.Step();
+        Check(wallZombie.TargetId == wall.Id && wallZombie.TargetId != hiddenShooter.Id,
+            "Zombie targeted an attacker through a wall instead of attacking the wall first");
+    }
+
+    private static void TestTowerShotAggro()
+    {
+        var world = new UnitWorld(new TestMap());
+        world.StartDefense();
+        world.Enqueue(new BuildCommand(1, 1, BuildAction.Place, BuildingKind.Tower, new Vector2I(58, 58)));
+        world.Step();
+        var tower = world.Buildings.Values.Single(b => b.Definition.Kind == BuildingKind.Tower);
+        for (int i = 1; i < tower.Definition.BuildTicks; i++) world.Step();
+        var zombie = world.SpawnZombie(new Vector2(64.5f, 59.5f), true, UnitType.Chubby);
+        world.Step();
+        Check(zombie.AggroSourceId == tower.Id, "Zombie did not record a tower as its last attacker");
+        world.Step();
+        Check(zombie.TargetId == tower.Id, "Zombie did not retaliate against the attacking tower");
+    }
+
     private static void TestNearest()
     {
         foreach (bool wave in new[] { false, true })
@@ -44,9 +131,11 @@ public partial class CombatTests : Node
             var world = new UnitWorld(new TestMap());
             var zombie = world.SpawnZombie(new Vector2(65.5f, 82.5f), wave);
             var first = world.Spawn(1, new Vector2(67.5f, 82.5f));
+            first.NextAttackTick = 10; // Isolate ordinary target ranking from retaliation.
             world.Step();
             Check(zombie.TargetId == first.Id, "Did not immediately acquire nearby soldier");
             var closer = world.Spawn(2, new Vector2(65.5f, 82));
+            closer.NextAttackTick = 10;
             for (int i = 0; i < 6; i++) world.Step();
             Check(zombie.TargetId == closer.Id && closer.Health < closer.Definition.MaxHealth,
                 "Retained distant target instead of attacking nearer soldier");
@@ -103,6 +192,7 @@ public partial class CombatTests : Node
             world.Step();
             var zombie = world.SpawnZombie(new Vector2(64.5f, 82.5f));
             var soldier = world.Spawn(1, new Vector2(soldierX, 82.5f));
+            soldier.NextAttackTick = 10;
             for (int i = 0; i <= zombie.Definition.Weapon.WindupTicks; i++) world.Step();
             return (zombie, soldier, world.Buildings.Values.Single());
         }
@@ -128,6 +218,8 @@ public partial class CombatTests : Node
         var front = world.SpawnZombie(new Vector2(47.5f, 80.5f), true);
         var rear = world.SpawnZombie(new Vector2(48.5f, 80.5f), true);
         var runner = world.Spawn(1, new Vector2(45.5f, 80.5f));
+        // Keep this lure from firing: this test covers the old three-tile wave rule.
+        runner.NextAttackTick = 1000;
         world.Step();
         Check(front.TargetId == runner.Id && rear.TargetId == runner.Id, "Three-tile attraction boundary");
         world.Enqueue(new MoveCommand(1, 1, [runner.Id], new Vector2(19.5f, 80.5f), Kind: UnitOrderKind.ForceMove));

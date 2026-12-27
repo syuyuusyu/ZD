@@ -5,6 +5,7 @@ public partial class UnitView : Node2D
 {
     internal enum DetailMode { Normal, Placeholder, Animated }
     internal DetailMode Detail { get; set; } = DetailMode.Normal;
+    internal bool InterpolateMovement { get; set; } = true;
     internal int VisibleCount { get; private set; }
     internal double DrawMs { get; private set; }
 
@@ -24,6 +25,12 @@ public partial class UnitView : Node2D
     private readonly Color _flash = new("ffe7a0"), _hurt = new("ff7054");
     private readonly Color _flame = new("ff8b35"), _rocket = new("d2b36b"), _mech = new("85bac1");
     private readonly Color _mutant = new("9ac76a"), _burning = new("ff552b"), _veteran = new("f4d46a");
+    private readonly Color _vaultSkin = new("c8c957"), _vaultMark = new("f7e96b");
+    private readonly Color _acid = new("b6ec55"), _acidDark = new("385d43"), _acidGlow = new("e0ff83");
+    private readonly Color _behemothMark = new("ffd08a"), _giantMark = new("69e0c4");
+    private readonly Vector2[] _acidRadiusPolygon = new Vector2[24];
+    private readonly Vector2[] _acidRadiusOutline = new Vector2[25];
+    private readonly Vector2[] _sweepPolygon = new Vector2[20];
     private DenseZombies _denseZombies;
     public int LocalPlayer { get; set; }
     private ulong _snapshotFrame;
@@ -49,11 +56,16 @@ public partial class UnitView : Node2D
                 CombatEventKind.Damage => 0.28f,
                 CombatEventKind.Death => 0.55f,
                 CombatEventKind.Noise => 0.45f,
+                CombatEventKind.AcidLaunch => 0.22f,
+                CombatEventKind.AcidImpact => 0.62f,
+                CombatEventKind.Sweep => 0.34f,
                 _ => 0
             };
             // Bound presentation work during simultaneous combat.
             WeaponDefinition weapon = e.Kind == CombatEventKind.Shot && _world.Units.TryGetValue(e.SourceId, out var shooter)
                 ? shooter.Weapon : null;
+            if (e.Kind == CombatEventKind.Sweep)
+                weapon = _world.Rules.For((UnitType)e.Amount).Weapon;
             if (duration > 0 && _effects.Count < 512) _effects.Add(new Effect(e, weapon, duration));
         }
     }
@@ -117,7 +129,7 @@ public partial class UnitView : Node2D
         if (_camera == null || _world == null) return;
         var projection = _camera.Projection;
         // Hold the last received position while a network update is late.
-        float fraction = LocalPlayer == 2 && _snapshotFrame != Engine.GetPhysicsFrames()
+        float fraction = !InterpolateMovement || (LocalPlayer == 2 && _snapshotFrame != Engine.GetPhysicsFrames())
             ? 1 : (float)Engine.GetPhysicsInterpolationFraction();
         var viewport = VisibleArea();
         var visible = viewport.Grow(48);
@@ -174,23 +186,36 @@ public partial class UnitView : Node2D
             var velocity = projection.ToWorld(unit.Position - unit.PreviousPosition);
             float facingX = unit.State is ZombieState.Windup or ZombieState.Attack
                 ? projection.ToWorld(unit.Approach - unit.Position).X : velocity.X;
+            bool vaulting = unit.State == ZombieState.Vaulting;
+            if (vaulting)
+            {
+                Vector2 vaultScreen = projection.ToWorld(unit.VaultDirection).Normalized();
+                if (vaultScreen.X != 0) facingX = vaultScreen.X;
+            }
             float facing = facingX < 0 ? -1 : 1;
+            float scale = unit.Definition.Type switch
+            {
+                UnitType.Giant => 2.35f,
+                UnitType.Behemoth => 1.5f,
+                _ => 1
+            };
             float stride = velocity.IsZeroApprox() ? 0 : Mathf.Sin((_world.Tick + unit.Id) * 0.9f) * 2;
             if (dense && unit.IsZombie)
             {
                 _denseZombies ??= new DenseZombies(_shadow, _zCoat, _roamerCoat, _zSkin, _zDark);
                 DrawMesh(_denseZombies.Get(unit.Definition.Type, unit.Assailant, Mathf.RoundToInt(stride) + 2, facing < 0,
-                    unit.State == ZombieState.Windup), null,
-                    new Transform2D(new Vector2(facing, 0), Vector2.Down, feet));
-                if (unit.Burning) DrawCircle(feet + Vector2.Up * 16, 3, _flame);
+                    unit.State == ZombieState.Windup, vaulting), null,
+                    new Transform2D(new Vector2(facing * scale, 0), Vector2.Down * scale, feet));
+                if (unit.Burning) DrawCircle(feet + Vector2.Up * (16 * scale), 3 * scale, _flame);
                 continue;
             }
-            DrawSetTransform(feet, 0, new Vector2(1, 0.52f));
+            DrawSetTransform(feet, 0, new Vector2(1, 0.52f) * scale);
             DrawCircle(new Vector2(1, 0), unit.IsZombie ? 8 : 9, _shadow);
             if (selected)
                 DrawArc(Vector2.Zero, 10, 0, Mathf.Tau, 24, _selected, 2.5f, true);
 
-            DrawSetTransform(feet, 0, new Vector2(facing, 1));
+            if (vaulting) feet.Y -= VaultLift(unit, _world.Tick);
+            DrawSetTransform(feet, 0, new Vector2(facing, vaulting ? 1.12f : 1) * scale);
             if (unit.IsZombie) DrawZombie(unit, stride);
             else DrawSoldier(stride, unit.Holding, unit);
             if (unit.Burning)
@@ -208,12 +233,14 @@ public partial class UnitView : Node2D
             if ((!dense && unit.Health < unit.Definition.MaxHealth) || selected)
             {
                 float ratio = Mathf.Clamp((float)unit.Health / unit.Definition.MaxHealth, 0, 1);
-                DrawRect(new Rect2(feet.X - 10, feet.Y - 25, 20, 4), _outline);
-                DrawRect(new Rect2(feet.X - 9, feet.Y - 24, 18 * ratio, 2),
+                var bar = feet - new Vector2(10, 25) * scale;
+                DrawRect(new Rect2(bar, new Vector2(20 * scale, 4)), _outline);
+                DrawRect(new Rect2(bar + Vector2.One, new Vector2((20 * scale - 2) * ratio, 2)),
                     unit.IsZombie ? _hurt : _selected);
             }
         }
         DrawEffects(projection, visible);
+        DrawAcidFlights(projection, visible, InterpolateMovement ? fraction : 0);
         DrawMs = System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalMilliseconds;
     }
 
@@ -306,25 +333,64 @@ public partial class UnitView : Node2D
         var type = unit.Definition.Type;
         bool chubby = type == UnitType.Chubby;
         bool executive = type == UnitType.Executive;
+        bool vaulter = type == UnitType.Vaulter;
+        bool spitter = type == UnitType.Spitter;
+        bool behemoth = type == UnitType.Behemoth;
+        bool giant = type == UnitType.Giant;
+        bool vaulting = vaulter && unit.State == ZombieState.Vaulting;
         bool windup = unit.State == ZombieState.Windup;
         float lean = (unit.Id % 3 - 1) * 1.5f;
-        DrawLine(new Vector2(-2, chubby ? -7 : -6), new Vector2(-4 + stride, 0), _zDark, chubby ? 5 : 4);
-        DrawLine(new Vector2(2, chubby ? -7 : -6), new Vector2(4 - stride, 0), _zDark, chubby ? 5 : 4);
-        DrawCircle(new Vector2(lean, -8), 6, _outline);
+        float bodyY = giant ? -10 : behemoth ? -7 : -8;
+        float legWidth = behemoth ? 6 : giant ? 4.5f : chubby ? 5 : 4;
+        float legY = chubby ? -7 : bodyY + 2;
+        DrawLine(new Vector2(-2, legY), new Vector2(-4 + stride, 0), _zDark, legWidth);
+        DrawLine(new Vector2(2, legY), new Vector2(4 - stride, 0), _zDark, legWidth);
+        DrawCircle(new Vector2(lean, bodyY), behemoth ? 8 : giant ? 6.8f : 6, _outline);
         var zombieCoat = DenseZombies.Coat(type, unit.Assailant ? _zCoat : _roamerCoat);
-        DrawCircle(new Vector2(lean, -8), chubby ? 6.5f : 4.8f, zombieCoat);
+        DrawCircle(new Vector2(lean, bodyY), behemoth ? 7.2f : giant ? 6 : chubby ? 6.5f : 4.8f, zombieCoat);
         if (executive)
         {
             DrawLine(new Vector2(lean - 2, -11), new Vector2(lean + 1, -5), new Color("e4d29a"), 1.4f);
             DrawCircle(new Vector2(lean + 2, -8), 1.2f, new Color("303b36"));
         }
-        var armEnd = windup ? new Vector2(8, -18) : new Vector2(10, -7 + stride * 0.4f);
+        var armEnd = vaulting ? new Vector2(12, -19) : windup ? new Vector2(8, -18) : new Vector2(10, -7 + stride * 0.4f);
         DrawLine(new Vector2(1, -9), armEnd, _zDark, 4);
         DrawCircle(armEnd, 2.5f, _zSkin);
-        DrawCircle(new Vector2(2 + lean, -14), chubby ? 7 : 6, _outline);
-        DrawCircle(new Vector2(2 + lean, -14), chubby ? 5.8f : 4.8f, _zSkin);
-        DrawLine(new Vector2(3 + lean, -15), new Vector2(6 + lean, -14), _zDark, 2);
+        float headY = giant ? -19 : -14;
+        DrawCircle(new Vector2(2 + lean, headY), behemoth ? 6.8f : giant ? 6.2f : chubby ? 7 : 6, _outline);
+        DrawCircle(new Vector2(2 + lean, headY), behemoth ? 5.6f : giant ? 5 : chubby ? 5.8f : 4.8f, _zSkin);
+        if (behemoth)
+        {
+            DrawLine(new Vector2(-6, -13), new Vector2(6, -13), _behemothMark, 2.5f);
+            DrawLine(new Vector2(5, -9), new Vector2(11, -12), _outline, 3);
+        }
+        if (giant)
+        {
+            DrawLine(new Vector2(-3, -13), new Vector2(4, -17), _giantMark, 2.5f);
+            DrawCircle(new Vector2(5 + lean, -20), 1.6f, _giantMark);
+        }
+        if (vaulter)
+        {
+            DrawLine(new Vector2(-4, -10), new Vector2(3, -16), _vaultMark, 2.5f);
+            DrawLine(new Vector2(3, -16), new Vector2(6, -12), _outline, 1.5f);
+            DrawCircle(new Vector2(5, -14), 1.2f, _vaultSkin);
+        }
+        if (spitter)
+        {
+            DrawCircle(new Vector2(-5, -10), 3.5f, _acidDark);
+            DrawCircle(new Vector2(-5, -10), 2.2f, _acid);
+            DrawCircle(new Vector2(4, -16), 1.4f, _acidGlow);
+            DrawLine(new Vector2(3, -12), new Vector2(7, -11), _acid, 2);
+        }
+        DrawLine(new Vector2(3 + lean, headY - 1), new Vector2(6 + lean, headY), _zDark, 2);
         DrawLine(new Vector2(-2, -10), new Vector2(1, -6), _hurt, 1.5f);
+    }
+
+    private static float VaultLift(Unit unit, int tick)
+    {
+        float progress = Mathf.Clamp(1f - (unit.VaultEndTick - tick) / (float)UnitWorld.VaultTicks,
+            0f, 1f);
+        return Mathf.Sin(progress * Mathf.Pi) * 17f;
     }
 
     private void DrawEffects(MapProjection projection, Rect2 visible)
@@ -370,7 +436,75 @@ public partial class UnitView : Node2D
                     DrawArc(from, 5 + (1 - life) * 10, 0, Mathf.Tau, 20,
                         _flash with { A = life * 0.55f }, 1.5f, true);
                     break;
+                case CombatEventKind.AcidLaunch:
+                    DrawCircle(from + Vector2.Up * 13, 4 * life, _acidGlow with { A = life });
+                    break;
+                case CombatEventKind.AcidImpact:
+                    DrawAcidImpact(to, life);
+                    break;
+                case CombatEventKind.Sweep:
+                    if (effect.Weapon is { } sweep)
+                        DrawSweep(projection, e.From, e.To, sweep.Radius, sweep.ArcDegrees, life,
+                            (UnitType)e.Amount == UnitType.Giant ? _giantMark : _behemothMark);
+                    break;
             }
+        }
+    }
+
+    private void DrawAcidFlights(MapProjection projection, Rect2 visible, float fraction)
+    {
+        var shots = _world.AcidShots;
+        if (shots.Count == 0) return;
+        float radius = _world.Rules.For(UnitType.Spitter).Weapon.Radius;
+        for (int i = 0; i < shots.Count; i++)
+        {
+            var shot = shots[i];
+            float progress = 1 - (shot.ImpactTick - _world.Tick - fraction) / UnitWorld.AcidFlightTicks;
+            var origin = projection.ToWorld(shot.From) + Vector2.Up * 13;
+            var landing = projection.ToWorld(shot.To);
+            if (visible.HasPoint(landing))
+                DrawProjectedRadius(projection, shot.To, radius, _acid with { A = 0.13f }, _acid);
+            Vector2 Arc(float t) => origin.Lerp(landing, t) + Vector2.Up * (152 * t * (1 - t));
+            var point = Arc(progress);
+            if (!visible.HasPoint(point)) continue;
+            var previous = point;
+            for (int j = 1; j <= 5; j++)
+            {
+                float t = Mathf.Max(0, progress - j * 0.055f);
+                var tail = Arc(t);
+                DrawLine(previous, tail, _acid with { A = 1 - j * 0.17f }, 5 - 0.7f * j, true);
+                if (t == 0) break;
+                previous = tail;
+            }
+            DrawCircle(point, 5, _acidDark);
+            DrawCircle(point, 3.3f, _acidGlow);
+        }
+    }
+
+    private void DrawProjectedRadius(MapProjection projection, Vector2 center, float radius, Color fill, Color edge)
+    {
+        const int segments = 24;
+        for (int i = 0; i < segments; i++)
+        {
+            float angle = Mathf.Tau * i / segments;
+            Vector2 point = projection.ToWorld(center + Vector2.FromAngle(angle) * radius);
+            _acidRadiusPolygon[i] = point;
+            _acidRadiusOutline[i] = point;
+        }
+        _acidRadiusOutline[segments] = _acidRadiusOutline[0];
+        DrawColoredPolygon(_acidRadiusPolygon, fill);
+        DrawPolyline(_acidRadiusOutline, edge, 1.5f, true);
+    }
+
+    private void DrawAcidImpact(Vector2 center, float life)
+    {
+        float radius = 20 + (1 - life) * 24;
+        DrawCircle(center, radius, new Color(_acid.R, _acid.G, _acid.B, life * 0.22f));
+        DrawArc(center, radius, 0, Mathf.Tau, 24, _acidGlow with { A = life }, 3 * life, true);
+        for (int i = 0; i < 6; i++)
+        {
+            Vector2 direction = Vector2.Right.Rotated(i * Mathf.Tau / 6);
+            DrawCircle(center + direction * radius * 0.72f, 3 * life, _acid with { A = life });
         }
     }
 
@@ -408,6 +542,29 @@ public partial class UnitView : Node2D
             DrawLine(previous, current, color with { A = life }, 2, true);
             previous = current;
         }
+    }
+
+    private void DrawSweep(MapProjection projection, Vector2 from, Vector2 to,
+        float radius, float arcDegrees, float life, Color color)
+    {
+        Vector2 origin = projection.ToWorld(from) + Vector2.Up * 10;
+        Vector2 direction = to - from;
+        float angle = direction.Angle();
+        float halfArc = Mathf.DegToRad(arcDegrees * 0.5f);
+        const int segments = 18;
+        _sweepPolygon[0] = origin;
+        for (int i = 0; i <= segments; i++)
+        {
+            float edgeAngle = angle - halfArc + 2 * halfArc * i / segments;
+            _sweepPolygon[i + 1] = projection.ToWorld(from + Vector2.FromAngle(edgeAngle) * radius) + Vector2.Up * 10;
+        }
+        var fill = new Color(color.R, color.G, color.B, life * 0.2f);
+        DrawColoredPolygon(_sweepPolygon, fill);
+        DrawAttackArc(projection, from, to, radius, arcDegrees, life, color);
+        Vector2 impact = projection.ToWorld(to) + Vector2.Up * 8;
+        DrawArc(impact, 7 + (1 - life) * 11, -Mathf.Pi * 0.7f, Mathf.Pi * 0.7f,
+            16, color with { A = life }, 3 * life, true);
+        DrawCircle(impact, 2.5f * life, _flash with { A = life });
     }
 
     // Show one remaining sequence for a selection, separate from the navigable path.

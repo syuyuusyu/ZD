@@ -11,12 +11,12 @@ run_benchmarks() {
     godot --headless --path . "$scene" -- all 40
     godot --headless --path . "$scene" -- passage 400
     godot --headless --path . "$scene" -- "$front" 120
-    godot --headless --path . "$scene" -- heavy10000 240
+    godot --headless --path . "$scene" -- heavy10000,vault10000,venom10000,sweep10000 240
     if [[ ${1:-} == --headless ]]; then return 0; fi
     window=(godot --path . --resolution 1152x648 --disable-vsync "$scene" --)
     "${window[@]}" all 40 normal
     "${window[@]}" "$front" 120 normal
-    "${window[@]}" heavy10000 240 normal
+    "${window[@]}" heavy10000,vault10000,venom10000,sweep10000 240 normal
     for mode in placeholder animated; do
         "${window[@]}" march10000 40 "$mode"
     done
@@ -37,6 +37,6 @@ awk -v headless="${1:-}" '
 /^ZD_M6_OK/ { runs++ }
 /^(ERROR|SCRIPT ERROR|ZD_M6_FAILED)/ { failed = 1 }
 END {
-    if (failed || (headless == "--headless" ? (rows != 22 || runs != 4) : (rows != 45 || runs != 9))) exit 1
+    if (failed || (headless == "--headless" ? (rows != 26 || runs != 4) : (rows != 53 || runs != 9))) exit 1
     print "ZD_M6_VERIFIED", rows
 }' docs/benchmarks/m8-hashes.txt "$log"

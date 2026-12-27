@@ -88,7 +88,7 @@ internal sealed class LanWire : IDisposable
 
 internal static class LanCommands
 {
-    private enum Kind : byte { Move, Stop, Hold, Build, Ready }
+    private enum Kind : byte { Move, Stop, Hold, Build, Ready, Production }
 
     // Player identity is never serialized. The host binds this connection to player 2.
     public static void Write(BinaryWriter writer, IWorldCommand command)
@@ -130,6 +130,12 @@ internal static class LanCommands
                 writer.Write((byte)Kind.Ready);
                 writer.Write(ready.Wave);
                 break;
+            case ProductionCommand job:
+                writer.Write((byte)Kind.Production);
+                writer.Write(job.BuildingId);
+                writer.Write((byte)job.Action);
+                writer.Write((byte)job.Product);
+                break;
             default: throw new InvalidDataException("未知指令");
         }
     }
@@ -157,6 +163,8 @@ internal static class LanCommands
             Kind.Build => new BuildCommand(playerId, seq, (BuildAction)reader.ReadByte(), (BuildingKind)reader.ReadByte(),
                 new Vector2I(reader.ReadInt32(), reader.ReadInt32()), reader.ReadInt32()),
             Kind.Ready => new ReadyCommand(playerId, seq, reader.ReadInt32()),
+            Kind.Production => new ProductionCommand(playerId, seq, reader.ReadInt32(),
+                (ProductionAction)reader.ReadByte(), (Product)reader.ReadByte()),
             _ => throw new InvalidDataException("未知指令")
         };
     }

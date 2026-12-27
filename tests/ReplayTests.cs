@@ -11,7 +11,7 @@ using System.Security.Cryptography;
 // In verify mode there is no reference world or player script. Digests are read only by the test.
 public partial class ReplayTests : Node
 {
-    private static readonly string[] Cases = ["coop", "aggro", "orders", "roam", "horde", "abilities", "match"];
+    private static readonly string[] Cases = ["coop", "aggro", "orders", "roam", "horde", "abilities", "vault", "acid", "hearing", "sweep", "grid", "economy", "farm", "warehouse", "market", "bank", "industry", "match"];
 
     public override void _Ready()
     {

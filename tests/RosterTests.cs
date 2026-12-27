@@ -52,16 +52,16 @@ public partial class RosterTests : Node
         Check(sniper != null && sniper.MaxHealth == 150 && sniper.MoveSpeed == 1.8f &&
               sniper.Weapon.Damage == 100 && sniper.Weapon.AttackTicks == 44 &&
               sniper.Weapon.AttackRange == 8 && sniper.Weapon.NoiseRadius == 24, "Sniper definition");
-        Check(walker != null && walker.IsZombie && walker.MaxHealth == 35 && walker.MoveSpeed == 0.4f &&
+        Check(walker != null && walker.IsZombie && walker.MaxHealth == 35 && walker.MoveSpeed == 0.4f && walker.WalkSpeed == 0.13f &&
               walker.Weapon.Damage == 6 && walker.Weapon.AttackTicks == 20 && walker.Weapon.AttackRange == 0.5f,
             "Walker definition");
-        Check(runner != null && runner.IsZombie && runner.MaxHealth == 45 && runner.MoveSpeed == 1.75f &&
+        Check(runner != null && runner.IsZombie && runner.MaxHealth == 45 && runner.MoveSpeed == 1.75f && runner.WalkSpeed == 0.3f &&
               runner.Weapon.Damage == 10 && runner.Weapon.AttackTicks == 20 && runner.Weapon.AttackRange == 0.6f,
             "Runner definition");
         Check(executive != null && executive.IsZombie && executive.MaxHealth == 80 &&
               executive.Weapon.Damage == 12 && executive.Weapon.AttackTicks == 16 &&
               executive.Weapon.AttackRange == 0.6f, "Executive definition");
-        Check(chubby != null && chubby.IsZombie && chubby.MaxHealth == 500 && chubby.MoveSpeed == 1.75f &&
+        Check(chubby != null && chubby.IsZombie && chubby.MaxHealth == 500 && chubby.MoveSpeed == 1.75f && chubby.WalkSpeed == 0.3f &&
               chubby.Weapon.Damage == 40 && chubby.Weapon.AttackTicks == 20 &&
               chubby.Weapon.AttackRange == 0.7f, "Chubby definition");
         Check(new[] { walker, runner, executive, chubby }.All(z => z.Weapon.WindupTicks == 5),

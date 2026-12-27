@@ -106,7 +106,7 @@ public sealed class GridNavigation
 
             foreach (var direction in Directions)
             {
-                if (!CanStep(current, direction))
+                if (!CanStep(current, direction, out _))
                     continue;
 
                 var next = current + direction;
@@ -177,15 +177,23 @@ public sealed class GridNavigation
         return new FlowField(nextCells, assault ? costs : null);
     }
 
-    public bool Clear(Vector2 from, Vector2 to, bool grassOnly = false)
+    public bool Clear(Vector2 from, Vector2 to, bool grassOnly = false) => Clear(from, to, out _, grassOnly);
+
+    internal bool ClearTerrain(Vector2 from, Vector2 to) => Clear(from, to, out _, terrainOnly: true);
+
+    internal bool Clear(Vector2 from, Vector2 to, out Vector2I blocked, bool grassOnly = false, bool terrainOnly = false)
     {
+        blocked = new Vector2I(-1, -1);
         if (!InBounds(from) || !InBounds(to))
             return false;
 
         var cell = new Vector2I(Mathf.FloorToInt(from.X), Mathf.FloorToInt(from.Y));
         var goal = new Vector2I(Mathf.FloorToInt(to.X), Mathf.FloorToInt(to.Y));
-        if (!Passable(cell, grassOnly) || !Passable(goal, grassOnly))
+        if (!Passable(cell, grassOnly, terrainOnly))
+        {
+            blocked = cell;
             return false;
+        }
 
         double dx = (double)to.X - from.X;
         double dy = (double)to.Y - from.Y;
@@ -205,25 +213,31 @@ public sealed class GridNavigation
             var direction = new Vector2I(crossX <= crossY ? stepX : 0,
                 crossY <= crossX ? stepY : 0);
 
-            if (!CanStep(cell, direction, grassOnly))
-                return false;
+            if (!CanStep(cell, direction, out blocked, grassOnly, terrainOnly)) return false;
             cell += direction;
         }
 
         return true;
     }
 
-    private bool CanStep(Vector2I from, Vector2I direction, bool grassOnly = false)
+    private bool CanStep(Vector2I from, Vector2I direction, out Vector2I blocked, bool grassOnly = false,
+        bool terrainOnly = false)
     {
-        if (!Passable(from + direction, grassOnly))
-            return false;
-        return direction.X == 0 || direction.Y == 0 ||
-            (Passable(from + new Vector2I(direction.X, 0), grassOnly) &&
-             Passable(from + new Vector2I(0, direction.Y), grassOnly));
+        if (direction.X != 0 && direction.Y != 0)
+        {
+            // Both sides must be free at a corner. Resolve simultaneous obstructions in X/Y order.
+            blocked = from + new Vector2I(direction.X, 0);
+            if (!Passable(blocked, grassOnly, terrainOnly)) return false;
+            blocked = from + new Vector2I(0, direction.Y);
+            if (!Passable(blocked, grassOnly, terrainOnly)) return false;
+        }
+        blocked = from + direction;
+        return Passable(blocked, grassOnly, terrainOnly);
     }
 
     private bool Passable(Vector2I cell, bool grassOnly, bool terrainOnly = false) =>
-        (terrainOnly ? _map.TerrainCost(cell) != int.MaxValue : _map.IsWalkable(cell)) && (!grassOnly || _map[cell] == Terrain.Grass);
+        (terrainOnly ? _map.TerrainCost(cell) != int.MaxValue : _map.IsWalkable(cell)) &&
+        (!grassOnly || _map[cell] != Terrain.Bridge);
 
     private static bool InBounds(Vector2 point) =>
         point.X >= 0 && point.X < TestMap.Size &&

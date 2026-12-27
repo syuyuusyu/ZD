@@ -5,7 +5,13 @@ public enum Terrain
     Grass,
     Water,
     Rock,
-    Bridge
+    Bridge,
+    Forest,
+    Stone,
+    Iron,
+    Dirt,
+    Gold,
+    Oil
 }
 
 public enum TerrainEdit { Dig, PlaceRock, BuildBridge, RemoveBridge }
@@ -69,9 +75,11 @@ public sealed partial class TestMap
 
     public int Cost(Vector2I cell) => BuildingAt(cell) != 0 ? int.MaxValue : TerrainCost(cell);
 
+    public static bool IsBuildable(Terrain terrain) => terrain is Terrain.Grass or Terrain.Dirt;
+
     internal int TerrainCost(Vector2I cell) => !Contains(cell) ? int.MaxValue : this[cell] switch
     {
-        Terrain.Grass => 10,
+        Terrain.Grass or Terrain.Dirt or Terrain.Stone or Terrain.Iron or Terrain.Gold or Terrain.Oil => 10,
         Terrain.Bridge => 14,
         _ => int.MaxValue
     };

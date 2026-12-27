@@ -9,7 +9,7 @@ public sealed class UnitOrders(UnitWorld world, MapCamera camera, int playerId, 
     private readonly Dictionary<int, HashSet<int>> _groups = new();
     private Vector2? _start;
     private Vector2 _end;
-    private int _sequence;
+    private int _sequence = world.DeveloperEnabled ? world.DeveloperSequence : 0;
     private int _lastRecallGroup;
     private ulong _lastRecallTime;
 
@@ -27,6 +27,8 @@ public sealed class UnitOrders(UnitWorld world, MapCamera camera, int playerId, 
     }
 
     public void ConfirmWave() => Submit(new ReadyCommand(playerId, ++_sequence, world.Wave));
+    public void Produce(int building, ProductionAction action, Product product = default) =>
+        Submit(new ProductionCommand(playerId, ++_sequence, building, action, product));
 
     public void ClearSelection()
     {
@@ -81,14 +83,14 @@ public sealed class UnitOrders(UnitWorld world, MapCamera camera, int playerId, 
 
     public void Stop()
     {
-        if (_selected.Count > 0)
-            Submit(new StopCommand(playerId, ++_sequence, _selected.ToArray()));
+        foreach (var ids in _selected.Chunk(100))
+            Submit(new StopCommand(playerId, ++_sequence, ids));
     }
 
     public void Hold()
     {
-        if (_selected.Count > 0)
-            Submit(new HoldCommand(playerId, ++_sequence, _selected.ToArray()));
+        foreach (var ids in _selected.Chunk(100))
+            Submit(new HoldCommand(playerId, ++_sequence, ids));
     }
 
     public bool Move(Vector2 screen, bool append, UnitOrderKind kind)
@@ -96,8 +98,10 @@ public sealed class UnitOrders(UnitWorld world, MapCamera camera, int playerId, 
         if (_selected.Count == 0) return false;
         var point = camera.GetCanvasTransform().AffineInverse() * screen;
         if (!camera.Projection.Pick(point).HasValue) return false;
-        Submit(new MoveCommand(playerId, ++_sequence, _selected.ToArray(),
-            camera.Projection.ToLogical(point), append, kind));
+        var target = camera.Projection.ToLogical(point);
+        // Training can grow an army beyond the 100 IDs allowed in one LAN command.
+        foreach (var ids in _selected.Chunk(100))
+            Submit(new MoveCommand(playerId, ++_sequence, ids, target, append, kind));
         return true;
     }
 

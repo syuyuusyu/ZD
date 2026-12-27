@@ -1,6 +1,11 @@
 using Godot;
 
-public enum BuildingKind { Headquarters, Wall, Tower }
+public enum BuildingKind
+{
+    Headquarters, Wall, Tower, Tent, Hunter, Sawmill, Quarry, Farm, Mill, Barracks, Workshop, Relay, Fisher,
+    Warehouse, Market, StoneWorkshop, Bank, Cottage, StoneHouse, PowerPlant, Foundry, AdvancedMill,
+    AdvancedFarm, AdvancedQuarry, OilPlatform, EngineeringCenter
+}
 
 public sealed record BuildingDefinition(BuildingKind Kind, int Size, int MaxHealth, int Cost, int BuildTicks,
     WeaponDefinition Weapon = null, int Attraction = 0)
@@ -22,20 +27,38 @@ public sealed class Building(int id, int ownerId, BuildingDefinition definition,
 {
     public int Id { get; } = id;
     public int OwnerId { get; } = ownerId;
-    public BuildingDefinition Definition { get; } = definition;
+    public BuildingDefinition Definition { get; internal set; } = definition;
     public Vector2I Origin { get; } = origin;
     public int Health { get; internal set; } = definition.MaxHealth;
     public int ProgressTicks { get; internal set; }
     public bool Clearing { get; internal set; }
     public bool Paused { get; internal set; }
     public bool Complete => ProgressTicks == Definition.BuildTicks;
+    public bool Infected { get; internal set; }
+    public bool Powered { get; internal set; } = true;
+    public Harvest Harvest { get; internal set; }
+    public int HarvestTicks { get; internal set; }
+    public int UpgradeTicks { get; internal set; } = -1;
+    public bool Upgrading => UpgradeTicks >= 0;
+    // Trial-only payment history. Changing the toggle must not create refunds.
+    internal bool FreeConstruction, FreeUpgrade;
+    internal int FreeJobs;
+    public int WorkTicks { get; internal set; }
+    internal readonly System.Collections.Generic.List<Product> Jobs = new();
     public Vector2 Center => (Vector2)Origin + Vector2.One * (Definition.Size / 2f);
     internal int NextAttackTick;
     internal bool NoiseOnResume;
 }
 
 public enum BuildAction { Place, Pause, Resume, Cancel, Demolish }
-public enum CommandResult { Success, Duplicate, Forbidden, Invalid, Outside, BadTerrain, Occupied, InsufficientPoints, NoExit }
+public enum CommandResult
+{
+    Success, Duplicate, Forbidden, Invalid, Outside, BadTerrain, Occupied, InsufficientPoints, NoExit, WallTooThick,
+    InsufficientResources, NoWorkers, NoFood, NoEnergy, Locked, QueueFull, Limit, Infected,
+    BuildingMargin, CollectionOverlap, NoYield, NotEnoughAccess, TooManyNeighbors, NoCoverage, NeedsWater, TentTooDeep,
+    NeedsWood, NeedsMineral, NeedsGrass, MarketLimit, NeedPopulation, NeedWorkshop, StorageFull,
+    BankLimit, NeedBankPopulation, NeedStoneWorkshop, NeedsOil, NeedFoundry, NeedEngineeringCenter, OilShortage, Upgrading, WoodShortage
+}
 
 public readonly record struct BuildCommand(int PlayerId, int Sequence, BuildAction Action,
     BuildingKind Kind = default, Vector2I Origin = default, int BuildingId = 0) : IWorldCommand;

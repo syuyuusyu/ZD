@@ -18,6 +18,8 @@ public partial class LanMenu : CanvasLayer
     private Button _join;
     private Button _cancel;
     private Button _leave;
+    private CheckBox _economy;
+    public bool HostEconomy => _economy.ButtonPressed;
 
     public event Action<int> HostRequested;
     public event Action<string, int> JoinRequested;
@@ -61,6 +63,8 @@ public partial class LanMenu : CanvasLayer
         _content.AddChild(Field("加入地址", _address));
         _port = new LineEdit { Text = DefaultPort.ToString(), PlaceholderText = DefaultPort.ToString(), MaxLength = 5, VirtualKeyboardType = LineEdit.VirtualKeyboardTypeEnum.Number };
         _content.AddChild(Field("端口", _port));
+        _economy = new CheckBox { Name = "HostEconomy", Text = "房主开启经济与生产模式（来宾跟随房主）" };
+        _content.AddChild(_economy);
 
         var buttons = new HBoxContainer();
         buttons.AddThemeConstantOverride("separation", 10);

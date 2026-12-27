@@ -20,6 +20,7 @@ public partial class DefenseTests : Node
             TestBaseAndBreach();
             TestCooperativeBases();
             TestDefeat();
+            TestLastAcidShot();
             TestBlockedWave();
             TestWaveRosters();
             TestSoundAndControls();
@@ -113,6 +114,27 @@ public partial class DefenseTests : Node
         int tick = world.Tick;
         world.Step();
         Check(tick == world.Tick, "Defeated world kept running");
+    }
+
+    private static void TestLastAcidShot()
+    {
+        var world = new UnitWorld(new TestMap());
+        world.StartDefense();
+        world.Buildings[world.BaseId].Health = 30;
+        world.RequestWave();
+        world.SpawnZombie(new(65.5f, 62.5f), true, UnitType.Spitter);
+        world.Step();
+        int impact = world.AcidShots.Single().ImpactTick;
+        foreach (int id in world.Units.Keys.ToArray()) world.Destroy(id);
+        while (world.Tick + 1 < impact)
+        {
+            world.Step();
+            Check(world.Phase == DefensePhase.Fighting && world.Wave == 1 && world.BaseHealth == 30,
+                "Wave ended before the last incoming shot");
+        }
+        world.Step();
+        Check(world.Phase == DefensePhase.Defeat && world.AcidShots.Count == 0 && world.BaseHealth == 0,
+            "Lethal acid did not resolve after the last attacker died");
     }
 
     private static void TestBlockedWave()
@@ -271,6 +293,9 @@ public partial class DefenseTests : Node
         Press(Key.R);
         await ToSignal(GetTree(), SceneTree.SignalName.SceneChanged);
         var fresh = (Main)GetTree().CurrentScene;
+        Check(fresh.World == null, "Restart must wait for the pre-match settings");
+        var tuning = fresh.GetChildren().OfType<UnitTuningMenu>().Single();
+        ((Button)tuning.FindChild("Start", true, false)).EmitSignal(Button.SignalName.Pressed);
         Check(fresh.World != w && fresh.World.Wave == 1 && fresh.World.SecondsLeft == 40 &&
             fresh.World.TotalSpawned == 0 && fresh.World.Buildings.Count == 1 && fresh.World.Units.Count == 100 + onMap && fresh.World.ZombieCount == onMap &&
             fresh.World.Points(1) == 800 && fresh.Orders.Selected.Count == 0, "Restart leaked state");
