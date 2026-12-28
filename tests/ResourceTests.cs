@@ -16,6 +16,7 @@ internal static class ResourceTests
         TestSquareCorners();
         TestHarvestTimersAndFoodTerrain();
         TestFarmCollectionAndOverlay();
+        TestGateOnFarm();
         TestFisherShorelineAndSnapshot();
         TestTentRowsAndDepth();
         TestSpacingAndAccess();
@@ -321,6 +322,26 @@ internal static class ResourceTests
         SyncSnapshot();
         Check(replica.Buildings[map.BuildingAt(isolated)].Harvest == default,
             "A zero-yield farm gained food from its foundation during snapshot restoration");
+    }
+
+    private static void TestGateOnFarm()
+    {
+        var world = BuildingTestMap.Create(UnitRules.Default, out var map);
+        var origin = new Vector2I(43, 70);
+        world.Enqueue(new BuildCommand(1, 1, BuildAction.Place, BuildingKind.Farm, origin));
+        world.Step();
+        var farm = world.Buildings[map.BuildingAt(origin)];
+        int before = farm.Harvest.Food;
+        var center = origin + new Vector2I(2, -1);
+        var gate = world.DefinitionFor(BuildingKind.WoodGate, GateDirection.DiagonalDown);
+        int loss = world.CoveredFoodLoss(BuildingKind.Farm, center, gate.Size, gate);
+        world.Enqueue(new BuildCommand(1, 2, BuildAction.Place, gate.Kind, center, Direction: gate.Direction));
+        world.Step();
+        Check(loss == 6 && farm.Harvest.Food == before - loss && BuildingView.CropCells(world, farm).Count() * 2 == before - loss,
+            "A diagonal gate must cover exactly three crops even though allies can walk there");
+        world.Enqueue(new BuildCommand(1, 3, BuildAction.Demolish, BuildingId: map.BuildingAt(center)));
+        world.Step();
+        Check(farm.Harvest.Food == before, "Demolishing a gate did not restore all crops");
     }
 
     private static void TestFisherShorelineAndSnapshot()

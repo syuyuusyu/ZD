@@ -16,6 +16,7 @@ public partial class DeveloperTests : Node
             TestFreeBuild();
             TestPanelAndQuickSave();
             TestDeveloperSaveRoundTrip();
+            TestGateSave();
             TestDeveloperBasePassage();
             TestDeveloperRetaliation();
             TestTrialOutageResume();
@@ -273,6 +274,22 @@ public partial class DeveloperTests : Node
 
         world.SetInstantProduction(false);
         Check(!world.InstantProduction, "Failed to turn off instant production");
+    }
+
+    private static void TestGateSave()
+    {
+        var world = BuildingTestMap.Create(UnitRules.Default, out _);
+        var center = new Vector2I(70, 30);
+        world.Enqueue(new BuildCommand(1, ++_sequence, BuildAction.Place, BuildingKind.StoneGate, center,
+            Direction: GateDirection.DiagonalDown));
+        var resumed = UnitWorld.LoadDeveloperState(world.SaveDeveloperState(), out _, buildingTrial: true);
+        resumed.Step();
+        var restored = UnitWorld.LoadDeveloperState(resumed.SaveDeveloperState(), out var map, buildingTrial: true);
+        int id = map.BuildingAt(center);
+        Check(id != 0 && restored.Buildings[id].Definition.Direction == GateDirection.DiagonalDown &&
+            map.BuildingAt(center + Vector2I.One) == id && map.BuildingAt(center - Vector2I.One) == id &&
+            map.IsWalkable(center, friendly: true) && !map.IsWalkable(center),
+            "Quick load lost a queued gate direction or its passage rules");
     }
 
     private static void TestDeveloperSaveRoundTrip()

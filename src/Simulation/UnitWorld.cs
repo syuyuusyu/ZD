@@ -199,7 +199,7 @@ public sealed partial class UnitWorld
         if (definition == null || definition.IsZombie != (ownerId == 0) ||
             (definition.InitialMapOnly && (assault || Tick != 0 && !developerSpawn)))
             throw new ArgumentOutOfRangeException(nameof(type));
-        if (!(definition.NeedsWidePath ? CanStandWide(position) : IsWalkable(position)))
+        if (!(definition.NeedsWidePath ? CanStandWide(position) : IsWalkable(position, !definition.IsZombie)))
             throw new ArgumentOutOfRangeException(nameof(position));
 
         var unit = new Unit(checked(++_lastEntityId), ownerId, position, definition, assault);
@@ -358,7 +358,9 @@ public sealed partial class UnitWorld
     private Vector2 Steer(Unit unit, Vector2 waypoint)
     {
         var from = unit.Position;
-        float step = unit.Definition.MoveSpeed / TicksPerSecond * 10 / _map.Cost((Vector2I)from);
+        bool friendly = !unit.IsZombie;
+        var grid = friendly ? _planner.FriendlyGrid : _planner.Grid;
+        float step = unit.Definition.MoveSpeed / TicksPerSecond * 10 / _map.Cost((Vector2I)from, friendly);
         var straight = from.MoveToward(waypoint, step);
         if (straight != waypoint)
         {
@@ -382,11 +384,11 @@ public sealed partial class UnitWorld
             {
                 var direction = (forward + side * Mathf.Clamp(lateral * 2, -1, 1)).Normalized();
                 var adjusted = from + direction * step * (1 - brake * 0.75f);
-                if (_planner.Grid.Clear(from, adjusted) && _planner.Grid.Clear(adjusted, waypoint))
+                if (grid.Clear(from, adjusted) && grid.Clear(adjusted, waypoint))
                     return adjusted;
             }
         }
-        return _planner.Grid.Clear(from, straight) ? straight : from;
+        return grid.Clear(from, straight) ? straight : from;
     }
 
     private bool ApplyMove(MoveCommand command)
@@ -436,7 +438,7 @@ public sealed partial class UnitWorld
     private void PlanOrder(Unit unit)
     {
         var order = unit.Orders.Peek();
-        var grid = _planner.Grid;
+        var grid = _planner.FriendlyGrid;
         if (order.Members.Length == 1)
         {
             var stop = grid.Clear(unit.Position, order.Target) ? order.Target : grid.ClosestReachable(unit.Position, order.Target);
@@ -456,7 +458,7 @@ public sealed partial class UnitWorld
     {
         long start = Stopwatch.GetTimestamp();
         double planning = PlanningMs;
-        var grid = _planner.Grid;
+        var grid = _planner.FriendlyGrid;
         var members = order.Members.Select(id => _units.GetValueOrDefault(id)).OfType<Unit>().ToList();
         var arrived = members.Where(u => !u.Destination.HasValue).Select(u => u.Position).ToHashSet();
         // A soldier still inside the reservation will rejoin from its assigned side.
@@ -466,7 +468,7 @@ public sealed partial class UnitWorld
         {
             var units = region.ToList();
             var center = grid.ClosestReachable(Start(units[0]), order.Target);
-            var field = units.Count >= 8 ? _planner.Field((Vector2I)center) : null;
+            var field = units.Count >= 8 ? _planner.Field((Vector2I)center, friendly: true) : null;
             if (units.Any(u => !order.Formation.TryGetValue(u.Id, out var old) || old.Center != center ||
                 grid.Region((Vector2I)old.Slot) != region.Key))
             {
@@ -486,7 +488,8 @@ public sealed partial class UnitWorld
     private static bool InBounds(Vector2 position) =>
         position.X >= 0 && position.X < TestMap.Size && position.Y >= 0 && position.Y < TestMap.Size;
 
-    private bool IsWalkable(Vector2 position) => InBounds(position) && _map.IsWalkable((Vector2I)position);
+    private bool IsWalkable(Vector2 position, bool friendly) =>
+        InBounds(position) && _map.IsWalkable((Vector2I)position, friendly);
 
     private List<Vector2> FindDestinations(Vector2 target, int count, int region, HashSet<Vector2> arrived, bool temporary)
     {
@@ -505,7 +508,7 @@ public sealed partial class UnitWorld
                 for (int x = -radius; x <= radius; x++)
                 {
                     var point = target + new Vector2(x, y) * spacing;
-                    if (!InBounds(point) || _planner.Grid.Region((Vector2I)point) != region || arrived.Contains(point))
+                    if (!InBounds(point) || _planner.FriendlyGrid.Region((Vector2I)point) != region || arrived.Contains(point))
                         continue;
                     if (temporary && spacing == FormationSpacing && point != target && !HasRoomToWait(point)) continue;
                     destinations.Add(point);
@@ -540,8 +543,8 @@ public sealed partial class UnitWorld
     private bool HasRoomToWait(Vector2 point)
     {
         var margin = Vector2.One * UnitRadius;
-        return IsWalkable(point - margin) && IsWalkable(point + margin) &&
-            IsWalkable(point - margin.Orthogonal()) && IsWalkable(point + margin.Orthogonal());
+        return IsWalkable(point - margin, friendly: true) && IsWalkable(point + margin, friendly: true) &&
+            IsWalkable(point - margin.Orthogonal(), friendly: true) && IsWalkable(point + margin.Orthogonal(), friendly: true);
     }
 
     private static void AssignDestinations(List<Unit> units, List<Vector2> destinations, Vector2 target,

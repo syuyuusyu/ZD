@@ -125,6 +125,7 @@ internal static class LanCommands
                 writer.Write(build.Origin.X);
                 writer.Write(build.Origin.Y);
                 writer.Write(build.BuildingId);
+                if (build.Kind is BuildingKind.WoodGate or BuildingKind.StoneGate) writer.Write((byte)build.Direction);
                 break;
             case ReadyCommand ready:
                 writer.Write((byte)Kind.Ready);
@@ -154,14 +155,24 @@ internal static class LanCommands
             return ids;
         }
         int seq = reader.ReadInt32();
+        BuildCommand ReadBuild()
+        {
+            var action = (BuildAction)reader.ReadByte();
+            var kind = (BuildingKind)reader.ReadByte();
+            var origin = new Vector2I(reader.ReadInt32(), reader.ReadInt32());
+            int id = reader.ReadInt32();
+            var direction = kind is BuildingKind.WoodGate or BuildingKind.StoneGate
+                ? (GateDirection)reader.ReadByte() : default;
+            if (direction > GateDirection.DiagonalUp) throw new InvalidDataException("门方向无效");
+            return new BuildCommand(playerId, seq, action, kind, origin, id, direction);
+        }
         return (Kind)reader.ReadByte() switch
         {
             Kind.Move => new MoveCommand(playerId, seq, Ids(), new Vector2(reader.ReadSingle(), reader.ReadSingle()),
                 reader.ReadBoolean(), (UnitOrderKind)reader.ReadByte()),
             Kind.Stop => new StopCommand(playerId, seq, Ids()),
             Kind.Hold => new HoldCommand(playerId, seq, Ids()),
-            Kind.Build => new BuildCommand(playerId, seq, (BuildAction)reader.ReadByte(), (BuildingKind)reader.ReadByte(),
-                new Vector2I(reader.ReadInt32(), reader.ReadInt32()), reader.ReadInt32()),
+            Kind.Build => ReadBuild(),
             Kind.Ready => new ReadyCommand(playerId, seq, reader.ReadInt32()),
             Kind.Production => new ProductionCommand(playerId, seq, reader.ReadInt32(),
                 (ProductionAction)reader.ReadByte(), (Product)reader.ReadByte()),

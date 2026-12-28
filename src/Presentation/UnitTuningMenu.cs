@@ -152,6 +152,11 @@ public partial class UnitTuningMenu : CanvasLayer
         var actions = new HBoxContainer { Name = "Actions" }; actions.AddThemeConstantOverride("separation", 9); footer.AddChild(actions);
         var economy = MakeButton("Economy", "经济与生产", Lime, true); economy.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill; economy.Pressed += () => Submit(4); actions.AddChild(economy);
         var developer = MakeButton("Developer", "开发者试玩", new Color("35584b"), false); developer.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill; developer.Pressed += () => Submit(5); actions.AddChild(developer);
+        var trial = MakeButton("BuildingTrial", "建筑测试地图", new Color("35584b"), false);
+        trial.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
+        trial.TooltipText = "单入口营地 · 全图供电 · 自由建造 · F6 切换规划线 · F7 按规划建造";
+        trial.Pressed += () => Submit(6);
+        actions.AddChild(trial);
         var start = MakeButton("Start", "常规五波防守", new Color("243b30"), false); start.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill; start.Pressed += () => Submit(1); actions.AddChild(start);
         var heavy = MakeButton("Heavy", "重装试玩", new Color("243b30"), false); heavy.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill; heavy.Pressed += () => Submit(2); actions.AddChild(heavy);
         var lan = MakeButton("Lan", "局域网   F2", new Color("243b30"), false); lan.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill; lan.Pressed += () => Submit(3); actions.AddChild(lan);

@@ -8,7 +8,7 @@ public sealed partial class UnitWorld
     private readonly List<Building> _markets = new();
     private readonly int[] _saleRemainder = new int[3];
 
-    private static bool Operating(Building building) =>
+    internal static bool Operating(Building building) =>
         building.Complete && building.Powered && !building.Infected;
 
     public static Rect2I MarketBounds(Vector2I origin) =>

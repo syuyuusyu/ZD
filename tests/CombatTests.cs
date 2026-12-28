@@ -25,6 +25,7 @@ public partial class CombatTests : Node
             TestKiting();
             TestZombieWindup();
             TestWallBeforeTower();
+            TestGateBreach();
             TestConstructionNoise();
             TestShotInvestigation();
             TestPursuit();
@@ -163,6 +164,30 @@ public partial class CombatTests : Node
         world.Spawn(1, new Vector2(84, 80.5f));
         world.Step();
         Check(zombie.TargetId == world.Buildings.Values.Single().Id, "Dead ally remained in target index");
+    }
+
+    private static void TestGateBreach()
+    {
+        var world = BuildingTestMap.Create(UnitRules.Default, out var map);
+        var gate = new Vector2I(70, 29);
+        world.Enqueue(new BuildCommand(1, 1, BuildAction.Place, BuildingKind.WoodGate, gate,
+            Direction: GateDirection.DiagonalDown));
+        world.Step();
+        var building = world.Buildings[map.BuildingAt(gate)];
+        var zombie = world.SpawnZombie(new Vector2(68.5f, 28.5f), true);
+        var endpoint = gate - Vector2I.One;
+        Check(!new GridNavigation(map).Clear(new(69.5f, 29.5f), new(70.5f, 28.5f)) &&
+            new GridNavigation(map, friendly: true).Clear(new(69.5f, 29.5f), new(70.5f, 28.5f)),
+            "Diagonal gate allowed enemy corner cutting or blocked an ally");
+        building.Health = zombie.Definition.Weapon.Damage;
+        for (int i = 0; i <= zombie.Definition.Weapon.WindupTicks; i++)
+        {
+            world.Step();
+            Check(zombie.Position.X < endpoint.X, "Zombie walked through a standing gate");
+        }
+        Check(!world.Buildings.ContainsKey(building.Id) && map.IsWalkable(endpoint) &&
+            map.IsWalkable(gate) && map.IsWalkable(gate + Vector2I.One),
+            "A strike at the far end of a gate did not clear all three cells");
     }
 
     private static void TestWallBeforeTower()

@@ -112,6 +112,10 @@ public static class EconomyRules
         [BuildingKind.Headquarters] = Site(BuildingKind.Headquarters, 4, 5000, 20, new(2000, 50, 50), 200, 0,
             workers: 10, food: 20, energy: 30, people: 10),
         [BuildingKind.Wall] = Site(BuildingKind.Wall, 1, 400, 10, new(10, 3), 0, 0),
+        [BuildingKind.WoodWatchtower] = Site(BuildingKind.WoodWatchtower, 1, 600, 15, new(50, 10), 0, 0),
+        [BuildingKind.StoneWatchtower] = Site(BuildingKind.StoneWatchtower, 1, 1200, 20, new(100, Stone: 10), 0, 0),
+        [BuildingKind.WoodGate] = Site(BuildingKind.WoodGate, 1, 600, 15, new(30, 9), 0, 0),
+        [BuildingKind.StoneGate] = Site(BuildingKind.StoneGate, 1, 1200, 20, new(60, Stone: 9), 0, 0),
         [BuildingKind.Relay] = Site(BuildingKind.Relay, 1, 140, 20, new(200, 10, Workers: 1), -4, 35),
         [BuildingKind.Tent] = Site(BuildingKind.Tent, 2, 60, 14, new(30, Food: 4, Energy: 1), 8, 15,
             workers: 2, people: 4),
@@ -218,8 +222,13 @@ public sealed partial class UnitWorld
     private readonly int[] _tech = new int[3];
     public bool EconomyEnabled { get; private set; }
 
-    public BuildingDefinition DefinitionFor(BuildingKind kind) =>
-        EconomyEnabled ? EconomyRules.Building(kind)?.Definition : BuildingDefinition.For(kind);
+    public BuildingDefinition DefinitionFor(BuildingKind kind, GateDirection direction = default)
+    {
+        var definition = EconomyEnabled ? EconomyRules.Building(kind)?.Definition : BuildingDefinition.For(kind);
+        if (direction == default) return definition;
+        return definition?.IsGate == true && direction <= GateDirection.DiagonalUp
+            ? definition with { Direction = direction } : null;
+    }
 
     public Terrain TerrainAt(Vector2I cell) => _map[cell];
 

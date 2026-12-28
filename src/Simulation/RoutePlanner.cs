@@ -5,16 +5,17 @@ using System.Diagnostics;
 internal sealed class RoutePlanner(TestMap map)
 {
     public GridNavigation Grid { get; } = new(map);
+    public GridNavigation FriendlyGrid { get; } = new(map, friendly: true);
     public int Searches { get; private set; }
     public int FlowBuilds { get; private set; }
     public double PlanningMs { get; private set; }
     // The world plans sequentially. Smooth copies the result into the unit's own route.
     private readonly List<Vector2I> _head = new(), _tail = new();
 
-    public FlowField Field(Vector2I goal, bool assault = false)
+    public FlowField Field(Vector2I goal, bool assault = false, bool friendly = false)
     {
         long start = Stopwatch.GetTimestamp();
-        var field = Grid.BuildFlow(goal, assault);
+        var field = (friendly ? FriendlyGrid : Grid).BuildFlow(goal, assault);
         Searches++;
         FlowBuilds++;
         PlanningMs += Stopwatch.GetElapsedTime(start).TotalMilliseconds;
@@ -48,7 +49,7 @@ internal sealed class RoutePlanner(TestMap map)
         else
         {
             Searches++;
-            cells = Grid.FindPath(start, end);
+            cells = FriendlyGrid.FindPath(start, end);
             cells?.Insert(0, start);
         }
 
@@ -72,14 +73,14 @@ internal sealed class RoutePlanner(TestMap map)
         // Skip visible grass waypoints only. Never shortcut a cheaper route across a bridge.
         var from = unit.Position;
         int index = 0;
-        while (index < path.Count && !Grid.Clear(from, target, true))
+        while (index < path.Count && !FriendlyGrid.Clear(from, target, true))
         {
             // Probe longer spans directly instead of tracing every prefix of a long path.
             int next = index, limit = path.Count;
             while (next + 1 < limit)
             {
                 int mid = (next + limit) / 2;
-                if (Grid.Clear(from, (Vector2)path[mid] + Vector2.One / 2, true))
+                if (FriendlyGrid.Clear(from, (Vector2)path[mid] + Vector2.One / 2, true))
                     next = mid;
                 else
                     limit = mid;

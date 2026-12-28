@@ -154,6 +154,18 @@ public partial class DeveloperPanel : CanvasLayer
         Sync(_speed, false, false, false);
     }
 
+    private string _summary = "开发者试玩";
+
+    internal void AddBuildingTools(Action toggle, Action build)
+    {
+        _summary = "F6 规划线   F7 按图建造";
+        var row = new HBoxContainer();
+        _body.AddChild(row);
+        AddAction(row, "TogglePlan", "规划线  F6", toggle);
+        AddAction(row, "BuildPlan", "按图建造  F7", build);
+        RefreshFold();
+    }
+
     internal void Sync(int speed, bool instant, bool spawning, bool free)
     {
         _speed = speed;
@@ -169,7 +181,7 @@ public partial class DeveloperPanel : CanvasLayer
     private void RefreshFold()
     {
         string speed = _speed == 0 ? "暂停" : $"{_speed}×";
-        string summary = _noticeSeconds > 0 ? _noticeMessage : _spawning ? "放置感染者 · 右键退出" : "开发者试玩";
+        string summary = _noticeSeconds > 0 ? _noticeMessage : _spawning ? "放置感染者 · 右键退出" : _summary;
         _toggle.Text = $"{summary}    {speed}   ·   F1 展开";
     }
 

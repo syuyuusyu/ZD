@@ -191,6 +191,7 @@ public sealed partial class UnitWorld
         writer.Write7BitEncodedInt(building.Id);
         writer.Write7BitEncodedInt(building.OwnerId);
         writer.Write((byte)building.Definition.Kind);
+        if (building.Definition.IsGate) writer.Write((byte)building.Definition.Direction);
         WriteCell(writer, building.Origin);
         writer.Write7BitEncodedInt(building.Health);
         writer.Write7BitEncodedInt(building.ProgressTicks);
@@ -227,6 +228,8 @@ public sealed partial class UnitWorld
             int id = ReadEntityId(reader, ref lastId);
             int owner = ReadNumber(reader);
             var definition = DefinitionFor((BuildingKind)reader.ReadByte());
+            if (definition?.IsGate == true)
+                definition = DefinitionFor(definition.Kind, (GateDirection)ReadByte(reader, (byte)GateDirection.DiagonalUp));
             var origin = ReadCell(reader);
             if (owner == 0 || (EconomyEnabled && owner > 2) || definition == null || origin.X + definition.Size > TestMap.Size ||
                 origin.Y + definition.Size > TestMap.Size)
@@ -275,15 +278,14 @@ public sealed partial class UnitWorld
             if (PowerGridRules.IsSource(definition.Kind))
                 gridChanged |= wasSource != (building.Complete && !building.Infected && building.Health > 0);
             if (EconomyEnabled) ReadProduction(reader, building);
-            for (int y = 0; y < definition.Size; y++)
-            for (int x = 0; x < definition.Size; x++)
+            for (int j = 0; j < definition.CellCount; j++)
             {
-                var cell = origin + new Vector2I(x, y);
-                if (_map.BuildingAt(cell) != 0 || EconomyEnabled &&
+                var cell = definition.CellAt(origin, j);
+                if (!TestMap.Contains(cell) || _map.BuildingAt(cell) != 0 || EconomyEnabled &&
                     CheckFoundation(definition.Kind, _map[cell], true) != CommandResult.Success)
                     throw new InvalidDataException("Invalid building footprint.");
             }
-            _map.RestoreBuilding(origin, definition.Size, id);
+            _map.RestoreBuilding(building);
             if (definition.Kind == BuildingKind.Warehouse) _warehouses.Add(building);
             if (definition.Kind == BuildingKind.Market) _markets.Add(building);
             if (definition.Kind == BuildingKind.Bank) _banks.Add(building);

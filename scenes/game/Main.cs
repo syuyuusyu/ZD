@@ -102,6 +102,11 @@ public partial class Main : Node2D
             _menu.ShowMenu();
             return;
         }
+        if (mode == 6)
+        {
+            StartBuildingTrial(rules);
+            return;
+        }
         if (mode == 5)
         {
             var map = new TestMap();
@@ -151,6 +156,7 @@ public partial class Main : Node2D
         GetWindow().FocusExited += Orders.CancelDrag;
         _view.Setup(World, _camera, Orders);
         _buildings.Setup(World, _camera);
+        _buildingGuide?.Setup(map, _camera);
         World.BuildResolved += (command, result) =>
         {
             if (command.PlayerId == PlayerId) _hud.OnBuild(command, result);
@@ -325,7 +331,7 @@ public partial class Main : Node2D
                         if (!click.ShiftPressed) SetMode(CommandMode.Normal);
                         break;
                     case CommandMode.Build when _tool != null:
-                        Orders.Place(_tool.Kind, cell);
+                        Orders.Place(_tool.Kind, cell, _tool.Direction);
                         break;
                     case CommandMode.Edit:
                         World.EnqueueEdit(cell, _map[cell] switch
@@ -357,12 +363,12 @@ public partial class Main : Node2D
     {
         if (World.EconomyEnabled && _mode == CommandMode.Build)
         {
-            if (slot == 99)
+            if (slot is >= 97 and <= 99)
             {
                 _tool = null;
-                _hud.ToggleBuildPage();
+                _hud.SetBuildPage(slot - 97);
             }
-            else if (slot is >= 1 and <= 25) _tool = World.DefinitionFor(MapHud.EconomyTool(slot));
+            else if (slot is >= 1 and <= 25 or >= 33 and <= 38) _tool = World.DefinitionFor(MapHud.EconomyTool(slot));
             return;
         }
         if (slot < 1 || slot > 5) return;
@@ -441,7 +447,12 @@ public partial class Main : Node2D
         if (key.AltPressed || key.MetaPressed) return;
         if (_mode == CommandMode.Build && World.EconomyEnabled && key.Keycode is Key.Pageup or Key.Pagedown)
         {
-            HandleBar(99);
+            HandleBar(97 + (_hud.BuildPage + (key.Keycode == Key.Pagedown ? 1 : 2)) % 3);
+            return;
+        }
+        if (_mode == CommandMode.Build && _tool is { IsGate: true } && !key.CtrlPressed && key.Keycode == Key.R)
+        {
+            _tool = _tool with { Direction = (GateDirection)(((int)_tool.Direction + 1) % 4) };
             return;
         }
         if (_mode == CommandMode.Build && World.EconomyEnabled && !key.CtrlPressed &&
@@ -521,7 +532,7 @@ public partial class Main : Node2D
         _hud.UpdateEconomy(World, PlayerId, _selectedBuilding);
         var cell = HoverCell;
         var placement = _tool != null && cell.HasValue
-            ? World.CheckPlacement(PlayerId, _tool.Kind, cell.Value) : CommandResult.Outside;
+            ? World.CheckPlacement(PlayerId, _tool.Kind, cell.Value, _tool.Direction) : CommandResult.Outside;
         _buildings.Preview(_tool, _tool == null ? null : cell, placement == CommandResult.Success, _selectedBuilding);
         _hud.UpdateBuild(World.Points(PlayerId), _tool, placement, BuildingUnder(cell));
         _hud.UpdateDefense(World, Muted);

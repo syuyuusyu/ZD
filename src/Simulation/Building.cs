@@ -4,12 +4,34 @@ public enum BuildingKind
 {
     Headquarters, Wall, Tower, Tent, Hunter, Sawmill, Quarry, Farm, Mill, Barracks, Workshop, Relay, Fisher,
     Warehouse, Market, StoneWorkshop, Bank, Cottage, StoneHouse, PowerPlant, Foundry, AdvancedMill,
-    AdvancedFarm, AdvancedQuarry, OilPlatform, EngineeringCenter
+    AdvancedFarm, AdvancedQuarry, OilPlatform, EngineeringCenter,
+    WoodWatchtower, StoneWatchtower, WoodGate, StoneGate
 }
+
+public enum GateDirection : byte { AlongX, DiagonalDown, AlongY, DiagonalUp }
 
 public sealed record BuildingDefinition(BuildingKind Kind, int Size, int MaxHealth, int Cost, int BuildTicks,
     WeaponDefinition Weapon = null, int Attraction = 0)
 {
+    public GateDirection Direction { get; init; }
+    public bool IsGate => Kind is BuildingKind.WoodGate or BuildingKind.StoneGate;
+    public bool IsWatchtower => Kind is BuildingKind.WoodWatchtower or BuildingKind.StoneWatchtower;
+    public bool AllowsFriendlyPassage => IsGate || IsWatchtower || Kind is BuildingKind.Relay or BuildingKind.Tower;
+    public Vector2I GateAxis => Direction switch
+    {
+        GateDirection.AlongX => Vector2I.Right,
+        GateDirection.DiagonalDown => Vector2I.One,
+        GateDirection.AlongY => Vector2I.Down,
+        GateDirection.DiagonalUp => new Vector2I(1, -1),
+        _ => throw new System.ArgumentOutOfRangeException(nameof(Direction))
+    };
+
+    // Gates are anchored at the center. Only the three cells on the axis are occupied.
+    public int CellCount => IsGate ? 3 : Size * Size;
+    public Vector2I CellAt(Vector2I origin, int index) => IsGate
+        ? origin + GateAxis * (index - 1)
+        : origin + new Vector2I(index % Size, index / Size);
+
     public static readonly BuildingDefinition Headquarters = new(BuildingKind.Headquarters, 4, 2000, 120, 160, Attraction: 20);
     public static readonly BuildingDefinition Wall = new(BuildingKind.Wall, 1, 300, 5, 40, Attraction: 10);
     public static readonly BuildingDefinition Tower = new(BuildingKind.Tower, 2, 700, 40, 100, new(8, 36, 12, 16), Attraction: 30);
@@ -61,4 +83,5 @@ public enum CommandResult
 }
 
 public readonly record struct BuildCommand(int PlayerId, int Sequence, BuildAction Action,
-    BuildingKind Kind = default, Vector2I Origin = default, int BuildingId = 0) : IWorldCommand;
+    BuildingKind Kind = default, Vector2I Origin = default, int BuildingId = 0,
+    GateDirection Direction = GateDirection.AlongX) : IWorldCommand;

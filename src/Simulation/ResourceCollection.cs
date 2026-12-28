@@ -106,7 +106,7 @@ public sealed partial class UnitWorld
     public bool IsHunterSource(Vector2I origin, Vector2I cell) =>
         cell != origin && ResourceCollection.Contains(BuildingKind.Hunter, origin, cell) && HunterFoodAt(cell) != 0;
 
-    private int HunterHarvest(Vector2I origin, Rect2I covered = default)
+    private int HunterHarvest(Vector2I origin, ReadOnlySpan<Vector2I> covered = default)
     {
         var bounds = ResourceCollection.Bounds(BuildingKind.Hunter, origin);
         int food = 0;
@@ -114,39 +114,45 @@ public sealed partial class UnitWorld
         for (int x = bounds.Position.X; x < bounds.End.X; x++)
         {
             var cell = new Vector2I(x, y);
-            if (cell != origin && !covered.HasPoint(cell)) food += HunterFoodAt(cell);
+            if (cell != origin && !covered.Contains(cell)) food += HunterFoodAt(cell);
         }
         return RoundHarvest(food);
     }
 
     public int HunterFoodLost(Vector2I origin, int size) => CoveredFoodLoss(BuildingKind.Hunter, origin, size);
 
-    private int CoveredFoodLoss(BuildingKind kind, Vector2I origin, int size)
+    internal int CoveredFoodLoss(BuildingKind kind, Vector2I origin, int size, BuildingDefinition site = null)
     {
         if (!EconomyEnabled || _collectionClaims == null || size <= 0) return 0;
-        var footprint = new Rect2I(origin, Vector2I.One * size)
+        var square = new Rect2I(origin, Vector2I.One * size)
             .Intersection(new Rect2I(0, 0, TestMap.Size, TestMap.Size));
+        int count = site?.CellCount ?? square.Area;
+        if (count <= 0) return 0;
+        Span<Vector2I> cells = count <= 16 ? stackalloc Vector2I[count] : new Vector2I[count];
+        for (int i = 0; i < count; i++)
+            cells[i] = site?.CellAt(origin, i) ?? square.Position + new Vector2I(i % square.Size.X, i / square.Size.X);
+
         int food = 0;
-        for (int y = footprint.Position.Y; y < footprint.End.Y; y++)
-        for (int x = footprint.Position.X; x < footprint.End.X; x++)
+        for (int i = 0; i < count; i++)
         {
-            var cell = new Vector2I(x, y);
-            int id = CollectorAt(kind, cell);
+            int id = CollectorAt(kind, cells[i]);
             if (id == 0) continue;
             var source = _buildings[id];
-            var covered = ResourceCollection.Bounds(kind, source.Origin).Intersection(footprint);
-            // Round the bonus once per affected building, before and after the entire footprint.
-            if (cell != covered.Position) continue;
+            // Round once per affected collector, including gates that cover multiple cells.
+            var bounds = ResourceCollection.Bounds(kind, source.Origin);
+            bool seen = false;
+            for (int j = 0; j < i; j++)
+                if (bounds.HasPoint(cells[j])) { seen = true; break; }
+            if (seen) continue;
             if (kind == BuildingKind.Hunter)
             {
-                food += FoodLoss(source, HunterHarvest(source.Origin, covered));
+                food += FoodLoss(source, HunterHarvest(source.Origin, cells));
                 continue;
             }
             int after = source.Harvest.Food;
             int foodPerCell = ResourceCollection.FarmFoodPerCell(source.Definition.Kind);
-            for (int row = covered.Position.Y; row < covered.End.Y; row++)
-            for (int col = covered.Position.X; col < covered.End.X; col++)
-                if (IsFarmGrass(source.Origin, new(col, row))) after -= foodPerCell;
+            foreach (var cell in cells)
+                if (IsFarmGrass(source.Origin, cell)) after -= foodPerCell;
             food += FoodLoss(source, after);
         }
         return food;
@@ -164,13 +170,11 @@ public sealed partial class UnitWorld
     {
         // A farm's own central footprint was already excluded from its harvest.
         if (ResourceCollection.Slot(site.Definition.Kind) == ResourceCollection.Slot(kind)) return;
-        int size = site.Definition.Size;
-        Span<int> refreshed = stackalloc int[size * size];
+        Span<int> refreshed = stackalloc int[site.Definition.CellCount];
         int count = 0;
-        for (int y = 0; y < size; y++)
-        for (int x = 0; x < size; x++)
+        for (int i = 0; i < site.Definition.CellCount; i++)
         {
-            int id = CollectorAt(kind, site.Origin + new Vector2I(x, y));
+            int id = CollectorAt(kind, site.Definition.CellAt(site.Origin, i));
             if (id == 0 || refreshed[..count].Contains(id)) continue;
             refreshed[count++] = id;
             var collector = _buildings[id];

@@ -12,18 +12,23 @@ public sealed class GridNavigation
     };
 
     private readonly TestMap _map;
+    private readonly bool _friendly;
     private readonly int[] _regions = new int[CellCount];
     private int _regionVersion = -1;
     private readonly int[] _entryCosts = new int[CellCount];
     private int _costVersion = -1;
     private bool _terrainOnly;
 
-    public GridNavigation(TestMap map) => _map = map;
+    public GridNavigation(TestMap map, bool friendly = false)
+    {
+        _map = map;
+        _friendly = friendly;
+    }
 
     // With corner cutting forbidden, every legal diagonal also has a cardinal route.
     public int Region(Vector2I cell)
     {
-        if (!_map.IsWalkable(cell)) return 0;
+        if (!_map.IsWalkable(cell, _friendly)) return 0;
         if (_regionVersion != _map.Version)
         {
             Array.Clear(_regions);
@@ -41,7 +46,7 @@ public sealed class GridNavigation
             for (int i = 0; i < 4; i++)
             {
                 var next = current + Directions[i];
-                if (!_map.IsWalkable(next) || _regions[CellIndex(next)] != 0) continue;
+                if (!_map.IsWalkable(next, _friendly) || _regions[CellIndex(next)] != 0) continue;
                 _regions[CellIndex(next)] = region;
                 queue.Enqueue(next);
             }
@@ -74,7 +79,7 @@ public sealed class GridNavigation
 
     public List<Vector2I> FindPath(Vector2I start, Vector2I goal)
     {
-        if (!_map.IsWalkable(start) || !_map.IsWalkable(goal))
+        if (!_map.IsWalkable(start, _friendly) || !_map.IsWalkable(goal, _friendly))
             return null;
         if (start == goal)
             return new();
@@ -111,7 +116,7 @@ public sealed class GridNavigation
 
                 var next = current + direction;
                 int nextIndex = CellIndex(next);
-                int cost = costs[index] + StepCost(_map.Cost(next), direction);
+                int cost = costs[index] + StepCost(_map.Cost(next, _friendly), direction);
                 if (cost >= costs[nextIndex])
                     continue;
 
@@ -137,7 +142,7 @@ public sealed class GridNavigation
         if (_costVersion != version || _terrainOnly != assault)
         {
             for (int i = 0; i < CellCount; i++)
-                _entryCosts[i] = assault ? _map.TerrainCost(IndexCell(i)) : _map.Cost(IndexCell(i));
+                _entryCosts[i] = assault ? _map.TerrainCost(IndexCell(i)) : _map.Cost(IndexCell(i), _friendly);
             _terrainOnly = assault;
             _costVersion = version;
         }
@@ -236,7 +241,7 @@ public sealed class GridNavigation
     }
 
     private bool Passable(Vector2I cell, bool grassOnly, bool terrainOnly = false) =>
-        (terrainOnly ? _map.TerrainCost(cell) != int.MaxValue : _map.IsWalkable(cell)) &&
+        (terrainOnly ? _map.TerrainCost(cell) != int.MaxValue : _map.IsWalkable(cell, _friendly)) &&
         (!grassOnly || _map[cell] != Terrain.Bridge);
 
     private static bool InBounds(Vector2 point) =>

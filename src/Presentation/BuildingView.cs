@@ -1,5 +1,6 @@
 using Godot;
 using System;
+using System.Collections.Generic;
 using System.Linq;
 
 public partial class BuildingView : Node2D
@@ -14,16 +15,54 @@ public partial class BuildingView : Node2D
     private Transform2D _canvas;
     private bool _isometric;
     public int LocalPlayer { get; set; }
+    internal Vector2I[] OilSites { get; set; } = TestMap.OilDeposits.ToArray();
 
     private readonly Color _ink = new("233638"), _stone = new("778984");
     private readonly Color _light = new("b9c6a8"), _shade = new("4a605d");
     private readonly Color _roof = new("405e57"), _trim = new("d0b879");
     private readonly Color _steel = new("34494b"), _glass = new("75c5bd");
 
+    private readonly Texture2D _wheat = GD.Load<Texture2D>("res://assets/terrain/wheat.png");
+    private readonly Texture2D _advancedWheat = GD.Load<Texture2D>("res://assets/terrain/advanced-wheat.png");
+    private readonly Texture2D _wheatTop = GD.Load<Texture2D>("res://assets/terrain/wheat-top.png");
+    private readonly Texture2D _advancedWheatTop = GD.Load<Texture2D>("res://assets/terrain/advanced-wheat-top.png");
+
+    private readonly Dictionary<BuildingKind, Texture2D> _sprites = new()
+    {
+        [BuildingKind.Wall] = GD.Load<Texture2D>("res://assets/buildings/wood-wall.png"),
+        [BuildingKind.Tent] = GD.Load<Texture2D>("res://assets/buildings/tent.png"),
+        [BuildingKind.Cottage] = GD.Load<Texture2D>("res://assets/buildings/wooden-house.png"),
+        [BuildingKind.StoneHouse] = GD.Load<Texture2D>("res://assets/buildings/stone-house.png"),
+        [BuildingKind.AdvancedMill] = GD.Load<Texture2D>("res://assets/buildings/advanced-windmill.png"),
+        [BuildingKind.Relay] = GD.Load<Texture2D>("res://assets/buildings/relay-tower.png"),
+        [BuildingKind.Farm] = GD.Load<Texture2D>("res://assets/buildings/farm.png"),
+        [BuildingKind.AdvancedFarm] = GD.Load<Texture2D>("res://assets/buildings/advanced-farm.png"),
+        [BuildingKind.Market] = GD.Load<Texture2D>("res://assets/buildings/market.png"),
+        [BuildingKind.Bank] = GD.Load<Texture2D>("res://assets/buildings/bank.png"),
+        [BuildingKind.Warehouse] = GD.Load<Texture2D>("res://assets/buildings/warehouse.png"),
+        [BuildingKind.Workshop] = GD.Load<Texture2D>("res://assets/buildings/wood-workshop.png"),
+        [BuildingKind.StoneWorkshop] = GD.Load<Texture2D>("res://assets/buildings/stone-workshop.png"),
+        [BuildingKind.Foundry] = GD.Load<Texture2D>("res://assets/buildings/steel-foundry.png"),
+        [BuildingKind.EngineeringCenter] = GD.Load<Texture2D>("res://assets/buildings/engineering-center.png"),
+        [BuildingKind.PowerPlant] = GD.Load<Texture2D>("res://assets/buildings/power-plant.png"),
+        [BuildingKind.Quarry] = GD.Load<Texture2D>("res://assets/buildings/quarry.png"),
+        [BuildingKind.Sawmill] = GD.Load<Texture2D>("res://assets/buildings/logging-camp.png"),
+        [BuildingKind.Hunter] = GD.Load<Texture2D>("res://assets/buildings/hunters-hut.png"),
+        [BuildingKind.Fisher] = GD.Load<Texture2D>("res://assets/buildings/pump-house.png"),
+        [BuildingKind.OilPlatform] = GD.Load<Texture2D>("res://assets/buildings/oil-well.png"),
+        [BuildingKind.AdvancedQuarry] = GD.Load<Texture2D>("res://assets/buildings/advanced-quarry.png"),
+        [BuildingKind.Mill] = GD.Load<Texture2D>("res://assets/buildings/windmill.png"),
+        [BuildingKind.Barracks] = GD.Load<Texture2D>("res://assets/buildings/barracks.png"),
+        [BuildingKind.Headquarters] = GD.Load<Texture2D>("res://assets/buildings/headquarters.png")
+    };
+
+    internal Texture2D SpriteFor(BuildingKind kind) => _sprites.GetValueOrDefault(kind);
+
     public void Setup(UnitWorld world, MapCamera camera)
     {
         _world = world;
         _camera = camera;
+        TextureFilter = TextureFilterEnum.LinearWithMipmaps;
         world.BuildResolved += (_, result) =>
         {
             if (result == CommandResult.Success) QueueRedraw();
@@ -59,16 +98,17 @@ public partial class BuildingView : Node2D
         var viewport = GetViewportRect();
         var a = inverse * viewport.Position;
         var end = inverse * viewport.End;
-        var visible = new Rect2(a, end - a).Abs().Grow(160);
+        var visible = new Rect2(a, end - a).Abs().Grow(_isometric ? 256 : 160);
         Vector2I? bankHighlight = null;
         if (_world.EconomyEnabled)
         {
+            DrawCrops(visible);
             if (_preview != null)
             {
                 DrawPowerCoverage(visible, null);
                 if (_preview.Kind == BuildingKind.OilPlatform)
                 {
-                    foreach (var deposit in TestMap.OilDeposits)
+                    foreach (var deposit in OilSites)
                     {
                         if (_world.HarvestAt(BuildingKind.OilPlatform, deposit).Oil == 0) continue;
                         var patch = Footprint(deposit, _preview.Size);
@@ -76,7 +116,8 @@ public partial class BuildingView : Node2D
                         Outline(patch, new Color("ebc5ff"), 3);
                     }
                 }
-                if (_origin is Vector2I site && _preview.Kind is not (BuildingKind.Wall or BuildingKind.Relay))
+                if (_origin is Vector2I site && _preview.Kind is not (BuildingKind.Wall or BuildingKind.Relay) &&
+                    !_preview.IsGate && !_preview.IsWatchtower)
                 {
                     DrawPowerFootprint(site, _preview.Size);
                     if (_preview.Kind == BuildingKind.Warehouse) DrawWarehouseRange(site);
@@ -90,7 +131,7 @@ public partial class BuildingView : Node2D
                 }
                 if (_valid && _origin is Vector2I buildingSite)
                 {
-                    DrawFoodOcclusion(buildingSite, _preview.Size);
+                    DrawFoodOcclusion(buildingSite, _preview);
                 }
             }
             else if (_world.Buildings.TryGetValue(_selectedId, out var selected))
@@ -116,20 +157,50 @@ public partial class BuildingView : Node2D
             if (!visible.HasPoint(_camera.Projection.ToWorld((Vector2)b.Origin +
                 Vector2.One * b.Definition.Size / 2))) continue;
             var corners = Footprint(b.Origin, b.Definition.Size);
+            Vector2[][] gateCells = b.Definition.IsGate ? GateCells(b.Definition, b.Origin) : null;
             bool constructionStopped = !b.Complete && (b.Paused || !b.Powered);
             if (b.Clearing)
             {
                 var reservation = constructionStopped ? new Color("e3a465") : new Color("9bdd82");
-                Polygon(corners, new Color(reservation.R, reservation.G, reservation.B, 0.16f));
-                Outline(corners, new Color(reservation.R, reservation.G, reservation.B, 0.65f), 1.5f);
+                if (gateCells == null)
+                {
+                    Polygon(corners, new Color(reservation.R, reservation.G, reservation.B, 0.16f));
+                    Outline(corners, new Color(reservation.R, reservation.G, reservation.B, 0.65f), 1.5f);
+                }
+                else DrawGateTiles(gateCells, reservation, false);
                 continue;
             }
-            Polygon(corners, new Color("203a3380"));
-            Outline(corners, _ink, 1.5f);
+            var kind = b.Definition.Kind;
             float progress = (float)b.ProgressTicks / b.Definition.BuildTicks;
-            if (b.Complete)
+            if (_isometric && b.Complete && (kind != BuildingKind.Wall || _world.EconomyEnabled)
+                && SpriteFor(kind) is { } sprite)
             {
-                switch (b.Definition.Kind)
+                // Keep the same clearance after housing and mill upgrades.
+                float scale = EconomyRules.IsHousing(kind) || kind is BuildingKind.Mill or BuildingKind.AdvancedMill
+                    ? 0.8f : 1f;
+                float margin = (1f - scale) / 2f;
+                var pad = scale == 1f ? corners : Inset(corners, margin, 1f - margin);
+                DrawSetTransform(new Vector2(3, 1) * b.Definition.Size * scale);
+                Polygon(pad, new Color("241a184d"));
+                DrawSetTransform(Vector2.Zero);
+                // Three texture pixels per world unit. The base's front tip is at bottom center.
+                Vector2 size = sprite.GetSize() * (scale / 3f);
+                DrawTextureRect(sprite, new Rect2(pad[2] - new Vector2(size.X / 2, size.Y), size), false);
+            }
+            else
+            {
+                if (gateCells == null)
+                {
+                    Polygon(corners, new Color("203a3380"));
+                    Outline(corners, _ink, 1.5f);
+                }
+                else DrawGateTiles(gateCells, new Color("203a3380"), true);
+                if (!b.Complete)
+                {
+                    if (gateCells == null) Scaffold(corners, progress);
+                    else foreach (var tile in gateCells) Scaffold(tile, progress);
+                }
+                else switch (kind)
                 {
                     case BuildingKind.Headquarters: Headquarters(corners); break;
                     case BuildingKind.Wall:
@@ -139,16 +210,15 @@ public partial class BuildingView : Node2D
                         if (_world.EconomyEnabled) CrossbowTower(corners); else Tower(corners);
                         break;
                     case BuildingKind.Relay: RelayStructure(corners); break;
+                    case BuildingKind.WoodWatchtower: Watchtower(corners, false); break;
+                    case BuildingKind.StoneWatchtower: Watchtower(corners, true); break;
+                    case BuildingKind.WoodGate: case BuildingKind.StoneGate: GateStructure(b.Definition, gateCells); break;
                     case BuildingKind.Warehouse: Warehouse(corners); break;
                     case BuildingKind.Market: Market(corners); break;
                     case BuildingKind.StoneWorkshop: StoneWorkshop(corners); break;
                     case BuildingKind.Bank: Bank(corners); break;
-                    default: EconomyStructure(corners, b.Definition.Kind); break;
+                    default: EconomyStructure(corners, kind); break;
                 }
-            }
-            else
-            {
-                Scaffold(corners, progress);
             }
 
             if (b.Upgrading && EconomyRules.UpgradeTarget(b.Definition.Kind) is BuildingKind target)
@@ -176,7 +246,8 @@ public partial class BuildingView : Node2D
             if (LocalPlayer != 0)
             {
                 Color owner = b.OwnerId == LocalPlayer ? new Color("4ca3eb") : new Color("f0a45e");
-                Outline(corners, owner with { A = 0.9f }, 2.5f);
+                if (gateCells == null) Outline(corners, owner with { A = 0.9f }, 2.5f);
+                else foreach (var tile in gateCells) Outline(tile, owner with { A = 0.9f }, 2.5f);
             }
             if (_world.EconomyEnabled && b.Definition.Kind != BuildingKind.Wall && !b.Powered)
                 Outline(corners, new Color("ff786c"), 2.2f);
@@ -193,7 +264,11 @@ public partial class BuildingView : Node2D
                 DrawCircle(marker, 5, new Color("574321"));
                 DrawCircle(marker, 3.5f, new Color("ffe08a"));
             }
-            if (b.Id == _selectedId) Outline(corners, new Color("d5f675"), 2.5f);
+            if (b.Id == _selectedId)
+            {
+                if (gateCells == null) Outline(corners, new Color("d5f675"), 2.5f);
+                else foreach (var tile in gateCells) Outline(tile, new Color("d5f675"), 2.5f);
+            }
             if (b.Infected)
             {
                 Polygon(Inset(corners, 0.18f, 0.82f), new Color("8d405a88"));
@@ -208,9 +283,61 @@ public partial class BuildingView : Node2D
         {
             var corners = Footprint(origin, _preview.Size);
             Color tint = _valid ? new Color("81ed8e") : new Color("ff6659");
-            Polygon(corners, new Color(tint.R, tint.G, tint.B, 0.32f));
-            Outline(corners, tint, 2.5f);
-            for (int i = 0; i < 4; i++) DrawCircle(corners[i], 2.5f, tint);
+            if (_preview.IsGate)
+            {
+                var cells = GateCells(_preview, origin);
+                DrawGateTiles(cells, new Color(tint.R, tint.G, tint.B, 0.32f), false);
+                foreach (var tile in cells) Outline(tile, tint, 2.5f);
+                GateStructure(_preview, cells, tint);
+            }
+            else
+            {
+                Polygon(corners, new Color(tint.R, tint.G, tint.B, 0.32f));
+                Outline(corners, tint, 2.5f);
+                for (int i = 0; i < 4; i++) DrawCircle(corners[i], 2.5f, tint);
+            }
+        }
+    }
+
+    internal static IEnumerable<Vector2I> CropCells(UnitWorld world, Building farm)
+    {
+        if (!UnitWorld.Operating(farm)) yield break;
+        var bounds = ResourceCollection.Bounds(farm.Definition.Kind, farm.Origin);
+        for (int y = bounds.Position.Y; y < bounds.End.Y; y++)
+        for (int x = bounds.Position.X; x < bounds.End.X; x++)
+        {
+            var cell = new Vector2I(x, y);
+            if (world.IsFarmGrass(farm.Origin, cell)) yield return cell;
+        }
+    }
+
+    private void DrawCrops(Rect2 visible)
+    {
+        var p = _camera.Projection;
+        var dx = p.ToWorld(Vector2.Right);
+        var dy = p.ToWorld(Vector2.Down);
+        var tile = new Vector2[4];
+        var uv = new Vector2[4];
+        foreach (var farm in _world.Buildings.Values)
+        {
+            var kind = farm.Definition.Kind;
+            if (!ResourceCollection.IsFarm(kind) || !visible.HasPoint(p.ToWorld(farm.Center))) continue;
+            bool advanced = kind == BuildingKind.AdvancedFarm;
+            var texture = _isometric ? (advanced ? _advancedWheat : _wheat)
+                                     : (advanced ? _advancedWheatTop : _wheatTop);
+            // Sample one continuous field, clipping each plot to its exact projected cell.
+            // Keep the full texture scale even when the map edge clips the harvest bounds.
+            var size = (dx.Abs() + dy.Abs()) * ResourceCollection.Width(kind);
+            var offset = p.ToWorld(farm.Center) - size / 2;
+            foreach (var cell in CropCells(_world, farm))
+            {
+                tile[0] = p.ToWorld(cell);
+                tile[1] = tile[0] + dx;
+                tile[2] = tile[1] + dy;
+                tile[3] = tile[0] + dy;
+                for (int i = 0; i < 4; i++) uv[i] = (tile[i] - offset) / size;
+                DrawColoredPolygon(tile, Colors.White, uv, texture);
+            }
         }
     }
 
@@ -291,12 +418,11 @@ public partial class BuildingView : Node2D
         }
     }
 
-    private void DrawFoodOcclusion(Vector2I origin, int size)
+    private void DrawFoodOcclusion(Vector2I origin, BuildingDefinition definition)
     {
-        for (int y = 0; y < size; y++)
-        for (int x = 0; x < size; x++)
+        for (int i = 0; i < definition.CellCount; i++)
         {
-            var cell = origin + new Vector2I(x, y);
+            var cell = definition.CellAt(origin, i);
             // One tile may contribute less than a whole food unit. The HUD rounds the total loss.
             int hunterId = _world.CollectorAt(BuildingKind.Hunter, cell);
             if (_world.FarmFoodLost(cell, 1) == 0 &&
@@ -386,6 +512,137 @@ public partial class BuildingView : Node2D
         DrawLine(rod, tip, _ink, 2, true);
         DrawLine(tip, tip + Vector2.Down * 10, _light, 1, true);
         DrawCircle(tip + Vector2.Down * 10, 2, new Color("ff8351"));
+    }
+
+    private Vector2[][] GateCells(BuildingDefinition definition, Vector2I origin)
+    {
+        var cells = new Vector2[definition.CellCount][];
+        for (int i = 0; i < cells.Length; i++) cells[i] = Footprint(definition.CellAt(origin, i), 1);
+        return cells;
+    }
+
+    private void DrawGateTiles(Vector2[][] cells, Color color, bool outline)
+    {
+        foreach (var tile in cells)
+        {
+            Polygon(tile, new Color(color.R, color.G, color.B, color.A * 0.42f));
+            if (outline) Outline(tile, new Color("233638"), 1.2f);
+        }
+    }
+
+    private void GateStructure(BuildingDefinition definition, Vector2[][] cells, Color? previewTint = null)
+    {
+        bool stone = definition.Kind == BuildingKind.StoneGate;
+        Vector2 center = At(cells[1], 0.5f, 0.5f);
+        Vector2 step = At(cells[2], 0.5f, 0.5f) - center;
+        Vector2 along = step.Normalized();
+        Vector2 depth = new Vector2(-along.Y, along.X) * (_isometric && step.X != 0 ? 6 : 11);
+        Vector2 lift = _isometric ? Vector2.Up * 47 : Vector2.Zero;
+        Color panel = previewTint ?? (stone ? new Color("78858c") : new Color("b76327"));
+        Color trim = previewTint ?? (stone ? new Color("c2caca") : new Color("f2ac55"));
+        Color dark = stone ? new Color("28313b") : new Color("442516");
+        Color iron = new("515357");
+
+        // Both leaves meet at the anchor. End-on views show the reinforced top edge.
+        for (int side = -1; side <= 1; side += 2)
+        {
+            Vector2 start = center + side * along * 1.5f;
+            Vector2 end = center + side * step * 1.47f;
+            if (_isometric && step.X != 0)
+            {
+                Vector2 a = start + depth, b = end + depth;
+                Vector2[] face = [a, b, b + lift, a + lift];
+                Polygon(face, panel);
+                Outline(face, dark, 2);
+                for (int i = 1; i < 7; i++)
+                {
+                    Vector2 p = a.Lerp(b, i / 7f);
+                    DrawLine(p, p + lift, dark, 1.3f, true);
+                    DrawLine(p + along, p + along + lift, trim, 0.8f, true);
+                }
+                DrawLine(a + lift * 0.8f, b + lift * 0.16f, dark, 5, true);
+                DrawLine(a + lift * 0.8f, b + lift * 0.16f, trim, 2.5f, true);
+                for (int rail = 0; rail < 2; rail++)
+                {
+                    float height = rail == 0 ? 0.16f : 0.81f;
+                    Vector2 u = a + lift * height, v = b + lift * height;
+                    DrawLine(u, v, dark, 5, true);
+                    DrawLine(u, v, iron, 3, true);
+                    for (int i = 0; i < 3; i++) DrawCircle(u.Lerp(v, 0.08f + i * 0.42f), 1.2f, _trim);
+                }
+            }
+            else if (_isometric && side == 1)
+            {
+                // The end face is visible when the gate runs vertically on screen.
+                DrawLine(end, end + lift, dark, 24);
+                DrawLine(end, end + lift, panel, 21);
+                for (int i = 1; i <= 3; i++)
+                {
+                    Vector2 p = end + lift * (i / 4f);
+                    DrawLine(p - depth, p + depth, dark, 4);
+                    DrawCircle(p - depth * 0.6f, 1.2f, _trim);
+                    DrawCircle(p + depth * 0.6f, 1.2f, _trim);
+                }
+            }
+            Vector2[] cap = [start - depth + lift, end - depth + lift, end + depth + lift, start + depth + lift];
+            Polygon(cap, panel);
+            Outline(cap, dark, 2);
+            DrawLine(cap[0] + depth * 0.3f, cap[1] + depth * 0.3f, trim, 2, true);
+            for (int i = 0; i < 7; i++)
+            {
+                Vector2 p = start.Lerp(end, (i + 0.5f) / 7) + lift;
+                DrawLine(p - depth, p + depth, dark, i is 0 or 6 ? 4 : 1.2f, true);
+                if (i is 0 or 6) DrawCircle(p, 1.5f, _trim);
+            }
+        }
+    }
+
+    private void Watchtower(Vector2[] c, bool stone)
+    {
+        Color body = stone ? new Color("869199") : new Color("ae6329");
+        Color shadow = stone ? new Color("455163") : new Color("5b301e");
+        Color trim = stone ? new Color("c2c7bf") : new Color("e6a456");
+        var feet = Inset(c, 0.16f, 0.84f);
+        Block(feet, 6, body, shadow, _ink);
+        Vector2 lift = Vector2.Up * Height(43);
+        if (stone)
+        {
+            var core = Inset(c, 0.22f, 0.78f);
+            Block(core, 43, trim, body, shadow);
+            for (int row = 1; row < 6; row++)
+            {
+                Vector2 d = lift * (row / 6f);
+                DrawLine(core[1] + d, core[2] + d, _ink, 1, true);
+                DrawLine(core[2] + d, core[3] + d, shadow, 1, true);
+            }
+        }
+        else
+        {
+            for (int i = 0; i < 4; i++)
+            {
+                var p = feet[i];
+                DrawLine(p, p + lift, shadow, 6, true);
+                DrawLine(p + Vector2.Left, p + Vector2.Left + lift, body, 2, true);
+                if (i is 1 or 2)
+                {
+                    DrawLine(p, feet[i + 1] + lift, shadow, 4, true);
+                    DrawLine(feet[i + 1], p + lift, body, 3, true);
+                }
+            }
+        }
+        var deck = Inset(c, 0.035f, 0.965f);
+        for (int i = 0; i < 4; i++) deck[i] += lift;
+        Block(deck, 5, body, shadow, _ink);
+        for (int i = 0; i < 4; i++)
+        {
+            var a = deck[i] + Vector2.Up * Height(5);
+            var b = deck[(i + 1) % 4] + Vector2.Up * Height(5);
+            var rail = Vector2.Up * Height(11);
+            DrawLine(a, a + rail, shadow, 5, true);
+            DrawLine((a + b) / 2, (a + b) / 2 + rail, shadow, 4, true);
+            DrawLine(a + rail, b + rail, shadow, 5, true);
+            DrawLine(a + rail + Vector2.Up, b + rail + Vector2.Up, trim, 2, true);
+        }
     }
 
     private void EconomyStructure(Vector2[] c, BuildingKind kind)

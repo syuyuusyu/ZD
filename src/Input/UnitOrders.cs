@@ -75,8 +75,8 @@ public sealed class UnitOrders(UnitWorld world, MapCamera camera, int playerId, 
         }
     }
 
-    public void Place(BuildingKind kind, Vector2I origin) =>
-        Submit(new BuildCommand(playerId, ++_sequence, BuildAction.Place, kind, origin));
+    public void Place(BuildingKind kind, Vector2I origin, GateDirection direction = default) =>
+        Submit(new BuildCommand(playerId, ++_sequence, BuildAction.Place, kind, origin, Direction: direction));
 
     public void Manage(BuildAction action, int id) =>
         Submit(new BuildCommand(playerId, ++_sequence, action, BuildingId: id));

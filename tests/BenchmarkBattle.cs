@@ -19,7 +19,7 @@ public sealed partial class UnitWorld
             ProgressTicks = BuildingDefinition.Tower.BuildTicks
         };
         _buildings.Add(tower.Id, tower);
-        _map.SetBuilding(origin, tower.Definition.Size, tower.Id, Tick);
+        _map.SetBuilding(origin, tower.Definition, tower.Id, Tick);
         return tower;
     }
 

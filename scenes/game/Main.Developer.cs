@@ -5,12 +5,52 @@ using System.IO;
 public partial class Main
 {
     private DeveloperPanel _developer;
+    private BuildingMapGuide _buildingGuide;
     private DeveloperOverlay _debugView;
     private int _simulationSpeed = 1;
     private int _resumeSpeed = 1;
     private int _spawnCount;
     private UnitType _spawnType;
     internal string DeveloperSavePath { get; set; }
+
+    private void StartBuildingTrial(UnitRules rules)
+    {
+        var world = BuildingTestMap.Create(rules, out var map);
+        DeveloperSavePath ??= ProjectSettings.GlobalizePath("user://building-trial.zds");
+        _buildingGuide = new BuildingMapGuide();
+        AddChild(_buildingGuide);
+        MoveChild(_buildingGuide, _buildings.GetIndex());
+        _buildings.OilSites = BuildingTestMap.OilSites;
+        Bind(world, map, 0);
+        OpenDeveloperTools();
+        _developer.AddBuildingTools(ToggleBuildingGuide, BuildPlannedSites);
+        _developer.TogglePanel();
+        _camera.MinZoom = 0.22f;
+        // Fit the 58-tile forest perimeter horizontally and the 48-tile clearing between HUD bars.
+        var view = GetViewportRect().Size;
+        float fit = Mathf.Min(view.X / (58 * 64), (view.Y - 245) / (48 * 32));
+        _camera.Zoom = Vector2.One * Mathf.Clamp(fit, _camera.MinZoom, 0.45f);
+        _camera.CenterOn(_camera.Projection.ToWorld(new Vector2(64, 64)));
+    }
+
+    private void ToggleBuildingGuide() => _buildingGuide.Visible = !_buildingGuide.Visible;
+
+    private void BuildPlannedSites()
+    {
+        if (World.MatchFinished || !World.FreeBuild || !World.InstantProduction)
+        {
+            _developer.Notice("需要进行中的对局，并开启自由建造和瞬时生产");
+            return;
+        }
+        int count = 0;
+        foreach (var (kind, origin) in BuildingTestMap.Sites)
+        {
+            if (World.CheckPlacement(1, kind, origin) != CommandResult.Success) continue;
+            Orders.Place(kind, origin);
+            count++;
+        }
+        _developer.Notice($"已提交 {count} 处空位" + (_simulationSpeed == 0 ? " · 按句点单步建造" : ""));
+    }
 
     private void OpenDeveloperTools()
     {
@@ -78,6 +118,8 @@ public partial class Main
             case Key.F1: _developer.TogglePanel(); return true;
             case Key.Period: StepDeveloperTrial(); return true;
             case Key.F5: QuickSave(); return true;
+            case Key.F6 when _buildingGuide != null: ToggleBuildingGuide(); return true;
+            case Key.F7 when _buildingGuide != null: BuildPlannedSites(); return true;
             case Key.F9: QuickLoad(); return true;
             case Key.P: SetDeveloperSpeed(_simulationSpeed == 0 ? _resumeSpeed : 0); return true;
             case Key.Escape when _spawnCount > 0: CancelSpawn(); return true;
@@ -165,7 +207,7 @@ public partial class Main
             if (stream.Length > UnitWorld.DeveloperSaveLimit) throw new InvalidDataException();
             var data = new byte[(int)stream.Length];
             stream.ReadExactly(data);
-            restored = UnitWorld.LoadDeveloperState(data, out map);
+            restored = UnitWorld.LoadDeveloperState(data, out map, _map.BuildingTrial);
         }
         catch (FileNotFoundException)
         {

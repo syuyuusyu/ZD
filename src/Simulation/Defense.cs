@@ -103,7 +103,7 @@ public sealed partial class UnitWorld
         int id = checked(++_lastEntityId);
         var hq = DefinitionFor(BuildingKind.Headquarters);
         _buildings.Add(id, new Building(id, playerId, hq, origin) { ProgressTicks = hq.BuildTicks });
-        _map.SetBuilding(origin, hq.Size, id, Tick);
+        _map.SetBuilding(origin, hq, id, Tick);
         return id;
     }
 
@@ -168,13 +168,19 @@ public sealed partial class UnitWorld
 
     private void SpawnFront(Vector2I front, ref int count)
     {
-        var center = new Vector2I(64, 64);
+        var start = new Vector2I(64, 64) + front * 26;
+        if (_map.BuildingTrial && front == Vector2I.Up)
+        {
+            // The normal north front starts inside the trial's rear passage.
+            var area = BuildingTestMap.DefenseArea;
+            start = new Vector2I(area.GetCenter().X, area.Position.Y - 1);
+        }
         var across = new Vector2I(-front.Y, front.X);
         // Spread arrivals over several rows. Skip blocked cells and sealed pockets of rock.
         for (int depth = 0; depth < 32; depth++)
         for (int offset = -10; offset < 10; offset++)
         {
-            var cell = center + front * (26 + depth) + across * offset;
+            var cell = start + front * depth + across * offset;
             if (!_map.IsWalkable(cell) || NearestBase(cell) == 0 || _index.Occupied(cell)) continue;
             int index = WaveSize / Fronts[Wave - 1].Length - count;
             SpawnZombie((Vector2)cell + Vector2.One / 2, true, Waves[Wave - 1].TypeAt(index));

@@ -1,6 +1,7 @@
 using Godot;
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 
 public partial class BuildingTests : Node
@@ -37,6 +38,8 @@ public partial class BuildingTests : Node
         {
             TestPlacement();
             TestWallThickness();
+            TestGateDirections();
+            TestFriendlyPassage();
             TestEvacuation();
             TestReservation();
             TestFormationEvacuation();
@@ -109,6 +112,142 @@ public partial class BuildingTests : Node
         mixed.Place(1, 6, BuildingKind.Wall, new(6, 7));
     }
 
+    private static void TestGateDirections()
+    {
+        Vector2I[] axes = [Vector2I.Right, Vector2I.One, Vector2I.Down, new(1, -1)];
+        var directions = Enum.GetValues<GateDirection>();
+        var world = BuildingTestMap.Create(UnitRules.Default, out var map);
+        world.SetInstantProduction(false);
+        int sequence = world.DeveloperSequence;
+        var gates = new List<Building>();
+        foreach (var kind in new[] { BuildingKind.WoodGate, BuildingKind.StoneGate })
+        {
+            for (int i = 0; i < directions.Length; i++)
+            {
+                var direction = directions[i];
+                var origin = new Vector2I(20 + i * 15, kind == BuildingKind.WoodGate ? 10 : 20);
+                Check(world.CheckPlacement(1, kind, origin, direction) == CommandResult.Success,
+                    $"Gate preview rejected {kind} {direction}");
+                var command = new BuildCommand(1, ++sequence, BuildAction.Place, kind, origin, Direction: direction);
+                using (var bytes = new MemoryStream())
+                {
+                    using (var writer = new BinaryWriter(bytes, System.Text.Encoding.UTF8, leaveOpen: true))
+                        LanCommands.Write(writer, command);
+                    bytes.Position = 0;
+                    using var reader = new BinaryReader(bytes);
+                    var decoded = (BuildCommand)LanCommands.ReadForPlayer(reader, 1);
+                    Check(decoded == command, $"LAN command lost {kind} direction {direction}");
+                }
+                world.Enqueue(command);
+                world.Step();
+                var gate = world.Buildings.Values.Single(building => building.Origin == origin);
+                var definition = gate.Definition;
+                Check(definition.IsGate && definition.Direction == direction && definition.GateAxis == axes[i] &&
+                    definition.CellCount == 3 && !gate.Complete,
+                    $"Wrong worksite, gate axis, or footprint for {kind} {direction}");
+                for (int index = 0; index < definition.CellCount; index++)
+                {
+                    var cell = definition.CellAt(origin, index);
+                    Check(cell == origin + axes[i] * (index - 1) && map.BuildingAt(cell) == gate.Id &&
+                        !map.IsWalkable(cell) && map.IsWalkable(cell, true),
+                        $"Wrong gate cell or friendly passage at {kind} {direction} {cell}");
+                }
+                gates.Add(gate);
+            }
+        }
+
+        var invalid = world.CheckPlacement(1, BuildingKind.WoodGate, new Vector2I(10, 10), (GateDirection)4);
+        Check(invalid == CommandResult.Invalid, "Invalid gate direction was accepted");
+        Check(world.CheckPlacement(1, BuildingKind.WoodGate, new Vector2I(22, 10), GateDirection.AlongX) ==
+            CommandResult.Occupied, "A gate must reject an occupied endpoint");
+
+        var copy = UnitWorld.LoadDeveloperState(world.SaveDeveloperState(), out var snapshotMap, buildingTrial: true);
+        foreach (var gate in gates)
+        {
+            var restored = copy.Buildings.Values.Single(building => building.Origin == gate.Origin);
+            Check(restored.Definition.Kind == gate.Definition.Kind &&
+                restored.Definition.Direction == gate.Definition.Direction && restored.Definition.CellCount == 3 &&
+                snapshotMap.BuildingAt(restored.Origin + restored.Definition.GateAxis) == restored.Id,
+                $"Save lost {gate.Definition.Kind} direction {gate.Definition.Direction}");
+        }
+
+        var worksiteGate = gates.Single(gate =>
+            gate.Definition.Kind == BuildingKind.WoodGate && gate.Definition.Direction == GateDirection.AlongX);
+        var stationary = world.Spawn(1, (Vector2)worksiteGate.Origin + new Vector2(0.5f, 0.5f));
+        var teammate = world.Spawn(2, new Vector2(17.5f, 10.5f));
+        var formation = Enumerable.Range(0, 8)
+            .Select(index => world.Spawn(1, new Vector2(62.5f, 10.5f + index * 0.12f))).ToArray();
+        world.Enqueue(new MoveCommand(2, 1, [teammate.Id], new Vector2(23.5f, 10.5f)));
+        world.Enqueue(new MoveCommand(1, ++sequence, formation.Select(unit => unit.Id).ToArray(), new Vector2(68.5f, 10.5f)));
+        Check(map.BuildingAt((Vector2I)stationary.Position) == worksiteGate.Id &&
+            map.IsWalkable((Vector2I)stationary.Position, true), "Friendly unit could not stand on a gate worksite");
+        for (int tick = 0; tick < 200; tick++) world.Step();
+        Check(worksiteGate.ProgressTicks > 0 && !worksiteGate.Complete &&
+            map.BuildingAt((Vector2I)stationary.Position) == worksiteGate.Id && stationary.Destination == null,
+            "A friendly unit must be allowed to stay on the construction footprint");
+        Check(teammate.Position.X > 22 && teammate.Destination == null &&
+            formation.All(unit => unit.Position.X > 67 && unit.Destination == null),
+            "Single, allied, and formation movement orders must pass through friendly gate worksites");
+
+        foreach (var (kind, origin) in new[]
+        {
+            (BuildingKind.WoodWatchtower, new Vector2I(5, 45)),
+            (BuildingKind.StoneWatchtower, new Vector2I(10, 45)),
+            (BuildingKind.Tower, new Vector2I(15, 45)),
+            (BuildingKind.Relay, new Vector2I(20, 45))
+        })
+        {
+            world.Enqueue(new BuildCommand(1, ++sequence, BuildAction.Place, kind, origin));
+            world.Step();
+            var building = world.Buildings.Values.Single(candidate => candidate.Origin == origin);
+            Check(building.Definition.AllowsFriendlyPassage && map.IsWalkable(origin, true) && !map.IsWalkable(origin),
+                $"{kind} must pass friendly units while blocking enemies");
+        }
+
+        world.SetInstantProduction(true);
+        world.Step();
+        var removed = gates[0];
+        var removedCells = Enumerable.Range(0, removed.Definition.CellCount)
+            .Select(index => removed.Definition.CellAt(removed.Origin, index)).ToArray();
+        world.Enqueue(new BuildCommand(1, ++sequence, BuildAction.Demolish, BuildingId: removed.Id));
+        world.Step();
+        Check(removedCells.All(cell => map.BuildingAt(cell) == 0),
+            $"Demolishing {removed.Definition.Kind} did not clear all three gate cells");
+
+        var edgeOrigins = new[]
+        {
+            new Vector2I(127, 64), new Vector2I(127, 127), new Vector2I(64, 127), new Vector2I(127, 0)
+        };
+        for (int i = 0; i < directions.Length; i++)
+            Check(world.CheckPlacement(1, BuildingKind.WoodGate, edgeOrigins[i], directions[i]) ==
+                CommandResult.Outside, $"Out-of-bounds gate accepted for {directions[i]}");
+    }
+
+    private static void TestFriendlyPassage()
+    {
+        var map = new TestMap();
+        var world = new UnitWorld(map);
+        var point = new Vector2(40.5f, 10.5f);
+        var ally = world.Spawn(2, point);
+        world.Enqueue(new HoldCommand(2, 1, [ally.Id]));
+        world.Enqueue(new BuildCommand(1, 1, BuildAction.Place, BuildingKind.Tower, (Vector2I)point));
+        world.Step();
+        var tower = world.Buildings.Values.Single();
+        world.Enqueue(new BuildCommand(1, 2, BuildAction.Pause, BuildingId: tower.Id));
+        var walker = world.Spawn(1, new Vector2(38.5f, 10.5f));
+        var goal = new Vector2(41.5f, 10.5f);
+        world.Enqueue(new MoveCommand(1, 3, [walker.Id], goal, Kind: UnitOrderKind.ForceMove));
+        Step(world, 80);
+        Check(ally.Holding && ally.Position == point && tower.Paused && tower.ProgressTicks == 1 &&
+            !tower.Clearing && walker.Position == goal && walker.Destination == null,
+            "A paused tower displaced a holding ally or prevented moving onto the site");
+        world.Enqueue(new BuildCommand(1, 4, BuildAction.Resume, BuildingId: tower.Id));
+        Step(world, tower.Definition.BuildTicks);
+        Check(tower.Complete && ally.Position == point && walker.Position == goal &&
+            map.IsWalkable((Vector2I)goal, true) && !map.IsWalkable((Vector2I)goal),
+            "Tower completion changed friendly or enemy passage");
+    }
+
     private static void Check(bool condition, string message)
     {
         if (!condition) throw new Exception(message);
@@ -149,10 +288,10 @@ public partial class BuildingTests : Node
         Press(Key.Escape);
         game.World.Step();
         var reserved = game.World.Buildings.Values.Single(b => b.Origin == new Vector2I(60, 60));
-        Check(reserved.Clearing && reserved.ProgressTicks == 0, "Click on squad did not reserve tower");
+        Check(!reserved.Clearing && reserved.ProgressTicks > 0,
+            "Tower did not permit friendly passage during construction");
         Step(game.World, 30);
-        Check(reserved.ProgressTicks > 0 && !game.World.Units.Values.Any(u => Inside(u, reserved.Origin, 2)),
-            "Tower built on soldiers in starting squad");
+        Check(reserved.ProgressTicks > 0, "Tower construction stopped while friendly units occupied its footprint");
         Press(Key.Tab);
         Press(Key.B);
         Press(Key.Key3);
@@ -244,7 +383,7 @@ public partial class BuildingTests : Node
 
     private static void TestEvacuation()
     {
-        foreach (var kind in new[] { BuildingKind.Wall, BuildingKind.Tower, BuildingKind.Headquarters })
+        foreach (var kind in new[] { BuildingKind.Wall, BuildingKind.Headquarters })
         {
             var s = new Scenario();
             var definition = BuildingDefinition.For(kind);
@@ -305,7 +444,7 @@ public partial class BuildingTests : Node
         queued.World.Enqueue(new HoldCommand(2, 1, [holder.Id]));
         queued.World.Step();
         var origin2 = new Vector2I(66, 82);
-        queued.Place(1, 3, BuildingKind.Tower, origin2);
+        queued.Place(1, 3, BuildingKind.Headquarters, origin2);
         bool reachedFirst = false;
         for (int i = 0; i < 400; i++)
         {
@@ -314,7 +453,7 @@ public partial class BuildingTests : Node
         }
         Check(reachedFirst && walker.Destination == null && walker.Position.DistanceTo(second) < 0.1f,
             "Evacuation discarded the original move queue");
-        Check(holder.Holding && !Inside(holder, origin2, 2), "Evacuation discarded allied hold");
+        Check(holder.Holding && !Inside(holder, origin2, 4), "Evacuation discarded allied hold");
     }
 
     private static void TestReservation()
@@ -361,7 +500,7 @@ public partial class BuildingTests : Node
         s.World.Enqueue(new MoveCommand(1, 1, squad.Select(u => u.Id).ToArray(), target,
             Kind: UnitOrderKind.AttackMove));
         s.World.Step();
-        s.Place(2, 1, BuildingKind.Tower, new Vector2I(66, 82));
+        s.Place(2, 1, BuildingKind.Headquarters, new Vector2I(66, 82));
         Check(squad.All(u => u.CurrentOrder == UnitOrderKind.AttackMove), "Lost group order during evacuation");
         Step(s.World, 250);
         Check(squad.All(u => u.Destination == null && u.Position.DistanceTo(target) < 2) &&
@@ -501,8 +640,8 @@ public partial class BuildingTests : Node
     private static void TestBuildingTarget()
     {
         var s = new Scenario();
-        s.Place(1, 1, BuildingKind.Tower, new Vector2I(70, 80));
-        var tower = s.World.Buildings.Values.Single();
+        s.Place(1, 1, BuildingKind.Headquarters, new Vector2I(70, 80));
+        var headquarters = s.World.Buildings.Values.Single();
         var unit = s.World.Spawn(1, new Vector2(66.5f, 80.5f));
         var target = new Vector2(70.5f, 80.5f);
         s.World.Enqueue(new MoveCommand(1, 2, [unit.Id], target));
@@ -510,9 +649,9 @@ public partial class BuildingTests : Node
         Check(unit.Waiting && unit.Destination == target &&
             unit.Position.DistanceTo(new Vector2(69.5f, 80.5f)) < 0.8f, "Building target not approached");
         int searches = s.World.SearchCount;
-        Step(s.World, 40);
+        Step(s.World, headquarters.Definition.BuildTicks - 80);
         Check(s.World.SearchCount == searches, "Building target repeatedly searched");
-        s.Send(new BuildCommand(1, 3, BuildAction.Demolish, BuildingId: tower.Id), CommandResult.Success);
+        s.Send(new BuildCommand(1, 3, BuildAction.Demolish, BuildingId: headquarters.Id), CommandResult.Success);
         Step(s.World, 80);
         Check(unit.Position == target && unit.Destination == null, "Demolition did not restore target");
     }

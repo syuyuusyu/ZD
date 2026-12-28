@@ -34,6 +34,7 @@ public partial class LanTests : Node
             BankSnapshots();
             IndustrySnapshots();
             GridSnapshots();
+            GateSnapshots();
             Defeat();
             await Menu();
             GD.Print("ZD_LAN_OK");
@@ -471,6 +472,33 @@ public partial class LanTests : Node
             ReplayScenarios.ObserveGrid(guest.World);
         }
         ReplayScenarios.Check("grid", guest.World, guest.Map);
+    }
+
+    private static void GateSnapshots()
+    {
+        using var host = LanSession.Host(0, economy: true);
+        using var guest = LanSession.Join("127.0.0.1", host.Port);
+        Sync(host, guest);
+        var center = new Vector2I(68, 65);
+        var endpoint = new Vector2I(67, 66);
+        var ranger = host.World.Units.Values.Single(u => u.Position == new Vector2(68.5f, 65.5f));
+        guest.Submit(new BuildCommand(2, 1, BuildAction.Place, BuildingKind.WoodGate, center,
+            Direction: GateDirection.DiagonalUp));
+        Until(() => host.RemoteSequence == 1, host.Pump);
+        host.StepHost();
+        Sync(host, guest);
+        int id = guest.Map.BuildingAt(endpoint);
+        Check(id != 0 && guest.Map.BuildingAt(center) == id && guest.Map.BuildingAt(new(69, 64)) == id &&
+            guest.Map.BuildingAt(new(69, 66)) == 0 && guest.World.Buildings[id].OwnerId == 2 &&
+            guest.World.Buildings[id].ProgressTicks == 1 && ranger.Position == new Vector2(68.5f, 65.5f) &&
+            guest.Map.IsWalkable(endpoint, friendly: true) && !guest.Map.IsWalkable(endpoint),
+            "Guest gate displaced an ally or lost its diagonal footprint");
+        guest.Submit(new BuildCommand(2, 2, BuildAction.Cancel, BuildingId: id));
+        Until(() => host.RemoteSequence == 2, host.Pump);
+        host.StepHost();
+        Sync(host, guest);
+        Check(guest.Map.IsWalkable(endpoint) && host.Map.IsWalkable(center) &&
+            guest.World.Economy(2).Wood == EconomyRules.Initial.Wood, "Gate cancellation left a blocked tile or lost wood");
     }
 
     private static void EconomySnapshots()

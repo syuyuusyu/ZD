@@ -202,11 +202,19 @@ public partial class NavigationTests : Node
         var grid = new GridNavigation(map);
         var goal = new Vector2I(67, 80);
         var cell = goal + Vector2I.Left;
-        map.SetBuilding(cell, 1, 1, 0);
+        var friendly = new GridNavigation(map, friendly: true);
+        var gate = EconomyRules.Building(BuildingKind.WoodGate).Definition with { Direction = GateDirection.AlongY };
+        map.SetBuilding(cell, gate, 1, 0);
+        Check(friendly.BuildFlow(goal).Next(cell) == goal && !grid.BuildFlow(goal).Reachable(cell) &&
+            friendly.FindPath(cell, goal) != null && grid.FindPath(cell, goal) == null,
+            "Friendly and enemy navigation shared gate costs");
+        map.SetBuilding(cell, gate, 0, 0);
+        map.SetBuilding(cell, BuildingDefinition.Wall, 1, 0);
+        Check(!friendly.BuildFlow(goal).Reachable(cell), "Wall inherited demolished gate passage");
         Check(!grid.BuildFlow(goal).Reachable(cell), "Normal field crossed building");
         Check(grid.BuildFlow(goal, assault: true).Next(cell) == goal, "Siege inherited building cost");
         Check(!grid.BuildFlow(goal).Reachable(cell), "Siege leaked into normal field");
-        map.SetBuilding(cell, 1, 0, 1);
+        map.SetBuilding(cell, BuildingDefinition.Wall, 0, 1);
         Check(grid.BuildFlow(goal).Next(cell) == goal, "Stale building cost after removal");
         map.TryEdit(cell, TerrainEdit.PlaceRock, 2, false);
         Check(!grid.BuildFlow(goal, assault: true).Reachable(cell), "Siege crossed rock");

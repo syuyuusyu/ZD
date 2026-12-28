@@ -6,14 +6,14 @@ using System.IO;
 public sealed partial class TestMap
 {
     // Occupancy is reconstructed from the same authoritative frame as the buildings.
-    internal void ResetOccupancy() => Array.Clear(_buildings);
-
-    internal void RestoreBuilding(Vector2I origin, int size, int id)
+    internal void ResetOccupancy()
     {
-        for (int y = origin.Y; y < origin.Y + size; y++)
-        for (int x = origin.X; x < origin.X + size; x++)
-            _buildings[x, y] = id;
+        Array.Clear(_buildings);
+        Array.Clear(_friendlyPassage);
     }
+
+    internal void RestoreBuilding(Building building) =>
+        StampBuilding(building.Origin, building.Definition, building.Id);
 
     internal void WriteTerrain(BinaryWriter writer, List<TerrainChange> changes)
     {

@@ -118,7 +118,7 @@ public partial class MapHud : Node2D
         CommandResult.BuildingMargin => "建筑间需留出一格空地（含斜角）",
         CommandResult.CollectionOverlap => "同类采集范围与其他设施重叠",
         CommandResult.NoYield => "范围内没有可采资源，无法建造",
-        CommandResult.NeedsWater => "钓鱼小屋需建在草地，且至少一边紧邻水格（斜角不算）",
+        CommandResult.NeedsWater => "水泵房需建在草地，且至少一边紧邻水格（斜角不算）",
         CommandResult.NeedPopulation => "本方人口未达到市场建造要求",
         CommandResult.NeedWorkshop => "需要已完工、已接网的木工坊",
         CommandResult.MarketLimit => $"每位玩家最多建 {EconomyRules.MarketLimit} 座市场",
@@ -173,15 +173,17 @@ public partial class MapHud : Node2D
             if (point.Y < CommandBar.Position.Y + 20)
             {
                 float tabX = point.X - CommandBar.Position.X;
-                return _buildPage == 0 && tabX >= 106 && tabX < 206 ||
-                    _buildPage == 1 && tabX >= 4 && tabX < 104 ? 99 : 0;
+                int page = tabX >= 4 && tabX < 104 ? 0 : tabX >= 106 && tabX < 206 ? 1 :
+                    tabX >= 208 && tabX < 308 ? 2 : -1;
+                return page >= 0 && page != _buildPage ? 97 + page : 0;
             }
             float buildOffset = point.X - CommandBar.Position.X;
             int column = (int)(buildOffset / (CommandBar.Size.X / EconomyColumns));
             int row = point.Y < CommandBar.Position.Y + 76 ? 0 : 1;
             int index = row * EconomyColumns + column;
             if (BuildPage == 0) return index < 16 ? index + 1 : 0;
-            return index < 9 ? index + 17 : 0;
+            if (BuildPage == 1) return index < 9 ? index + 17 : 0;
+            return index < 6 ? index + 33 : 0;
         }
         float x = point.X - CommandBar.Position.X - 120;
         if (x < 0 || x >= 432) return 0;
@@ -199,6 +201,8 @@ public partial class MapHud : Node2D
         17 => BuildingKind.Cottage, 18 => BuildingKind.StoneHouse, 19 => BuildingKind.PowerPlant,
         20 => BuildingKind.Foundry, 21 => BuildingKind.AdvancedMill, 22 => BuildingKind.AdvancedFarm,
         23 => BuildingKind.AdvancedQuarry, 24 => BuildingKind.OilPlatform, 25 => BuildingKind.EngineeringCenter,
+        33 => BuildingKind.Wall, 34 => BuildingKind.WoodWatchtower, 35 => BuildingKind.StoneWatchtower,
+        36 => BuildingKind.WoodGate, 37 => BuildingKind.StoneGate, 38 => BuildingKind.Tower,
         _ => BuildingKind.Headquarters
     };
 

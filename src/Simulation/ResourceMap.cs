@@ -7,11 +7,19 @@ public sealed partial class TestMap
         new(54, 51), new(81, 55), new(36, 60), new(118, 69), new(64, 92), new(53, 15)
     ];
     public static System.ReadOnlySpan<Vector2I> OilDeposits => Deposits;
+    internal bool BuildingTrial { get; init; }
 
     // Only the economy scenario uses this layout. Paint once before the first
     // navigation query and before LAN starts collecting incremental edits.
     internal void AddResourcePatches()
     {
+        if (BuildingTrial)
+        {
+            BuildingTestMap.Paint(_cells);
+            Version++;
+            TerrainVersion++;
+            return;
+        }
         void Patch(int x, int y, params string[] rows)
         {
             for (int j = 0; j < rows.Length; j++)

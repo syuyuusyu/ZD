@@ -17,7 +17,8 @@ public enum Terrain
 public enum TerrainEdit { Dig, PlaceRock, BuildBridge, RemoveBridge }
 
 public readonly record struct TerrainChange(int Tick, int Version, Vector2I Cell, Terrain Before, Terrain After);
-public readonly record struct BuildingChange(int Tick, int Version, Vector2I Origin, int Size, int Before, int After);
+public readonly record struct BuildingChange(int Tick, int Version, Vector2I Origin, int Size, int Before, int After,
+    Vector2I GateAxis = default);
 
 public sealed partial class TestMap
 {
@@ -27,6 +28,7 @@ public sealed partial class TestMap
     private readonly Terrain[,] _cells;
     private readonly bool[,] _bridges = new bool[Size, Size];
     private readonly int[,] _buildings = new int[Size, Size];
+    private readonly bool[,] _friendlyPassage = new bool[Size, Size];
 
     public int Version { get; private set; }
     public int TerrainVersion { get; private set; }
@@ -75,6 +77,9 @@ public sealed partial class TestMap
 
     public int Cost(Vector2I cell) => BuildingAt(cell) != 0 ? int.MaxValue : TerrainCost(cell);
 
+    public int Cost(Vector2I cell, bool friendly) =>
+        BuildingAt(cell) != 0 && !(friendly && _friendlyPassage[cell.X, cell.Y]) ? int.MaxValue : TerrainCost(cell);
+
     public static bool IsBuildable(Terrain terrain) => terrain is Terrain.Grass or Terrain.Dirt;
 
     internal int TerrainCost(Vector2I cell) => !Contains(cell) ? int.MaxValue : this[cell] switch
@@ -85,19 +90,28 @@ public sealed partial class TestMap
     };
 
     public bool IsWalkable(Vector2I cell) => Cost(cell) != int.MaxValue;
+    public bool IsWalkable(Vector2I cell, bool friendly) => Cost(cell, friendly) != int.MaxValue;
 
-    internal void SetBuilding(Vector2I origin, int size, int buildingId, int tick)
+    internal void SetBuilding(Vector2I origin, BuildingDefinition definition, int buildingId, int tick)
     {
         // The caller validates the entire footprint, including its current owner.
         int before = _buildings[origin.X, origin.Y];
         if (before == buildingId) return;
-        for (int y = origin.Y; y < origin.Y + size; y++)
-        {
-            for (int x = origin.X; x < origin.X + size; x++)
-                _buildings[x, y] = buildingId;
-        }
+        StampBuilding(origin, definition, buildingId);
         Version++;
-        BuildingChanged?.Invoke(new BuildingChange(tick, Version, origin, size, before, buildingId));
+        BuildingChanged?.Invoke(new BuildingChange(tick, Version, origin, definition.Size, before, buildingId,
+            definition.IsGate ? definition.GateAxis : default));
+    }
+
+    private void StampBuilding(Vector2I origin, BuildingDefinition definition, int id)
+    {
+        bool passable = id != 0 && definition.AllowsFriendlyPassage;
+        for (int i = 0; i < definition.CellCount; i++)
+        {
+            var cell = definition.CellAt(origin, i);
+            _buildings[cell.X, cell.Y] = id;
+            _friendlyPassage[cell.X, cell.Y] = passable;
+        }
     }
 
     internal bool TryEdit(Vector2I cell, TerrainEdit edit, int tick, bool occupied)

@@ -17,7 +17,11 @@ public partial class MapHud
     private double _economyNoticeTime;
     private readonly List<(Rect2 Rect, ProductionAction Action, Product Product)> _productionButtons = [];
 
-    public void ToggleBuildPage() { _buildPage = 1 - _buildPage; QueueRedraw(); }
+    public void SetBuildPage(int page)
+    {
+        _buildPage = Math.Clamp(page, 0, 2);
+        QueueRedraw();
+    }
     public void ResetBuildPage() { _buildPage = 0; QueueRedraw(); }
 
     internal void InvalidateEconomy() => _economyTick = -1;
@@ -125,12 +129,19 @@ public partial class MapHud
 
     private string BuildEconomyHint()
     {
-        if (_tool == null) return _buildPage == 0
-            ? "1～9 / 0 选建筑 · E 输电塔 · F 钓鱼小屋 · G 仓库 · M 市场 · H 石工坊 · N 银行 · PageDown 下一页 · B 返回"
-            : "工业建筑 · 1～9 或点击卡片选建筑 · PageUp 基础建筑 · B 返回";
+        if (_tool == null) return _buildPage switch
+        {
+            0 => "1～9 / 0 选建筑 · E 输电塔 · F 水泵房 · G 仓库 · M 市场 · H 石工坊 · N 银行 · 点击标签切页 · B 返回",
+            1 => "工业建筑 · 1～9 或点击卡片选建筑 · 点击标签切页 · B 返回",
+            _ => "防御建筑 · 1～6 选建筑 · R 旋转门 · 友军可穿过塔和门，木墙挡路 · B 返回"
+        };
         string label = EconomyBuildingName(_tool.Kind);
-        if (_cell is not Vector2I cell) return $"{label} · {SpacingHint(_tool.Kind)} · Esc 退出";
+        string placement = _tool.IsGate ? " · 1×3 · R 旋转" : _tool.IsWatchtower ? " · 1×1" : "";
+        if (_tool.AllowsFriendlyPassage) placement += " · 友军可通过";
+        if (_cell is not Vector2I cell) return $"{label}{placement} · Esc 退出";
         string result = _placement == CommandResult.Success ? "左键放置" : Reason(_placement, _tool.Kind);
+        if (_tool.IsGate || _tool.IsWatchtower)
+            return $"{label}{placement} · {result}{CollectionLossHint(cell)}";
         if (_placement == CommandResult.TentTooDeep) return result;
         if (_placement is CommandResult.NeedsWood or CommandResult.NeedsMineral or CommandResult.NeedsGrass) return result;
         if (_tool.Kind == BuildingKind.Fisher && _placement is CommandResult.NeedsWater or CommandResult.BadTerrain)
@@ -139,17 +150,17 @@ public partial class MapHud
         {
             int radius = _economyWorld.Rules.PowerGrid.Radius(_tool.Kind);
             string connection = _economyWorld.IsPowered(cell) ? "已在网内" : "未接网";
-            return $"输电塔 · 半径 {radius} 格 · {connection} · {result}{CollectionLossHint(cell, _tool.Size)}";
+            return $"输电塔{placement} · 半径 {radius} 格 · {connection} · {result}{CollectionLossHint(cell)}";
         }
         if (_tool.Kind == BuildingKind.Warehouse)
-            return $"仓库 · {WarehouseRangeLabel()} 双方增产 {EconomyRules.WarehouseBonusPercent}%（不叠加） · 本方材料 +{EconomyRules.WarehouseStorage} / 金币 +{EconomyRules.WarehouseStorage * EconomyRules.GoldStorageFactor} · {result}{CollectionLossHint(cell, _tool.Size)}";
+            return $"仓库 · {WarehouseRangeLabel()} 双方增产 {EconomyRules.WarehouseBonusPercent}%（不叠加） · 本方材料 +{EconomyRules.WarehouseStorage} / 金币 +{EconomyRules.WarehouseStorage * EconomyRules.GoldStorageFactor} · {result}{CollectionLossHint(cell)}";
         if (_tool.Kind == BuildingKind.Market)
-            return $"市场 · {MarketRangeLabel()} · 双方住宅节粮 20% · {MarketRequirementHint()} · {result}{CollectionLossHint(cell, _tool.Size)}";
+            return $"市场 · {MarketRangeLabel()} · 双方住宅节粮 20% · {MarketRequirementHint()} · {result}{CollectionLossHint(cell)}";
         if (_tool.Kind == BuildingKind.StoneWorkshop)
-            return $"石工坊 · {SpacingHint(_tool.Kind)} · {result}{CollectionLossHint(cell, _tool.Size)}";
+            return $"石工坊 · {SpacingHint(_tool.Kind)} · {result}{CollectionLossHint(cell)}";
         if (_tool.Kind == BuildingKind.Bank)
         {
-            return $"银行 · {BankRangeLabel()} · 新覆盖 {BankImpact(cell, true)} · {BankRequirementHint()} · {result}{CollectionLossHint(cell, _tool.Size)}";
+            return $"银行 · {BankRangeLabel()} · 新覆盖 {BankImpact(cell, true)} · {BankRequirementHint()} · {result}{CollectionLossHint(cell)}";
         }
         if (EconomyRules.IsHousing(_tool.Kind))
         {
@@ -158,26 +169,26 @@ public partial class MapHud
             string effects = food < rule.Cost.Food ? $" · 市场食物 {rule.Cost.Food}→{food}" : "";
             if (_economyWorld.HasBankBonus(_economyPlayer, cell))
                 effects += $" · 银行每轮 +{EconomyRules.BankGoldPerHome(_tool.Kind)}金";
-            return $"{label}{effects} · {result}{CollectionLossHint(cell, _tool.Size)}";
+            return $"{label}{effects} · {result}{CollectionLossHint(cell)}";
         }
         if (_tool.Kind == BuildingKind.OilPlatform)
         {
             var oilYield = _economyWorld.HarvestPreview(_tool.Kind, cell);
-            return $"油井 · 必须完整覆盖2×2油田 · 预计油+{oilYield.Oil}/30秒 · {result}{CollectionLossHint(cell, _tool.Size)}";
+            return $"油井 · 必须完整覆盖2×2油田 · 预计油+{oilYield.Oil}/30秒 · {result}{CollectionLossHint(cell)}";
         }
         if (ResourceCollection.Radius(_tool.Kind) == 0)
-            return $"{label} · {SpacingHint(_tool.Kind)} · {result}{CollectionLossHint(cell, _tool.Size)} · Esc 退出";
+            return $"{label}{placement} · {SpacingHint(_tool.Kind)} · {result}{CollectionLossHint(cell)} · Esc 退出";
         var harvest = _economyWorld.HarvestPreview(_tool.Kind, cell);
         string estimate = harvest == default ? "无产出" : HarvestLabel(harvest);
         string boost = _economyWorld.HasWarehouseBonus(_tool.Kind, cell) ? "（含仓库加成）" : "";
-        return $"{label} · 预计 {estimate}{CycleHint(_tool.Kind)}{boost} · {result}{CollectionLossHint(cell, _tool.Size)} · {SpacingHint(_tool.Kind)}";
+        return $"{label} · 预计 {estimate}{CycleHint(_tool.Kind)}{boost} · {result}{CollectionLossHint(cell)} · {SpacingHint(_tool.Kind)}";
     }
 
-    private string CollectionLossHint(Vector2I origin, int size)
+    private string CollectionLossHint(Vector2I origin)
     {
         if (_placement != CommandResult.Success) return string.Empty;
-        int farmLoss = _economyWorld.FarmFoodLost(origin, size);
-        int hunterLoss = _economyWorld.HunterFoodLost(origin, size);
+        int farmLoss = _economyWorld.CoveredFoodLoss(BuildingKind.Farm, origin, _tool.Size, _tool);
+        int hunterLoss = _economyWorld.CoveredFoodLoss(BuildingKind.Hunter, origin, _tool.Size, _tool);
         string farm = farmLoss > 0 ? $" · 农场食物 -{farmLoss}" : string.Empty;
         string hunter = hunterLoss > 0 ? $" · 猎人小屋食物 -{hunterLoss}" : string.Empty;
         return farm + hunter;
@@ -200,7 +211,7 @@ public partial class MapHud
             Terrain.Oil => "油田 · 可通行 · 仅限完整覆盖 2×2 的油井",
             Terrain.Dirt => "泥地 · 可通行 · 可建 · 猎人小屋每格+0.16食",
             Terrain.Rock => "普通岩石 · 阻挡通行 · 不可建",
-            Terrain.Water => "水面 · 不可建 · 钓鱼小屋每格采食 0.66",
+            Terrain.Water => "水面 · 不可建 · 水泵房每格 +0.66 食物",
             Terrain.Bridge => "桥面 · 可通行 · 不可建",
             _ => "草地 · 可通行 · 猎人小屋/农场可采食"
         };
@@ -391,6 +402,8 @@ public partial class MapHud
         {
             Text(x + 14, y + 47, $"生命 {b.Health}/{b.Definition.MaxHealth}   防线 {rule.Defense}   建造费 {PriceLabel(cost)}", _white, 11);
             string yield = YieldLabel(rule);
+            if (b.Definition.IsGate || b.Definition.IsWatchtower)
+                yield = "友军可通过 · 阻挡感染者 · 无需接入电网";
             if (EconomyRules.IsHousing(kind))
             {
                 if (cost.Food < rule.Cost.Food) yield += $" · 市场节粮 {rule.Cost.Food - cost.Food}";
@@ -596,7 +609,7 @@ public partial class MapHud
             Text(rect.End.X + 12, rect.Position.Y + 21, Reason(result, target), Warning, 10);
     }
 
-    private int EconomyColumns => _buildPage == 0 ? 8 : 5;
+    private int EconomyColumns => _buildPage switch { 0 => 8, 1 => 5, _ => 3 };
 
     private void DrawEconomyBar()
     {
@@ -622,13 +635,16 @@ public partial class MapHud
         DrawRect(buildBar, _ink);
         var firstTab = new Rect2(buildBar.Position.X + 4, buildBar.Position.Y + 3, 100, 16);
         var secondTab = new Rect2(buildBar.Position.X + 106, buildBar.Position.Y + 3, 100, 16);
+        var thirdTab = new Rect2(buildBar.Position.X + 208, buildBar.Position.Y + 3, 100, 16);
         DrawRect(firstTab, _buildPage == 0 ? _lime : new Color("304343"));
         DrawRect(secondTab, _buildPage == 1 ? _lime : new Color("304343"));
+        DrawRect(thirdTab, _buildPage == 2 ? _lime : new Color("304343"));
         Text(firstTab.Position.X + 8, firstTab.Position.Y + 12, "基础建筑", _buildPage == 0 ? _ink : _white, 10);
         Text(secondTab.Position.X + 8, secondTab.Position.Y + 12, "工业建筑", _buildPage == 1 ? _ink : _white, 10);
+        Text(thirdTab.Position.X + 8, thirdTab.Position.Y + 12, "防御建筑", _buildPage == 2 ? _ink : _white, 10);
         float slotWidth = buildBar.Size.X / EconomyColumns;
-        int firstSlot = _buildPage == 0 ? 1 : 17;
-        int lastSlot = _buildPage == 0 ? 16 : 25;
+        int firstSlot = _buildPage switch { 0 => 1, 1 => 17, _ => 33 };
+        int lastSlot = _buildPage switch { 0 => 16, 1 => 25, _ => 38 };
         for (int slot = firstSlot; slot <= lastSlot; slot++)
         {
             var kind = EconomyTool(slot);
@@ -650,6 +666,8 @@ public partial class MapHud
             string requirement = _economyWorld.FreeBuild ? "免费建造 · 仍需合法选址" :
                 CapacityHint(price).Length > 0 ? "需先扩建仓库" : data.Requires is Product required && !_economy.Unlocked(required)
                 ? $"需 {ProductName(required)}"
+                : kind is BuildingKind.WoodGate or BuildingKind.StoneGate ? "1×3 · R旋转 · 友军可通过"
+                : kind is BuildingKind.WoodWatchtower or BuildingKind.StoneWatchtower ? "1×1 · 友军可通过"
                 : kind == BuildingKind.Farm ? $"{range}×{range} · 草地+2 · 基础上限64"
                 : kind == BuildingKind.OilPlatform ? "2×2油田 · +10油/30秒"
                 : EconomyRules.IsTimedCollector(kind) ? $"{CollectionSource(kind)} · {range}×{range} · {EconomyRules.HarvestPeriod / UnitWorld.TicksPerSecond}秒"
@@ -700,9 +718,9 @@ public partial class MapHud
         return exceeds ? " 需扩仓" : "";
     }
 
-    private static string EconomyBuildingName(BuildingKind kind) => kind switch
+    internal static string EconomyBuildingName(BuildingKind kind) => kind switch
     {
-        BuildingKind.Tent => "帐篷", BuildingKind.Hunter => "猎人小屋", BuildingKind.Fisher => "钓鱼小屋", BuildingKind.Sawmill => "伐木场",
+        BuildingKind.Tent => "帐篷", BuildingKind.Hunter => "猎人小屋", BuildingKind.Fisher => "水泵房", BuildingKind.Sawmill => "伐木场",
         BuildingKind.Quarry => "采石场", BuildingKind.Farm => "农场", BuildingKind.Mill => "风车",
         BuildingKind.Barracks => "兵营", BuildingKind.Workshop => "木工坊", BuildingKind.Wall => "木墙",
         BuildingKind.Tower => "弩塔", BuildingKind.Relay => "输电塔", BuildingKind.Warehouse => "仓库", BuildingKind.Market => "市场",
@@ -710,7 +728,8 @@ public partial class MapHud
         BuildingKind.Cottage => "木屋", BuildingKind.StoneHouse => "石屋", BuildingKind.PowerPlant => "发电厂",
         BuildingKind.Foundry => "铸造厂", BuildingKind.AdvancedMill => "高级风车", BuildingKind.AdvancedFarm => "高级农场",
         BuildingKind.AdvancedQuarry => "高级采石场", BuildingKind.OilPlatform => "油井", BuildingKind.EngineeringCenter => "工程中心",
-        BuildingKind.Headquarters => "指挥中心", _ => "建筑"
+        BuildingKind.Headquarters => "指挥中心", BuildingKind.WoodWatchtower => "木哨塔",
+        BuildingKind.StoneWatchtower => "石哨塔", BuildingKind.WoodGate => "木门", BuildingKind.StoneGate => "石门", _ => "建筑"
     };
 
     private static string ProductName(Product product) => product switch

@@ -41,7 +41,7 @@ public sealed partial class UnitWorld
         return buffer.ToArray();
     }
 
-    internal static UnitWorld LoadDeveloperState(byte[] bytes, out TestMap map)
+    internal static UnitWorld LoadDeveloperState(byte[] bytes, out TestMap map, bool buildingTrial = false)
     {
         if (bytes == null || bytes.Length <= SHA256.HashSizeInBytes || bytes.Length > DeveloperSaveLimit)
             throw new InvalidDataException("试玩存档长度错误。");
@@ -55,7 +55,7 @@ public sealed partial class UnitWorld
         bool instant = reader.ReadBoolean();
         bool free = reader.ReadBoolean();
         var rules = UnitRules.Parse(reader.ReadString());
-        var restored = new TestMap();
+        var restored = new TestMap { BuildingTrial = buildingTrial };
         if (!restored.ReadTerrain(reader, out bool full) || !full)
             throw new InvalidDataException("试玩存档缺少完整地图。");
         var world = new UnitWorld(restored, rules: rules) { DeveloperEnabled = true };
@@ -112,7 +112,7 @@ public sealed partial class UnitWorld
                 {
                     var goal = (Vector2I)center;
                     if (!fields.TryGetValue(goal, out field))
-                        fields.Add(goal, field = _planner.Field(goal));
+                        fields.Add(goal, field = _planner.Field(goal, friendly: true));
                 }
                 if (!order.Members.Contains(id) || !order.Formation.TryAdd(id, (center, slot, field)))
                     throw new InvalidDataException("试玩存档中的编队位置无效。");

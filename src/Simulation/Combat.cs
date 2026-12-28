@@ -568,7 +568,22 @@ public sealed partial class UnitWorld
     private static Vector2 BuildingEdge(Vector2 from, Building building)
     {
         Vector2 origin = building.Origin;
+        if (building.Definition.IsGate) return GateEdge(from, origin, building.Definition.GateAxis);
         return from.Clamp(origin, origin + Vector2.One * building.Definition.Size);
+    }
+
+    private static Vector2 GateEdge(Vector2 from, Vector2 origin, Vector2I axis)
+    {
+        var best = from.Clamp(origin, origin + Vector2.One);
+        float distance = from.DistanceSquaredTo(best);
+        for (int side = -1; side <= 1; side += 2)
+        {
+            Vector2 cell = origin + (Vector2)(axis * side);
+            var point = from.Clamp(cell, cell + Vector2.One);
+            float candidate = from.DistanceSquaredTo(point);
+            if (candidate < distance) (best, distance) = (point, candidate);
+        }
+        return best;
     }
 
     private bool TryGetAggroSource(Unit zombie, out Unit defender, out Building tower)
@@ -664,8 +679,9 @@ public sealed partial class UnitWorld
             int range = Mathf.CeilToInt(Rules.MaxZombieSightRange);
             foreach (var building in _buildings.Values)
             {
-                var min = (building.Origin - Vector2I.One * range).Max(Vector2I.Zero) / Block;
-                var max = (building.Origin + Vector2I.One * (building.Definition.Size + range))
+                var gateExtent = building.Definition.IsGate ? building.Definition.GateAxis.Abs() : Vector2I.Zero;
+                var min = (building.Origin - gateExtent - Vector2I.One * range).Max(Vector2I.Zero) / Block;
+                var max = (building.Origin + gateExtent + Vector2I.One * (building.Definition.Size + range))
                     .Min(Vector2I.One * (TestMap.Size - 1)) / Block;
                 for (int y = min.Y; y <= max.Y; y++)
                 for (int x = min.X; x <= max.X; x++)

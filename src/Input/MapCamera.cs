@@ -2,7 +2,7 @@ using Godot;
 
 public partial class MapCamera : Camera2D
 {
-    private const float MinZoom = 0.45f;
+    internal float MinZoom { get; set; } = 0.45f;
     private const float MaxZoom = 2.5f;
     private const float PanSpeed = 600f;
     private const float EdgeWidth = 16f;

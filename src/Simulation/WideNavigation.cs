@@ -4,10 +4,19 @@ using System.Collections.Generic;
 
 public sealed partial class UnitWorld
 {
-    private readonly record struct WideGoal(Vector2 Origin, int Size, float Reach, bool Attack = false)
+    private readonly record struct WideGoal(Vector2 Origin, int Size, float Reach, bool Attack = false,
+        Vector2I GateAxis = default)
     {
-        public Vector2 ClosestPoint(Vector2 from) => Size == 0 ? Origin :
-            from.Clamp(Origin, Origin + Vector2.One * Size);
+        public Vector2 ClosestPoint(Vector2 from)
+        {
+            if (Size == 0) return Origin;
+            return GateAxis != Vector2I.Zero ? GateEdge(from, Origin, GateAxis) :
+                from.Clamp(Origin, Origin + Vector2.One * Size);
+        }
+
+        public static WideGoal ForBuilding(Building building, float reach) =>
+            new(building.Origin, building.Definition.Size, reach, Attack: true,
+                GateAxis: building.Definition.IsGate ? building.Definition.GateAxis : Vector2I.Zero);
     }
 
     private WideNavigation _wideWalk;
@@ -100,7 +109,7 @@ public sealed partial class UnitWorld
 
     private WideGoal WideAttackGoal(int targetId, Vector2 point, float reach) =>
         _buildings.TryGetValue(targetId, out var building) ?
-            new(building.Origin, building.Definition.Size, reach, Attack: true) :
+            WideGoal.ForBuilding(building, reach) :
             new(point, 0, reach, Attack: true);
 
     private Vector2 MoveWideZombie(Unit unit)
@@ -232,7 +241,7 @@ public sealed partial class UnitWorld
     {
         if (WideClear(from, next, out var blocked) ||
             !_buildings.TryGetValue(_map.BuildingAt(blocked), out var building) ||
-            !WideApproach(from, new(building.Origin, building.Definition.Size, reach, Attack: true), out _)) return default;
+            !WideApproach(from, WideGoal.ForBuilding(building, reach), out _)) return default;
         return WideBuildingTarget(from, building);
     }
 
@@ -380,10 +389,11 @@ public sealed partial class UnitWorld
                 return flow;
             }
 
-            int minX = Math.Max(1, Mathf.CeilToInt(goal.Origin.X - goal.Reach));
-            int minY = Math.Max(1, Mathf.CeilToInt(goal.Origin.Y - goal.Reach));
-            int maxX = Math.Min(TestMap.Size - 1, Mathf.FloorToInt(goal.Origin.X + goal.Size + goal.Reach));
-            int maxY = Math.Min(TestMap.Size - 1, Mathf.FloorToInt(goal.Origin.Y + goal.Size + goal.Reach));
+            var extent = goal.GateAxis.Abs();
+            int minX = Math.Max(1, Mathf.CeilToInt(goal.Origin.X - extent.X - goal.Reach));
+            int minY = Math.Max(1, Mathf.CeilToInt(goal.Origin.Y - extent.Y - goal.Reach));
+            int maxX = Math.Min(TestMap.Size - 1, Mathf.FloorToInt(goal.Origin.X + extent.X + goal.Size + goal.Reach));
+            int maxY = Math.Min(TestMap.Size - 1, Mathf.FloorToInt(goal.Origin.Y + extent.Y + goal.Size + goal.Reach));
             for (int y = minY; y <= maxY; y++)
             for (int x = minX; x <= maxX; x++)
             {

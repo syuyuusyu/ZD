@@ -19,11 +19,12 @@ public sealed partial class UnitWorld
     public int Points(int playerId) => _points.GetValueOrDefault(playerId);
     public void Enqueue(BuildCommand command) => _commands.Enqueue(command);
 
-    public CommandResult CheckPlacement(int playerId, BuildingKind kind, Vector2I origin) =>
-        CheckPlacement(playerId, kind, origin, out _, out _, out _);
+    public CommandResult CheckPlacement(int playerId, BuildingKind kind, Vector2I origin,
+        GateDirection direction = default) =>
+        CheckPlacement(playerId, kind, origin, out _, out _, out _, direction);
 
     private CommandResult CheckPlacement(int playerId, BuildingKind kind, Vector2I origin,
-        out List<Unit> occupants, out List<Vector2I> exits, out Harvest harvest)
+        out List<Unit> occupants, out List<Vector2I> exits, out Harvest harvest, GateDirection direction = default)
     {
         occupants = null;
         exits = null;
@@ -31,32 +32,32 @@ public sealed partial class UnitWorld
         if (!_points.ContainsKey(playerId) || EconomyEnabled && !HasEconomyAccount(playerId))
             return CommandResult.Forbidden;
         if (!CanPlaceInDefense(kind)) return CommandResult.Forbidden;
-        var definition = DefinitionFor(kind);
+        var definition = DefinitionFor(kind, direction);
         if (definition == null) return CommandResult.Invalid;
         int limit = TestMap.Size - definition.Size;
         if (origin.X < 0 || origin.Y < 0 || origin.X > limit || origin.Y > limit)
             return CommandResult.Outside;
 
-        for (int y = 0; y < definition.Size; y++)
-        for (int x = 0; x < definition.Size; x++)
+        for (int i = 0; i < definition.CellCount; i++)
         {
-            var cell = origin + new Vector2I(x, y);
+            var cell = definition.CellAt(origin, i);
+            if (!TestMap.Contains(cell)) return CommandResult.Outside;
             var terrainResult = CheckFoundation(kind, _map[cell], EconomyEnabled);
             if (terrainResult != CommandResult.Success) return terrainResult;
             if (_map.BuildingAt(cell) != 0) return CommandResult.Occupied;
-            if (IsExit(cell)) return CommandResult.NoExit;
+            if (!definition.AllowsFriendlyPassage && IsExit(cell)) return CommandResult.NoExit;
             if (WideUnitOverlaps(cell)) return CommandResult.Occupied;
             foreach (var unit in _index.At(cell))
             {
                 if (unit.IsZombie) return CommandResult.Occupied;
-                (occupants ??= new()).Add(unit);
+                if (!definition.AllowsFriendlyPassage) (occupants ??= new()).Add(unit);
             }
         }
         if (kind == BuildingKind.Wall && WouldEncloseWall(origin)) return CommandResult.WallTooThick;
         if (EconomyEnabled)
         {
             if (!HasPower(definition, origin)) return CommandResult.NoCoverage;
-            var result = CheckEconomySpacing(kind, origin, definition.Size);
+            var result = CheckEconomySpacing(definition, origin);
             if (result != CommandResult.Success) return result;
             result = CheckCollection(kind, origin, out harvest);
             if (result != CommandResult.Success) return result;
@@ -76,7 +77,7 @@ public sealed partial class UnitWorld
             exits.Add(origin + new Vector2I(-1, i));
             exits.Add(origin + new Vector2I(size, i));
         }
-        exits.RemoveAll(cell => !_map.IsWalkable(cell) || _index.At(cell).Any(u => u.IsZombie));
+        exits.RemoveAll(cell => !_map.IsWalkable(cell, friendly: true) || _index.At(cell).Any(u => u.IsZombie));
         return exits.Count == 0 ? CommandResult.NoExit : CommandResult.Success;
     }
 
@@ -89,8 +90,11 @@ public sealed partial class UnitWorld
         return ResourceCollection.IsFarm(kind) ? CommandResult.NeedsGrass : CommandResult.Success;
     }
 
-    private CommandResult CheckEconomySpacing(BuildingKind kind, Vector2I origin, int size)
+    private CommandResult CheckEconomySpacing(BuildingDefinition definition, Vector2I origin)
     {
+        if (definition.IsGate || definition.IsWatchtower) return CommandResult.Success;
+        var kind = definition.Kind;
+        int size = definition.Size;
         if (EconomyRules.IsHousing(kind) && ExceedsTentRows(origin, size)) return CommandResult.TentTooDeep;
         int access = RequiredAccess(kind);
         if (access != 0 && CountOpenSides(origin, size, default, 0) < access) return CommandResult.NotEnoughAccess;
@@ -117,6 +121,7 @@ public sealed partial class UnitWorld
             if (id == 0 || seen[..seenCount].Contains(id)) continue;
             seen[seenCount++] = id;
             var neighbor = _buildings[id];
+            if (neighbor.Definition.IsGate || neighbor.Definition.IsWatchtower) continue;
             var otherKind = neighbor.Definition.Kind;
             int otherSize = neighbor.Definition.Size;
             var delta = neighbor.Origin - origin;
@@ -138,7 +143,7 @@ public sealed partial class UnitWorld
                 (++sameKind > wallNeighborLimit || AtNeighborLimit(neighbor, wallNeighborLimit)))
                 return CommandResult.TooManyNeighbors;
 
-            int neighborAccess = RequiredAccess(otherKind);
+            int neighborAccess = definition.AllowsFriendlyPassage ? 0 : RequiredAccess(otherKind);
             if (neighborAccess != 0 && CountOpenSides(neighbor.Origin, otherSize, origin, size) < neighborAccess)
                 return CommandResult.NotEnoughAccess;
         }
@@ -184,7 +189,7 @@ public sealed partial class UnitWorld
     private int CountOpenSides(Vector2I origin, int size, Vector2I blocked, int blockedSize)
     {
         // Access measures permanent obstructions. Units on open tiles can move away.
-        int Open(Vector2I cell) => _map.IsWalkable(cell) &&
+        int Open(Vector2I cell) => _map.IsWalkable(cell, friendly: true) &&
             (cell.X < blocked.X || cell.X >= blocked.X + blockedSize ||
              cell.Y < blocked.Y || cell.Y >= blocked.Y + blockedSize) ? 1 : 0;
 
@@ -284,10 +289,10 @@ public sealed partial class UnitWorld
         if (EconomyEnabled && !HasEconomyAccount(player)) return CommandResult.Forbidden;
         if (command.Action == BuildAction.Place)
         {
-            var result = CheckPlacement(player, command.Kind, command.Origin, out var occupants, out var exits, out var harvest);
+            var result = CheckPlacement(player, command.Kind, command.Origin, out var occupants, out var exits, out var harvest, command.Direction);
             if (result != CommandResult.Success) return result;
 
-            var definition = DefinitionFor(command.Kind);
+            var definition = DefinitionFor(command.Kind, command.Direction);
             var site = new Building(checked(++_lastEntityId), player, definition, command.Origin) { Harvest = harvest };
             _buildings.Add(site.Id, site);
             if (EconomyEnabled)
@@ -301,7 +306,7 @@ public sealed partial class UnitWorld
             }
             else _points[player] -= definition.Cost;
             if (occupants != null) ClearSite(site, occupants, exits);
-            _map.SetBuilding(site.Origin, definition.Size, site.Id, Tick);
+            _map.SetBuilding(site.Origin, definition, site.Id, Tick);
             if (EconomyEnabled) RefreshCoveredFoodSources(site);
             return CommandResult.Success;
         }
@@ -394,7 +399,7 @@ public sealed partial class UnitWorld
                 if (building.Complete && !building.Infected && PowerGridRules.IsSource(building.Definition.Kind))
                     RebuildPowerGrid();
             }
-            _map.SetBuilding(building.Origin, building.Definition.Size, 0, Tick);
+            _map.SetBuilding(building.Origin, building.Definition, 0, Tick);
             if (EconomyEnabled) RefreshCoveredFoodSources(building);
         }
     }

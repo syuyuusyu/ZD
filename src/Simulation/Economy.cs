@@ -325,7 +325,7 @@ public sealed partial class UnitWorld
         Vector2? Exit(Vector2I offset)
         {
             var cell = building.Origin + offset;
-            if (!_map.IsWalkable(cell) || requireEmpty && (_index.Occupied(cell) || IsExit(cell) || WideUnitOverlaps(cell)))
+            if (!_map.IsWalkable(cell, friendly: !building.Infected) || requireEmpty && (_index.Occupied(cell) || IsExit(cell) || WideUnitOverlaps(cell)))
                 return null;
             return (Vector2)cell + Vector2.One / 2;
         }
