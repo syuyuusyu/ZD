@@ -44,7 +44,7 @@ public partial class UnitView : Node2D
     }
 
     // Called after each simulation step, including when several steps occur in one frame.
-    public void CaptureEvents()
+    public void CaptureEvents(BuildingView buildings = null)
     {
         _snapshotFrame = Engine.GetPhysicsFrames();
         foreach (var e in _world.Events)
@@ -64,6 +64,7 @@ public partial class UnitView : Node2D
             // Bound presentation work during simultaneous combat.
             WeaponDefinition weapon = e.Kind == CombatEventKind.Shot && _world.Units.TryGetValue(e.SourceId, out var shooter)
                 ? shooter.Weapon : null;
+            if (e.Kind == CombatEventKind.Shot && weapon == null) buildings?.CaptureTowerShot(e);
             if (e.Kind == CombatEventKind.Sweep)
                 weapon = _world.Rules.For((UnitType)e.Amount).Weapon;
             if (duration > 0 && _effects.Count < 512) _effects.Add(new Effect(e, weapon, duration));

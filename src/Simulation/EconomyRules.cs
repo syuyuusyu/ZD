@@ -46,6 +46,9 @@ public static class EconomyRules
     public static bool IsHousing(BuildingKind kind) => kind is BuildingKind.Tent or BuildingKind.Cottage or BuildingKind.StoneHouse;
     public static BuildingKind? UpgradeTarget(BuildingKind kind) => kind switch
     {
+        BuildingKind.Wall => BuildingKind.StoneWall,
+        BuildingKind.WoodWatchtower => BuildingKind.StoneWatchtower,
+        BuildingKind.WoodGate => BuildingKind.StoneGate,
         BuildingKind.Tent => BuildingKind.Cottage,
         BuildingKind.Cottage => BuildingKind.StoneHouse,
         BuildingKind.Mill => BuildingKind.AdvancedMill,
@@ -112,6 +115,7 @@ public static class EconomyRules
         [BuildingKind.Headquarters] = Site(BuildingKind.Headquarters, 4, 5000, 20, new(2000, 50, 50), 200, 0,
             workers: 10, food: 20, energy: 30, people: 10),
         [BuildingKind.Wall] = Site(BuildingKind.Wall, 1, 400, 10, new(10, 3), 0, 0),
+        [BuildingKind.StoneWall] = Site(BuildingKind.StoneWall, 1, 800, 15, new(20, Stone: 3), 0, 0),
         [BuildingKind.WoodWatchtower] = Site(BuildingKind.WoodWatchtower, 1, 600, 15, new(50, 10), 0, 0),
         [BuildingKind.StoneWatchtower] = Site(BuildingKind.StoneWatchtower, 1, 1200, 20, new(100, Stone: 10), 0, 0),
         [BuildingKind.WoodGate] = Site(BuildingKind.WoodGate, 1, 600, 15, new(30, 9), 0, 0),

@@ -39,8 +39,8 @@ public sealed partial class UnitWorld
 
     private bool HasPower(BuildingDefinition definition, Vector2I origin)
     {
-        if (!EconomyEnabled || definition.Kind is BuildingKind.Headquarters or BuildingKind.Wall ||
-            definition.IsGate || definition.IsWatchtower) return true;
+        if (!EconomyEnabled || definition.Kind == BuildingKind.Headquarters ||
+            definition.IsWall || definition.IsGate || definition.IsWatchtower) return true;
         if (_poweredCells == null) return false;
 
         for (int y = origin.Y; y < origin.Y + definition.Size; y++)

@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 
 public sealed partial class UnitWorld
 {
@@ -33,13 +34,64 @@ public sealed partial class UnitWorld
             Math.Max(0, next.Energy - old.Energy), Math.Max(0, next.Oil - old.Oil));
     }
 
-    private CommandResult CheckUpgrade(Building building)
+    // Read-only preview. Compact the caller's sorted list in place. A group shares
+    // technology requirements, but market coverage can change the food cost per home.
+    internal CommandResult FilterAffordableUpgrades(int player, BuildingKind kind, List<int> ids, out Price total)
     {
-        if (UpgradeRule(building) is not { } target) return CommandResult.Invalid;
+        total = default;
+        if (!EconomyEnabled || !HasEconomyAccount(player) || EconomyRules.UpgradeTarget(kind) is not BuildingKind target)
+        {
+            ids.Clear();
+            return CommandResult.Invalid;
+        }
+        var balance = FreeBuild ? default : Economy(player);
+        var requirement = FreeBuild ? CommandResult.Success : CheckSiteTechnology(player, EconomyRules.Building(target), balance);
+        if (requirement != CommandResult.Success)
+        {
+            ids.Clear();
+            return requirement;
+        }
+        int count = 0;
+        CommandResult reason = CommandResult.Invalid;
+        for (int i = 0; i < ids.Count; i++)
+        {
+            if (!_buildings.TryGetValue(ids[i], out var site) || site.OwnerId != player ||
+                site.Definition.Kind != kind || !site.Complete) continue;
+            var state = UpgradeState(site);
+            if (state != CommandResult.Success)
+            {
+                if (reason == CommandResult.Invalid) reason = state;
+                continue;
+            }
+            if (!FreeBuild)
+            {
+                var cost = UpgradeCost(site);
+                var next = new Price(total.Gold + cost.Gold, total.Wood + cost.Wood,
+                    total.Stone + cost.Stone, total.Iron + cost.Iron, total.Workers + cost.Workers,
+                    total.Food + cost.Food, total.Energy + cost.Energy, total.Oil + cost.Oil);
+                reason = CheckCost(balance, next);
+                if (reason != CommandResult.Success) continue;
+                total = next;
+            }
+            ids[count++] = site.Id;
+        }
+        ids.RemoveRange(count, ids.Count - count);
+        return count > 0 ? CommandResult.Success : reason;
+    }
+
+    private static CommandResult UpgradeState(Building building)
+    {
         if (building.Upgrading) return CommandResult.Upgrading;
         if (building.Infected) return CommandResult.Infected;
         if (!building.Powered) return CommandResult.NoCoverage;
-        if (FreeBuild) return CommandResult.Success;
+        return CommandResult.Success;
+    }
+
+    private CommandResult CheckUpgrade(Building building)
+    {
+        if (UpgradeRule(building) is not { } target) return CommandResult.Invalid;
+        var state = UpgradeState(building);
+        if (state != CommandResult.Success || FreeBuild) return state;
         var balance = Economy(building.OwnerId);
         var requirement = CheckSiteTechnology(building.OwnerId, target, balance);
         return requirement == CommandResult.Success ? CheckCost(balance, UpgradeCost(building)) : requirement;
@@ -52,7 +104,7 @@ public sealed partial class UnitWorld
         // The footprint, collection slot, harvest clock and entity ID stay unchanged.
         // Preserve accumulated damage so an upgrade cannot wipe out a recent hit.
         building.Health += next.MaxHealth - building.Definition.MaxHealth;
-        building.Definition = next;
+        building.Definition = next.IsGate ? next with { Direction = building.Definition.Direction } : next;
         building.ProgressTicks = next.BuildTicks;
         building.UpgradeTicks = -1;
         building.FreeConstruction |= building.FreeUpgrade;

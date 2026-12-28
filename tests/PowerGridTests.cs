@@ -183,24 +183,24 @@ public partial class PowerGridTests : Node
         RunExpect(world, new BuildCommand(2, 1, BuildAction.Place, BuildingKind.Mill, new Vector2I(51, 58)), CommandResult.Success);
         var first = world.Buildings.Values.Single(b => b.OwnerId == 1 && b.Definition.Kind == BuildingKind.Mill);
         var second = world.Buildings.Values.Single(b => b.OwnerId == 2 && b.Definition.Kind == BuildingKind.Mill);
-        Check(first.Powered && second.Powered, "HQ coverage did not power both players' local windmills");
+        Check(first.Powered && second.Powered, "HQ coverage did not power both players' local solar stations");
         Advance(world, Math.Max(first.Definition.BuildTicks - first.ProgressTicks,
             second.Definition.BuildTicks - second.ProgressTicks));
         Check(world.Economy(1).Energy == 60 && world.Economy(2).Energy == 60,
-            "Each completed windmill did not add its own player's 30 power");
+            "Each completed solar station did not add its own player's 30 power");
 
         foreach (var unit in world.Units.Values.Where(u => !u.IsZombie)) unit.NextAttackTick = int.MaxValue;
         world.SpawnZombie(new Vector2(80.5f, 59.5f));
         Advance(world, 160);
         Check(first.Infected && world.Economy(1).Energy == 30 && world.Economy(2).Energy == 60,
-            "Infection did not stop only the affected player's windmill production");
+            "Infection did not stop only the affected player's solar generation");
         foreach (int zombieId in world.Units.Values.Where(u => u.IsZombie).Select(u => u.Id).ToArray())
             world.Destroy(zombieId);
         RunExpect(world, new ProductionCommand(1, 2, first.Id, ProductionAction.Disinfect), CommandResult.Success);
         Check(world.Economy(1).Energy == 60 && world.Economy(2).Energy == 60,
-            "Disinfecting the windmill did not restore its owner's power");
+            "Disinfecting the solar station did not restore its owner's power");
         RunExpect(world, new BuildCommand(1, 3, BuildAction.Demolish, BuildingId: first.Id), CommandResult.Success);
         Check(world.Economy(1).Energy == 30 && world.Economy(2).Energy == 60,
-            "Removing a windmill changed the other player's independent power balance");
+            "Removing a solar station changed the other player's independent power balance");
     }
 }

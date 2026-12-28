@@ -14,6 +14,13 @@ public partial class MapHud : Node2D
     private Rect2? _box;
     private int _unitCount;
     private int _selectedCount;
+    private int _buildingSelectionCount;
+    private int _buildingRemovableCount;
+    private bool _buildingSelectionConfirming;
+    private BuildingKind? _buildingUpgradeSource;
+    private int _buildingUpgradeCount;
+    private Price _buildingUpgradeCost;
+    private CommandResult _buildingUpgradeReason;
     private bool _paths;
     private CommandMode _mode;
     private int _activeGroup, _groups;
@@ -114,7 +121,7 @@ public partial class MapHud : Node2D
             $"市场之间至少留 {EconomyRules.MarketMargin} 格，与其他普通建筑至少留 1 格",
         CommandResult.BuildingMargin when kind == BuildingKind.Bank =>
             $"银行之间至少留 {EconomyRules.BankMargin} 格，与其他普通建筑至少留 1 格",
-        CommandResult.BuildingMargin when kind is BuildingKind.Mill or BuildingKind.AdvancedMill => "各级风车之间至少留 4 格，其他普通建筑至少留 1 格",
+        CommandResult.BuildingMargin when kind is BuildingKind.Mill or BuildingKind.AdvancedMill => "各级太阳能站之间至少留 4 格，其他普通建筑至少留 1 格",
         CommandResult.BuildingMargin => "建筑间需留出一格空地（含斜角）",
         CommandResult.CollectionOverlap => "同类采集范围与其他设施重叠",
         CommandResult.NoYield => "范围内没有可采资源，无法建造",
@@ -133,7 +140,7 @@ public partial class MapHud : Node2D
         CommandResult.WoodShortage => $"每座发电厂需要每轮至少 {EconomyRules.PowerPlantWood} 木净产量",
         CommandResult.Upgrading => "升级期间不能拆除，请先取消升级",
         CommandResult.NotEnoughAccess => "周边通道不足，兵营及工程中心需 12 格、住宅需 2 格",
-        CommandResult.TooManyNeighbors => "木墙最多邻接 5 面",
+        CommandResult.TooManyNeighbors => kind == BuildingKind.StoneWall ? "石墙最多邻接 5 面" : "墙最多邻接 5 面",
         CommandResult.TentTooDeep => "住宅最多贴建两排，转角或第三排请隔一格",
         CommandResult.Forbidden => "只能管理自己的建筑",
         _ => "指令失效，请重新操作"
@@ -143,12 +150,38 @@ public partial class MapHud : Node2D
     {
         BuildingKind.Headquarters => "指挥中心",
         BuildingKind.Wall => "围墙",
+        BuildingKind.StoneWall => "石墙",
         _ => "防御塔"
     };
 
     private Rect2 CommandBar => _economyMode && _mode == CommandMode.Build
         ? new Rect2(GetViewportRect().Size.X / 2 - 552, GetViewportRect().Size.Y - 214, 1104, 142)
         : new Rect2(GetViewportRect().Size.X / 2 - 276, GetViewportRect().Size.Y - 122, 552, 48);
+    private Rect2 BuildingSelectionBar
+    {
+        get
+        {
+            var size = GetViewportRect().Size;
+            float width = Mathf.Min(552, Mathf.Max(280, size.X - 24));
+            return new Rect2((size.X - width) / 2, size.Y - 122, width, 48);
+        }
+    }
+    private bool HasBuildingUpgradeButton => _economyMode && _buildingSelectionCount > 1 &&
+        _buildingUpgradeSource is BuildingKind kind && EconomyRules.UpgradeTarget(kind).HasValue;
+    private bool CanUpgradeBuildingSelection => HasBuildingUpgradeButton &&
+        _buildingUpgradeCount > 0 && _buildingUpgradeReason == CommandResult.Success;
+    private Rect2 BuildingDeleteButton(Rect2 bar) => HasBuildingUpgradeButton
+        ? new Rect2(bar.Position.X + bar.Size.X * 0.27f, bar.Position.Y + 5,
+            bar.Size.X * 0.25f, bar.Size.Y - 10)
+        : new Rect2(bar.Position.X + bar.Size.X * 0.39f, bar.Position.Y + 5,
+            bar.Size.X * 0.32f, bar.Size.Y - 10);
+    private Rect2 BuildingUpgradeButton(Rect2 bar) => new(bar.Position.X + bar.Size.X * 0.54f,
+        bar.Position.Y + 5, bar.Size.X * 0.23f, bar.Size.Y - 10);
+    private Rect2 BuildingBuildButton(Rect2 bar) => HasBuildingUpgradeButton
+        ? new Rect2(bar.Position.X + bar.Size.X * 0.79f, bar.Position.Y + 5,
+            bar.Size.X * 0.19f, bar.Size.Y - 10)
+        : new Rect2(bar.Position.X + bar.Size.X * 0.73f, bar.Position.Y + 5,
+            bar.Size.X * 0.25f, bar.Size.Y - 10);
     private Rect2 SelectionPanel => new(18, CommandBar.Position.Y, 256, 48);
     private Rect2 GroupPanel => new(GetViewportRect().Size.X - 274, CommandBar.Position.Y, 256, 48);
     public bool InCommandBar(Vector2 point) => CommandBar.HasPoint(point) ||
@@ -160,13 +193,23 @@ public partial class MapHud : Node2D
 
     public int GroupAt(Vector2 point)
     {
-        if (_groups == 0 || GetViewportRect().Size.X < 1100 || !GroupPanel.HasPoint(point)) return 0;
+        if (_buildingSelectionCount > 0 || _groups == 0 || GetViewportRect().Size.X < 1100 ||
+            !GroupPanel.HasPoint(point)) return 0;
         float x = point.X - GroupPanel.Position.X - 45;
         return x < 0 || x >= 9 * 23 ? 0 : 1 + (int)(x / 23);
     }
 
     public int BarSlot(Vector2 point, CommandMode mode)
     {
+        if (_buildingSelectionCount > 0 && mode == CommandMode.Normal)
+        {
+            var buildingBar = BuildingSelectionBar;
+            if (BuildingDeleteButton(buildingBar).HasPoint(point))
+                return _buildingRemovableCount > 0 ? 100 : 0;
+            if (HasBuildingUpgradeButton && BuildingUpgradeButton(buildingBar).HasPoint(point))
+                return CanUpgradeBuildingSelection ? 101 : 0;
+            return BuildingBuildButton(buildingBar).HasPoint(point) ? 3 : 0;
+        }
         if (!CommandBar.HasPoint(point)) return 0;
         if (_economyMode && mode == CommandMode.Build)
         {
@@ -183,11 +226,35 @@ public partial class MapHud : Node2D
             int index = row * EconomyColumns + column;
             if (BuildPage == 0) return index < 16 ? index + 1 : 0;
             if (BuildPage == 1) return index < 9 ? index + 17 : 0;
-            return index < 6 ? index + 33 : 0;
+            return index < 7 ? index + 33 : 0;
         }
         float x = point.X - CommandBar.Position.X - 120;
         if (x < 0 || x >= 432) return 0;
         return mode == CommandMode.Build ? 1 + (int)(x / 144) : Actions[(int)(x / (432f / Actions.Length))].Slot;
+    }
+
+    internal void UpdateBuildingSelection(int count, int removable, bool confirming)
+    {
+        count = Math.Max(0, count);
+        removable = Math.Clamp(removable, 0, count);
+        if (_buildingSelectionCount == count && _buildingRemovableCount == removable &&
+            _buildingSelectionConfirming == confirming) return;
+        _buildingSelectionCount = count;
+        _buildingRemovableCount = removable;
+        _buildingSelectionConfirming = confirming;
+        QueueRedraw();
+    }
+
+    internal void UpdateBuildingUpgrades(BuildingKind? source, int count, Price cost, CommandResult reason)
+    {
+        count = Math.Max(0, count);
+        if (_buildingUpgradeSource == source && _buildingUpgradeCount == count &&
+            _buildingUpgradeCost == cost && _buildingUpgradeReason == reason) return;
+        _buildingUpgradeSource = source;
+        _buildingUpgradeCount = count;
+        _buildingUpgradeCost = cost;
+        _buildingUpgradeReason = reason;
+        QueueRedraw();
     }
 
     public static BuildingKind EconomyTool(int slot) => slot switch
@@ -203,6 +270,7 @@ public partial class MapHud : Node2D
         23 => BuildingKind.AdvancedQuarry, 24 => BuildingKind.OilPlatform, 25 => BuildingKind.EngineeringCenter,
         33 => BuildingKind.Wall, 34 => BuildingKind.WoodWatchtower, 35 => BuildingKind.StoneWatchtower,
         36 => BuildingKind.WoodGate, 37 => BuildingKind.StoneGate, 38 => BuildingKind.Tower,
+        39 => BuildingKind.StoneWall,
         _ => BuildingKind.Headquarters
     };
 
@@ -354,6 +422,11 @@ public partial class MapHud : Node2D
 
     private void DrawCommandBar()
     {
+        if (_buildingSelectionCount > 0 && _mode == CommandMode.Normal)
+        {
+            DrawBuildingSelectionBar();
+            return;
+        }
         var bar = CommandBar;
         DrawRect(bar, _ink);
         float x = bar.Position.X, y = bar.Position.Y;
@@ -414,9 +487,37 @@ public partial class MapHud : Node2D
         _ => "待命"
     };
 
+    private string BuildingSelectionHint() => _buildingSelectionConfirming
+        ? $"4 秒内再按 Delete 或点击确认，拆除 {_buildingRemovableCount} 座 · Esc 取消"
+        : HasBuildingUpgradeButton
+            ? BuildingUpgradeHint()
+            : _buildingRemovableCount == 0
+                ? "选中建筑不可拆除 · Esc 取消选择"
+                : "Delete 拆除或取消施工 · 双击选择屏内己方同类建筑 · Esc 取消";
+
+    private string BuildingUpgradeHint()
+    {
+        var source = _buildingUpgradeSource!.Value;
+        var target = EconomyRules.UpgradeTarget(source)!.Value;
+        string label = $"{EconomyBuildingName(source)} → {EconomyBuildingName(target)}";
+        if (!CanUpgradeBuildingSelection)
+        {
+            string reason = _buildingUpgradeReason switch
+            {
+                CommandResult.Invalid => "没有已完工的建筑",
+                CommandResult.Upgrading => "建筑正在升级",
+                _ => Reason(_buildingUpgradeReason, target)
+            };
+            return $"{label} · {reason} · Esc 取消选择";
+        }
+        string cost = _economyWorld.FreeBuild ? "免费升级" : $"合计 {PriceLabel(_buildingUpgradeCost)}";
+        return $"{label} · 可升 {_buildingUpgradeCount} 座 · {cost} · 点击升级 · Esc 取消选择";
+    }
+
     private string Hint()
     {
         if (_refused > 0) return _reason;
+        if (_buildingSelectionCount > 0 && _mode == CommandMode.Normal) return BuildingSelectionHint();
         if (_mode == CommandMode.Edit) return "左键  放岩 / 挖岩 / 架桥 / 拆桥      右键 / Esc  退出";
         if (_mode == CommandMode.ForceMove) return "左键  强制移动    Shift  追加    右键 / Esc  退出";
         if (_mode == CommandMode.AttackMove) return "左键  攻击移动    Shift  追加    右键 / Esc  退出";

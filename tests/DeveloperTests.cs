@@ -280,7 +280,7 @@ public partial class DeveloperTests : Node
     {
         var world = BuildingTestMap.Create(UnitRules.Default, out _);
         var center = new Vector2I(70, 30);
-        world.Enqueue(new BuildCommand(1, ++_sequence, BuildAction.Place, BuildingKind.StoneGate, center,
+        world.Enqueue(new BuildCommand(1, ++_sequence, BuildAction.Place, BuildingKind.WoodGate, center,
             Direction: GateDirection.DiagonalDown));
         var resumed = UnitWorld.LoadDeveloperState(world.SaveDeveloperState(), out _, buildingTrial: true);
         resumed.Step();
@@ -290,6 +290,17 @@ public partial class DeveloperTests : Node
             map.BuildingAt(center + Vector2I.One) == id && map.BuildingAt(center - Vector2I.One) == id &&
             map.IsWalkable(center, friendly: true) && !map.IsWalkable(center),
             "Quick load lost a queued gate direction or its passage rules");
+        restored.SetInstantProduction(false);
+        restored.Enqueue(new ProductionCommand(1, ++_sequence, id, ProductionAction.Upgrade));
+        restored.Step();
+        var upgrading = UnitWorld.LoadDeveloperState(restored.SaveDeveloperState(), out var gateMap, buildingTrial: true);
+        Check(upgrading.Buildings[id].UpgradeTicks == 1, "Quick load lost defensive upgrade progress");
+        upgrading.SetInstantProduction(true);
+        upgrading.Step();
+        var gate = upgrading.Buildings[id];
+        Check(gate.Definition.Kind == BuildingKind.StoneGate && gate.Definition.Direction == GateDirection.DiagonalDown &&
+            gateMap.BuildingAt(center + Vector2I.One) == id && gateMap.BuildingAt(center - Vector2I.One) == id &&
+            gateMap.IsWalkable(center, true) && !gateMap.IsWalkable(center), "Restored upgrade broke gate passage");
     }
 
     private static void TestDeveloperSaveRoundTrip()

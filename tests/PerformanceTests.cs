@@ -85,7 +85,7 @@ public partial class PerformanceTests : Node
             scene.Observe(i);
             if (window)
             {
-                units.CaptureEvents();
+                units.CaptureEvents(buildings);
                 if (version != map.TerrainVersion)
                 {
                     version = map.TerrainVersion;

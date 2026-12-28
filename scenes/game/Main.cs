@@ -23,7 +23,6 @@ public partial class Main : Node2D
     private int _renderedVersion;
     private BuildingView _buildings;
     private BuildingDefinition _tool;
-    private int _selectedBuilding;
     private CommandMode _mode;
     public UnitWorld World { get; private set; }
     public UnitOrders Orders { get; private set; }
@@ -102,9 +101,9 @@ public partial class Main : Node2D
             _menu.ShowMenu();
             return;
         }
-        if (mode == 6)
+        if (mode is 6 or 7)
         {
-            StartBuildingTrial(rules);
+            StartBuildingTrial(rules, economy: mode == 7);
             return;
         }
         if (mode == 5)
@@ -150,7 +149,7 @@ public partial class Main : Node2D
         _audio.Stop();
         _map = map;
         World = world;
-        _selectedBuilding = 0;
+        ClearBuildingSelection();
         _view.LocalPlayer = _buildings.LocalPlayer = _hud.LocalPlayer = player;
         Orders = new UnitOrders(World, _camera, PlayerId, player == 0 ? null : _session.Submit);
         GetWindow().FocusExited += Orders.CancelDrag;
@@ -290,6 +289,13 @@ public partial class Main : Node2D
         }
         if (input is InputEventMouseButton { Pressed: true } click)
         {
+            // The first click can open a production panel directly over the second click.
+            if (_mode == CommandMode.Normal && click.ButtonIndex == MouseButton.Left && click.DoubleClick &&
+                _selectedBuilding != 0 && BuildingUnder(Pick(click.Position)) is { } same && same.Id == _selectedBuilding)
+            {
+                SelectBuilding(same, true);
+                return;
+            }
             if (World.EconomyEnabled && _selectedBuilding != 0 && click.ButtonIndex == MouseButton.Left &&
                 _hud.EconomyActionAt(click.Position, out var product) is ProductionAction action)
             {
@@ -305,19 +311,22 @@ public partial class Main : Node2D
             {
                 if (click.ButtonIndex != MouseButton.Left) return;
                 int group = _hud.GroupAt(click.Position);
-                if (group > 0 && _mode == CommandMode.Normal) Orders.RecallGroup(group);
+                if (group > 0 && _mode == CommandMode.Normal)
+                {
+                    ClearBuildingSelection();
+                    Orders.RecallGroup(group);
+                }
                 else HandleBar(_hud.BarSlot(click.Position, _mode));
                 return;
             }
-            if (World.EconomyEnabled && _mode == CommandMode.Normal)
+            if (_mode == CommandMode.Normal && click.ButtonIndex is MouseButton.Left or MouseButton.Right)
             {
-                _selectedBuilding = 0;
                 if (click.ButtonIndex == MouseButton.Left && BuildingUnder(Pick(click.Position)) is { } site)
                 {
-                    Orders.ClearSelection();
-                    _selectedBuilding = site.Id;
+                    SelectBuilding(site, click.DoubleClick);
                     return;
                 }
+                ClearBuildingSelection();
             }
             if (click.ButtonIndex == MouseButton.Left && _mode != CommandMode.Normal)
             {
@@ -353,7 +362,7 @@ public partial class Main : Node2D
     {
         if (_spawnCount > 0) CancelSpawn();
         Orders.CancelDrag();
-        _selectedBuilding = 0;
+        ClearBuildingSelection();
         _tool = null;
         _hud.ResetBuildPage();
         _mode = mode;
@@ -361,6 +370,16 @@ public partial class Main : Node2D
 
     private void HandleBar(int slot)
     {
+        if (_mode == CommandMode.Normal && slot == 101)
+        {
+            UpgradeSelectedBuildings();
+            return;
+        }
+        if (_mode == CommandMode.Normal && slot == 100)
+        {
+            RemoveSelectedBuildings();
+            return;
+        }
         if (World.EconomyEnabled && _mode == CommandMode.Build)
         {
             if (slot is >= 97 and <= 99)
@@ -368,7 +387,7 @@ public partial class Main : Node2D
                 _tool = null;
                 _hud.SetBuildPage(slot - 97);
             }
-            else if (slot is >= 1 and <= 25 or >= 33 and <= 38) _tool = World.DefinitionFor(MapHud.EconomyTool(slot));
+            else if (slot is >= 1 and <= 25 or >= 33 and <= 39) _tool = World.DefinitionFor(MapHud.EconomyTool(slot));
             return;
         }
         if (slot < 1 || slot > 5) return;
@@ -428,10 +447,11 @@ public partial class Main : Node2D
 
     private void PresentStep()
     {
-        _view.CaptureEvents();
+        _view.CaptureEvents(_buildings);
         _audio.Play(World);
         if (_map.TerrainVersion != _renderedVersion) RebuildTerrain();
         Orders.RemoveDestroyed();
+        RefreshBuildingSelection();
         if (World.MatchFinished || (_mode is CommandMode.ForceMove or CommandMode.AttackMove && Orders.Selected.Count == 0))
             SetMode(CommandMode.Normal);
     }
@@ -472,14 +492,14 @@ public partial class Main : Node2D
             else if (_mode == CommandMode.Normal)
             {
                 if (key.CtrlPressed) Orders.StoreGroup(n);
-                else { _selectedBuilding = 0; Orders.RecallGroup(n); }
+                else { ClearBuildingSelection(); Orders.RecallGroup(n); }
             }
             return;
         }
         if (key.CtrlPressed) return;
         if (key.IsActionPressed("cancel_mode"))
         {
-            if (_mode == CommandMode.Normal) { _selectedBuilding = 0; Orders.ClearSelection(); }
+            if (_mode == CommandMode.Normal) { ClearBuildingSelection(); Orders.ClearSelection(); }
             else SetMode(CommandMode.Normal);
         }
         else if (key.IsActionPressed("toggle_sound")) _audio.Toggle();
@@ -507,6 +527,8 @@ public partial class Main : Node2D
             HandleBar(4);
         else if (_mode != CommandMode.Build && key.IsActionPressed("hold_position"))
             HandleBar(5);
+        else if (_mode == CommandMode.Normal && _selectedBuildings.Count > 0 && key.IsActionPressed("demolish"))
+            RemoveSelectedBuildings();
         else if (_mode is CommandMode.Normal or CommandMode.Build && BuildingUnder(HoverCell) is { } building)
         {
             if (key.IsActionPressed("pause_site") && !building.Complete)
@@ -528,7 +550,11 @@ public partial class Main : Node2D
     {
         if (World == null) return;
         if (_developer != null) UpdateDeveloperTools();
-        if (_selectedBuilding != 0 && !World.Buildings.ContainsKey(_selectedBuilding)) _selectedBuilding = 0;
+        if (_confirmRemovalUntil != 0 && Time.GetTicksMsec() >= _confirmRemovalUntil)
+        {
+            _confirmRemovalUntil = 0;
+            _hud.UpdateBuildingSelection(_selectedBuildings.Count, _removableBuildings.Count, false);
+        }
         _hud.UpdateEconomy(World, PlayerId, _selectedBuilding);
         var cell = HoverCell;
         var placement = _tool != null && cell.HasValue

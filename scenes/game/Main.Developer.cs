@@ -13,19 +13,23 @@ public partial class Main
     private UnitType _spawnType;
     internal string DeveloperSavePath { get; set; }
 
-    private void StartBuildingTrial(UnitRules rules)
+    private void StartBuildingTrial(UnitRules rules, bool economy)
     {
-        var world = BuildingTestMap.Create(rules, out var map);
-        DeveloperSavePath ??= ProjectSettings.GlobalizePath("user://building-trial.zds");
-        _buildingGuide = new BuildingMapGuide();
+        var world = economy
+            ? BuildingTestMap.CreateEconomy(rules, out var map)
+            : BuildingTestMap.Create(rules, out map);
+        DeveloperSavePath ??= ProjectSettings.GlobalizePath(economy
+            ? "user://building-economy.zds" : "user://building-trial.zds");
+        _buildingGuide = new BuildingMapGuide { Visible = !economy };
         AddChild(_buildingGuide);
         MoveChild(_buildingGuide, _buildings.GetIndex());
         _buildings.OilSites = BuildingTestMap.OilSites;
         Bind(world, map, 0);
         OpenDeveloperTools();
-        _developer.AddBuildingTools(ToggleBuildingGuide, BuildPlannedSites);
+        _developer.AddBuildingTools(ToggleBuildingGuide, BuildPlannedSites, economy);
         _developer.TogglePanel();
         _camera.MinZoom = 0.22f;
+        if (economy) return;
         // Fit the 58-tile forest perimeter horizontally and the 48-tile clearing between HUD bars.
         var view = GetViewportRect().Size;
         float fit = Mathf.Min(view.X / (58 * 64), (view.Y - 245) / (48 * 32));

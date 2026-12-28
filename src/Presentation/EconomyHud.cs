@@ -45,7 +45,7 @@ public partial class MapHud
         _economy = world.Economy(player);
         _unpoweredBuildings = 0;
         foreach (var buildingEntry in world.Buildings.Values)
-            if (buildingEntry.OwnerId == player && buildingEntry.Definition.Kind != BuildingKind.Wall && !buildingEntry.Powered)
+            if (buildingEntry.OwnerId == player && !buildingEntry.Definition.IsWall && !buildingEntry.Powered)
                 _unpoweredBuildings++;
         _economyBuilding = building;
         _economyBuildingId = selectedBuildingId;
@@ -119,7 +119,8 @@ public partial class MapHud
         float hintWidth = size.X - 348;
         DrawRect(new Rect2(18, size.Y - 64, hintWidth, 44), _ink);
         string hint = _economyNoticeTime > 0 && _mode != CommandMode.Build ? _economyNotice : _refused > 0 ? _reason :
-            _mode == CommandMode.Build ? BuildEconomyHint()
+            _buildingSelectionCount > 0 && _mode == CommandMode.Normal ? BuildingSelectionHint()
+            : _mode == CommandMode.Build ? BuildEconomyHint()
                 : _phase == DefensePhase.Preparing ? PreparationHint()
                 : $"选中 {_selectedCount}/{_unitCount} · B 建造 · 左键点选 / 拖框选 · Shift 追加 · 右键移动 · 编队 1～9";
         Text(32, size.Y - 37, hint, _refused > 0 || (_tool != null && _cell.HasValue && _placement != CommandResult.Success)
@@ -133,14 +134,14 @@ public partial class MapHud
         {
             0 => "1～9 / 0 选建筑 · E 输电塔 · F 水泵房 · G 仓库 · M 市场 · H 石工坊 · N 银行 · 点击标签切页 · B 返回",
             1 => "工业建筑 · 1～9 或点击卡片选建筑 · 点击标签切页 · B 返回",
-            _ => "防御建筑 · 1～6 选建筑 · R 旋转门 · 友军可穿过塔和门，木墙挡路 · B 返回"
+            _ => "防御建筑 · 1～7 选建筑 · R 旋转门 · 友军可穿过塔和门，墙体挡路 · B 返回"
         };
         string label = EconomyBuildingName(_tool.Kind);
-        string placement = _tool.IsGate ? " · 1×3 · R 旋转" : _tool.IsWatchtower ? " · 1×1" : "";
+        string placement = _tool.IsGate ? " · 1×3 · R 旋转" : _tool.IsWatchtower || _tool.IsWall ? " · 1×1" : "";
         if (_tool.AllowsFriendlyPassage) placement += " · 友军可通过";
         if (_cell is not Vector2I cell) return $"{label}{placement} · Esc 退出";
         string result = _placement == CommandResult.Success ? "左键放置" : Reason(_placement, _tool.Kind);
-        if (_tool.IsGate || _tool.IsWatchtower)
+        if (_tool.IsGate || _tool.IsWatchtower || _tool.IsWall)
             return $"{label}{placement} · {result}{CollectionLossHint(cell)}";
         if (_placement == CommandResult.TentTooDeep) return result;
         if (_placement is CommandResult.NeedsWood or CommandResult.NeedsMineral or CommandResult.NeedsGrass) return result;
@@ -227,8 +228,8 @@ public partial class MapHud
     private static string SpacingHint(BuildingKind kind) => kind switch
     {
         BuildingKind.Tent or BuildingKind.Cottage or BuildingKind.StoneHouse => "横竖可贴建两排，长度不限",
-        BuildingKind.Wall => "墙可相连，最多邻接5面",
-        BuildingKind.Mill or BuildingKind.AdvancedMill => "各级风车间隔4格",
+        BuildingKind.Wall or BuildingKind.StoneWall => "墙可相连，最多邻接5面",
+        BuildingKind.Mill or BuildingKind.AdvancedMill => "各级太阳能站间隔4格",
         BuildingKind.Relay => "输电塔间隔4格",
         BuildingKind.Warehouse => $"仓库间隔{EconomyRules.WarehouseMargin}格 · 共享范围增产{EconomyRules.WarehouseBonusPercent}%",
         BuildingKind.StoneWorkshop or BuildingKind.Foundry => "每人限一座，完工后不能拆除",
@@ -535,7 +536,7 @@ public partial class MapHud
         if (building.Clearing) return building.Paused
             ? "让位已暂停 · Space 继续 · X 取消退款"
             : "等待部队让位 · 不会堵住唯一出口";
-        if (building.Definition.Kind != BuildingKind.Wall && !building.Powered)
+        if (!building.Definition.IsWall && !building.Powered)
             return "断电，施工暂停 · 等待输电塔或恢复接网";
         return building.Paused ? "已暂停 · Space 继续 · X 取消并退款" : "Space 暂停施工 · X 取消并退款";
     }
@@ -609,10 +610,15 @@ public partial class MapHud
             Text(rect.End.X + 12, rect.Position.Y + 21, Reason(result, target), Warning, 10);
     }
 
-    private int EconomyColumns => _buildPage switch { 0 => 8, 1 => 5, _ => 3 };
+    private int EconomyColumns => _buildPage switch { 0 => 8, 1 => 5, _ => 4 };
 
     private void DrawEconomyBar()
     {
+        if (_buildingSelectionCount > 0 && _mode == CommandMode.Normal)
+        {
+            DrawBuildingSelectionBar();
+            return;
+        }
         if (_mode != CommandMode.Build)
         {
             var actionBar = CommandBar;
@@ -644,7 +650,7 @@ public partial class MapHud
         Text(thirdTab.Position.X + 8, thirdTab.Position.Y + 12, "防御建筑", _buildPage == 2 ? _ink : _white, 10);
         float slotWidth = buildBar.Size.X / EconomyColumns;
         int firstSlot = _buildPage switch { 0 => 1, 1 => 17, _ => 33 };
-        int lastSlot = _buildPage switch { 0 => 16, 1 => 25, _ => 38 };
+        int lastSlot = _buildPage switch { 0 => 16, 1 => 25, _ => 39 };
         for (int slot = firstSlot; slot <= lastSlot; slot++)
         {
             var kind = EconomyTool(slot);
@@ -658,7 +664,7 @@ public partial class MapHud
             DrawRect(rect, active ? _lime : new Color("304343"));
             int keySlot = _buildPage == 0 ? slot : index + 1;
             string key = keySlot switch { 10 => "0", 11 => "E", 12 => "F", 13 => "G", 14 => "M", 15 => "H", 16 => "N", _ => keySlot.ToString() };
-            Text(rect.Position.X + 8, rect.Position.Y + 18, $"{key}  {EconomyBuildingName(kind)}", active ? _ink : _white, 11);
+            Text(rect.Position.X + 8, rect.Position.Y + 18, $"{key}  {EconomyButtonName(kind)}", active ? _ink : _white, 11);
             Text(rect.Position.X + 88, rect.Position.Y + 18, $"{data.Definition.BuildTicks / (float)UnitWorld.TicksPerSecond:0.#}秒", active ? _ink : _muted, 9);
             var price = active && _cell is Vector2I site ? _economyWorld.PlacementCost(_economyPlayer, data, site) : data.Cost;
             Text(rect.Position.X + 9, rect.Position.Y + 35, PriceLabel(price), active ? _ink : _muted, 8);
@@ -684,6 +690,41 @@ public partial class MapHud
                 : range > 0 ? $"{CollectionSource(kind)} · {range}×{range} 格" : YieldLabel(data);
             Text(rect.Position.X + 8, rect.Position.Y + 50, requirement, active ? _ink : _muted, 9);
         }
+    }
+
+    private void DrawBuildingSelectionBar()
+    {
+        var bar = BuildingSelectionBar;
+        var delete = BuildingDeleteButton(bar);
+        var build = BuildingBuildButton(bar);
+        DrawRect(bar, _ink);
+        float countSize = bar.Size.X < 440 ? 9 : 12;
+        Text(bar.Position.X + 12, bar.Position.Y + 29,
+            $"建筑 {_buildingSelectionCount} · 可拆 {_buildingRemovableCount}", _white, (int)countSize);
+        bool enabled = _buildingRemovableCount > 0;
+        Color fill = _buildingSelectionConfirming ? new Color("b8443e") :
+            enabled ? new Color("304343") : new Color("24302f");
+        Color edge = _buildingSelectionConfirming ? Warning : enabled ? _lime : _muted;
+        DrawRect(delete, fill);
+        DrawRect(delete, edge, false, _buildingSelectionConfirming ? 2 : 1);
+        string deleteLabel = _buildingSelectionConfirming
+            ? "再次 Delete / 点击确认"
+            : enabled ? "Delete 拆除 / 取消施工" : "Delete 无可拆建筑";
+        Text(delete.Position.X + 8, delete.Position.Y + delete.Size.Y * 0.66f, deleteLabel,
+            enabled ? _white : _muted, (int)(bar.Size.X < 440 ? 8 : 11));
+        if (HasBuildingUpgradeButton)
+        {
+            var upgrade = BuildingUpgradeButton(bar);
+            bool canUpgrade = CanUpgradeBuildingSelection;
+            DrawRect(upgrade, canUpgrade ? new Color("385348") : new Color("24302f"));
+            DrawRect(upgrade, canUpgrade ? _lime : _muted, false, 1);
+            string label = canUpgrade ? $"升级 {_buildingUpgradeCount} 座" : "不可升级";
+            Text(upgrade.Position.X + 7, upgrade.Position.Y + upgrade.Size.Y * 0.66f,
+                label, canUpgrade ? _white : _muted, (int)(bar.Size.X < 440 ? 8 : 10));
+        }
+        DrawRect(build, new Color("304343"));
+        Text(build.Position.X + 8, build.Position.Y + build.Size.Y * 0.66f, "B 建造", _lime,
+            (int)(bar.Size.X < 440 ? 8 : 10));
     }
 
     private static string YieldLabel(EconomyBuilding building)
@@ -721,15 +762,23 @@ public partial class MapHud
     internal static string EconomyBuildingName(BuildingKind kind) => kind switch
     {
         BuildingKind.Tent => "帐篷", BuildingKind.Hunter => "猎人小屋", BuildingKind.Fisher => "水泵房", BuildingKind.Sawmill => "伐木场",
-        BuildingKind.Quarry => "采石场", BuildingKind.Farm => "农场", BuildingKind.Mill => "风车",
+        BuildingKind.Quarry => "采石场", BuildingKind.Farm => "农场", BuildingKind.Mill => "太阳能发电站",
         BuildingKind.Barracks => "兵营", BuildingKind.Workshop => "木工坊", BuildingKind.Wall => "木墙",
+        BuildingKind.StoneWall => "石墙",
         BuildingKind.Tower => "弩塔", BuildingKind.Relay => "输电塔", BuildingKind.Warehouse => "仓库", BuildingKind.Market => "市场",
         BuildingKind.StoneWorkshop => "石工坊", BuildingKind.Bank => "银行",
         BuildingKind.Cottage => "木屋", BuildingKind.StoneHouse => "石屋", BuildingKind.PowerPlant => "发电厂",
-        BuildingKind.Foundry => "铸造厂", BuildingKind.AdvancedMill => "高级风车", BuildingKind.AdvancedFarm => "高级农场",
+        BuildingKind.Foundry => "铸造厂", BuildingKind.AdvancedMill => "高级太阳能发电站", BuildingKind.AdvancedFarm => "高级农场",
         BuildingKind.AdvancedQuarry => "高级采石场", BuildingKind.OilPlatform => "油井", BuildingKind.EngineeringCenter => "工程中心",
         BuildingKind.Headquarters => "指挥中心", BuildingKind.WoodWatchtower => "木哨塔",
         BuildingKind.StoneWatchtower => "石哨塔", BuildingKind.WoodGate => "木门", BuildingKind.StoneGate => "石门", _ => "建筑"
+    };
+
+    private static string EconomyButtonName(BuildingKind kind) => kind switch
+    {
+        BuildingKind.Mill => "太阳能站",
+        BuildingKind.AdvancedMill => "高级太阳能站",
+        _ => EconomyBuildingName(kind)
     };
 
     private static string ProductName(Product product) => product switch
@@ -738,7 +787,7 @@ public partial class MapHud
         Product.Farms => "农场技术", Product.Snipers => "狙击技术", Product.Ballista => "弩塔技术",
         Product.Markets => "市场技术", Product.StoneWorkshops => "石工坊技术", Product.Banks => "银行技术",
         Product.Cottages => "木屋", Product.StoneHouses => "石屋", Product.PowerPlants => "发电厂", Product.Foundries => "铸造厂",
-        Product.AdvancedMills => "高级风车", Product.AdvancedFarms => "高级农场", Product.AdvancedQuarries => "高级采石场",
+        Product.AdvancedMills => "高级太阳能站", Product.AdvancedFarms => "高级农场", Product.AdvancedQuarries => "高级采石场",
         Product.OilPlatforms => "油井", Product.EngineeringCenters => "工程中心", Product.RocketTroopers => "火箭兵技术",
         Product.Mechs => "机甲技术", Product.Mutants => "变异者技术", Product.Flamer => "喷火兵", Product.RocketTrooper => "火箭兵",
         Product.Mech => "机甲", Product.Mutant => "变异者", Product.Oil => "石油",

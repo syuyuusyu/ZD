@@ -45,7 +45,7 @@ public sealed partial class UnitWorld
             foreach (var building in NearbyBuildings((Vector2I)from))
             {
                 if (building.Infected) continue;
-                if (building.Definition.Kind == BuildingKind.Wall)
+                if (building.Definition.IsWall)
                 {
                     if (best.Id == 0)
                         Consider(ref bestWall, building.Id, BuildingEdge(from, building), building.Definition.Attraction, building.Id);
@@ -66,7 +66,7 @@ public sealed partial class UnitWorld
             if (_map[cell] == Terrain.Rock) return false;
             int id = _map.BuildingAt(cell);
             return id == 0 || id == targetBuildingId ||
-                (_buildings.TryGetValue(id, out var building) && building.Definition.Kind == BuildingKind.Wall);
+                (_buildings.TryGetValue(id, out var building) && building.Definition.IsWall);
         }
 
         var cell = (Vector2I)from;

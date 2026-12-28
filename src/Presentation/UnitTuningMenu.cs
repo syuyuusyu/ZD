@@ -152,14 +152,19 @@ public partial class UnitTuningMenu : CanvasLayer
         var actions = new HBoxContainer { Name = "Actions" }; actions.AddThemeConstantOverride("separation", 9); footer.AddChild(actions);
         var economy = MakeButton("Economy", "经济与生产", Lime, true); economy.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill; economy.Pressed += () => Submit(4); actions.AddChild(economy);
         var developer = MakeButton("Developer", "开发者试玩", new Color("35584b"), false); developer.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill; developer.Pressed += () => Submit(5); actions.AddChild(developer);
-        var trial = MakeButton("BuildingTrial", "建筑测试地图", new Color("35584b"), false);
-        trial.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
-        trial.TooltipText = "单入口营地 · 全图供电 · 自由建造 · F6 切换规划线 · F7 按规划建造";
-        trial.Pressed += () => Submit(6);
-        actions.AddChild(trial);
+        var buildingEconomy = MakeButton("BuildingEconomy", "建筑测试地图", new Color("35584b"), false);
+        buildingEconomy.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
+        buildingEconomy.TooltipText = $"营地运营 · {EconomyRules.Initial.Gold} 金、{EconomyRules.Initial.Wood} 木 · 正常费用、科技与工期 · 使用开局电网参数";
+        buildingEconomy.Pressed += () => Submit(7);
+        actions.AddChild(buildingEconomy);
         var start = MakeButton("Start", "常规五波防守", new Color("243b30"), false); start.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill; start.Pressed += () => Submit(1); actions.AddChild(start);
         var heavy = MakeButton("Heavy", "重装试玩", new Color("243b30"), false); heavy.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill; heavy.Pressed += () => Submit(2); actions.AddChild(heavy);
         var lan = MakeButton("Lan", "局域网   F2", new Color("243b30"), false); lan.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill; lan.Pressed += () => Submit(3); actions.AddChild(lan);
+        var trial = MakeButton("BuildingTrial", "满资源试摆", new Color("57452d"), false);
+        trial.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
+        trial.TooltipText = "建筑测试地图 · 满资源、全图供电、全科技、免费建造、瞬时生产 · F7 按规划建造";
+        trial.Pressed += () => Submit(6);
+        actions.AddChild(trial);
     }
 
     private PanelContainer BuildCard(string heading, string description, float width)
@@ -262,7 +267,7 @@ public partial class UnitTuningMenu : CanvasLayer
         if (_editingGrid)
         {
             AddNote(_fieldList, "01", "经济模式", "除墙外，建筑的每一格都要接入电网。双人共用覆盖，各自结算电量。");
-            AddNote(_fieldList, "02", "扩展电网", "输电塔须接入现有电网，完工后延伸覆盖。风车增加 30 电量，不扩大范围。");
+            AddNote(_fieldList, "02", "扩展电网", "输电塔须接入现有电网，完工后延伸覆盖。太阳能站增加 30 电量，不扩大范围。");
             AddNote(_fieldList, "03", "半径限制", "指挥中心半径低于 3 格时无法向外接电。输电塔之间要留 4 格，半径至少 5 格才能逐塔延伸。");
         }
     }

@@ -270,8 +270,8 @@ public sealed partial class UnitWorld
             if ((flags & 16) != 0)
             {
                 var target = UpgradeRule(building);
-                if (!building.Complete || building.Paused || building.Clearing || target?.Requires is not Product tech ||
-                    (!building.FreeUpgrade && (_tech[owner] & (1 << (int)tech)) == 0))
+                if (!building.Complete || building.Paused || building.Clearing || target == null ||
+                    (target.Requires is Product tech && !building.FreeUpgrade && (_tech[owner] & (1 << (int)tech)) == 0))
                     throw new InvalidDataException("Invalid building upgrade.");
                 building.UpgradeTicks = ReadNumber(reader, target.Definition.BuildTicks - 1);
             }
@@ -560,7 +560,7 @@ public sealed partial class UnitWorld
         {
             unit.VaultEndTick = ReadNumber(reader);
             if (unit.VaultEndTick - Tick is <= 0 or > VaultTicks || direction == Vector2I.Zero ||
-                !_buildings.TryGetValue(unit.TargetId, out var wall) || wall.Definition.Kind != BuildingKind.Wall ||
+                !_buildings.TryGetValue(unit.TargetId, out var wall) || !wall.Definition.IsWall ||
                 wall.Origin != (Vector2I)unit.Position + direction)
                 throw new InvalidDataException("Invalid vault state.");
         }

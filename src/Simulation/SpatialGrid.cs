@@ -60,6 +60,9 @@ internal sealed class SpatialGrid
     public bool Occupied(Vector2I cell) =>
         TestMap.Contains(cell) && _cells[cell.X, cell.Y] is { Count: > 0 };
 
+    public bool HasDefenderAt(Vector2I cell) =>
+        TestMap.Contains(cell) && _soldiers[cell.X, cell.Y] is { Count: > 0 };
+
     public IReadOnlyList<Unit> At(Vector2I cell) =>
         _cells[cell.X, cell.Y] ?? (IReadOnlyList<Unit>)System.Array.Empty<Unit>();
 

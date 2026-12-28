@@ -363,7 +363,7 @@ public sealed partial class UnitWorld
             unit.Investigation = null;
             unit.NextWanderTick = 0;
             if (unit.Definition.Type == UnitType.Vaulter && _buildings.TryGetValue(target.Id, out var wall) &&
-                wall.Definition.Kind == BuildingKind.Wall && PrepareVault(unit, wall.Origin)) return;
+                wall.Definition.IsWall && PrepareVault(unit, wall.Origin)) return;
             unit.Approach = unit.Definition.NeedsWidePath ? target.Point : target.Point.MoveToward(unit.Position, 0.01f);
             float reach = weapon.AttackRange;
             if (target.DistanceSquared > reach * reach ||
@@ -461,7 +461,7 @@ public sealed partial class UnitWorld
     {
         var cell = wall + direction;
         if (_buildings.TryGetValue(_map.BuildingAt(cell), out var next) &&
-            next.Definition.Kind == BuildingKind.Wall) cell += direction;
+            next.Definition.IsWall) cell += direction;
         var center = (Vector2)cell + Vector2.One * 0.5f;
         landing = center;
         if (!_map.IsWalkable(cell) || IsExit(cell)) return false;
@@ -537,7 +537,7 @@ public sealed partial class UnitWorld
 
     private static bool IsCrossedWall(Unit unit, Building building)
     {
-        if (building.Definition.Kind != BuildingKind.Wall) return false;
+        if (!building.Definition.IsWall) return false;
         var offset = unit.VaultLanding - building.Origin;
         var direction = unit.VaultDirection;
         int depth = Along(offset, direction);
@@ -613,7 +613,7 @@ public sealed partial class UnitWorld
                 defender != null ? defender.Definition.Attraction : tower.Definition.Attraction);
 
         if (!_buildings.TryGetValue(_map.BuildingAt(blocked), out var wall) ||
-            wall.Definition.Kind != BuildingKind.Wall ||
+            !wall.Definition.IsWall ||
             (zombie.VaultDirection != Vector2I.Zero && IsCrossedWall(zombie, wall))) return default;
 
         point = BuildingEdge(from, wall);
@@ -703,7 +703,7 @@ public sealed partial class UnitWorld
             if (_map[cell] == Terrain.Rock) return false;
             int id = _map.BuildingAt(cell);
             if (id == 0 || id == sourceId) continue;
-            if (!blocksOnWalls && _buildings.TryGetValue(id, out var wall) && wall.Definition.Kind == BuildingKind.Wall)
+            if (!blocksOnWalls && _buildings.TryGetValue(id, out var wall) && wall.Definition.IsWall)
                 continue;
             return false;
         }
@@ -724,7 +724,7 @@ public sealed partial class UnitWorld
                     return unit.Position;
                 if (!_units.ContainsKey(unit.TargetId) &&
                     (!_buildings.TryGetValue(unit.TargetId, out var building) ||
-                    (unit.AggroSourceId != 0 && building.Definition.Kind == BuildingKind.Wall &&
+                    (unit.AggroSourceId != 0 && building.Definition.IsWall &&
                     !TryGetAggroSource(unit, out _, out _))))
                     return unit.Position;
                 return StepZombieToward(unit, unit.Approach);

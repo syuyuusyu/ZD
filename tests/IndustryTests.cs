@@ -15,6 +15,7 @@ internal static class IndustryTests
     {
         TestIndustryRules();
         TestHousingUpgradeRefund();
+        TestDefensiveUpgrades();
         TestPowerPlantReservationAndState();
         TestBankHousingRounding();
         TestOilDepositAndWarehouseBonus();
@@ -52,6 +53,14 @@ internal static class IndustryTests
             EconomyRules.Building(BuildingKind.EngineeringCenter).Cost ==
                 new Price(3000, Stone: 40, Iron: 40, Workers: 30, Energy: 50, Oil: 20),
             "Oil platform or engineering center construction cost is wrong");
+
+        Check(EconomyRules.Building(BuildingKind.StoneWall) is
+            { Definition.Size: 1, Definition.MaxHealth: 800, Definition.BuildTicks: 15 * UnitWorld.TicksPerSecond,
+              Cost: var stoneWallCost } && stoneWallCost == new Price(20, Stone: 3) &&
+            EconomyRules.UpgradeTarget(BuildingKind.Wall) == BuildingKind.StoneWall &&
+            EconomyRules.UpgradeTarget(BuildingKind.WoodGate) == BuildingKind.StoneGate &&
+            EconomyRules.UpgradeTarget(BuildingKind.WoodWatchtower) == BuildingKind.StoneWatchtower,
+            "Defensive upgrade targets, stone wall cost, health or construction time differ from the chosen rules");
 
         Check(EconomyRules.UpgradeTarget(BuildingKind.Tent) == BuildingKind.Cottage &&
             EconomyRules.UpgradeTarget(BuildingKind.Cottage) == BuildingKind.StoneHouse &&
@@ -288,6 +297,27 @@ internal static class IndustryTests
             b.Definition.Kind == BuildingKind.Tent && world.HasBankBonus(1, b.Origin) &&
             world.HasMarketBonus(1, b.Origin));
         world.IndustryTestSetTech(1, Product.Cottages);
+        // Reserve only one upgrade in the preview, without actually charging for it.
+        world.IndustryTestSetStock(new Price(90, 12));
+        var homes = world.Buildings.Values.Where(b => b.OwnerId == 1 && b.Complete &&
+            b.Definition.Kind == BuildingKind.Tent && world.HasMarketBonus(1, b.Origin))
+            .Select(b => b.Id).Order().ToList();
+        var first = homes[0];
+        var beforePreview = world.Economy(1);
+        Check(homes.Count > 1 &&
+            world.FilterAffordableUpgrades(1, BuildingKind.Tent, homes, out var total) == CommandResult.Success &&
+            homes.SequenceEqual([first]) && total == new Price(90, 12, Food: 3, Energy: 2) &&
+            world.Economy(1) == beforePreview && !world.Buildings[first].Upgrading,
+            "Batch upgrade preview exceeded the budget, ignored market savings or changed the world");
+        foreach (int id in homes)
+            world.Enqueue(new ProductionCommand(1, ++_sequence, id, ProductionAction.Upgrade));
+        world.Step();
+        var paid = world.Economy(1);
+        Check(world.Buildings[first].Upgrading && paid.Gold == 0 && paid.Wood == 0 &&
+            paid.Food == beforePreview.Food - 3 && paid.Energy == beforePreview.Energy - 2,
+            "Batch upgrade reservation differed from its preview");
+        world.Enqueue(new ProductionCommand(1, ++_sequence, first, ProductionAction.CancelUpgrade));
+        world.Step();
         world.IndustryTestSetStock(new Price(1500, 50, 50, 50, Oil: 50));
         var cost = world.UpgradeCost(tent);
         Check(cost == new Price(90, 12, Food: 3, Energy: 2) &&
@@ -327,6 +357,78 @@ internal static class IndustryTests
         Check(tent.Definition.Kind == BuildingKind.StoneHouse &&
             world.Economy(1).BankGoldBonus >= EconomyRules.BankGoldPerHome(BuildingKind.StoneHouse),
             "A completed stone-house upgrade did not apply the per-home bank rounding");
+    }
+
+    private static void TestDefensiveUpgrades()
+    {
+        var map = new TestMap();
+        var world = new UnitWorld(map, rules: EconomyMatch.WideGrid);
+        world.StartEconomy(cooperative: true);
+        void UpgradeAndComplete(BuildingKind source, BuildingKind target, Price expectedCost,
+            GateDirection direction = default)
+        {
+            world.IndustryTestSetStock(new Price(1500, 50, 50));
+            var origin = FindPlaceable(world, source);
+            if (source == BuildingKind.WoodGate)
+            {
+                bool found = false;
+                for (int y = 1; y < TestMap.Size && !found; y++)
+                for (int x = 0; x < TestMap.Size && !found; x++)
+                {
+                    var candidate = new Vector2I(x, y);
+                    if (world.CheckPlacement(1, source, candidate, direction) != CommandResult.Success) continue;
+                    origin = candidate;
+                    found = true;
+                }
+                Check(found, $"No legal {direction} gate upgrade location found");
+            }
+            world.Enqueue(new BuildCommand(1, ++_sequence, BuildAction.Place, source, origin,
+                Direction: direction));
+            world.Step();
+            var building = world.Buildings.Values.Single(candidate =>
+                candidate.OwnerId == 1 && candidate.Origin == origin && candidate.Definition.Kind == source);
+            building.ProgressTicks = building.Definition.BuildTicks - 1;
+            world.Step();
+            Check(building.Complete && building.Powered,
+                $"Direct placement or grid exemption failed for {source}");
+
+            var stock = world.Economy(1);
+            Check(world.UpgradeCost(building) == expectedCost &&
+                world.CheckProduction(1, building.Id, ProductionAction.Upgrade) == CommandResult.Success,
+                $"Wrong {source} → {target} upgrade cost or eligibility: {world.UpgradeCost(building)}");
+            world.Enqueue(new ProductionCommand(1, ++_sequence, building.Id, ProductionAction.Upgrade));
+            world.Step();
+            var reserved = world.Economy(1);
+            Check(building.Upgrading && reserved.Gold == stock.Gold - expectedCost.Gold &&
+                reserved.Wood == stock.Wood - expectedCost.Wood &&
+                reserved.Stone == stock.Stone - expectedCost.Stone,
+                $"Starting {source} → {target} did not reserve its positive material difference");
+
+            world.Enqueue(new ProductionCommand(1, ++_sequence, building.Id, ProductionAction.CancelUpgrade));
+            world.Step();
+            var refunded = world.Economy(1);
+            Check(!building.Upgrading && refunded.Gold == stock.Gold && refunded.Wood == stock.Wood &&
+                refunded.Stone == stock.Stone,
+                $"Canceling {source} → {target} did not return its reserved difference");
+
+            world.Enqueue(new ProductionCommand(1, ++_sequence, building.Id, ProductionAction.Upgrade));
+            world.Step();
+            building.UpgradeTicks = EconomyRules.Building(target).Definition.BuildTicks - 1;
+            world.Step();
+            Check(building.Definition.Kind == target && !building.Upgrading,
+                $"Completed upgrade did not replace {source} with {target}");
+            if (source == BuildingKind.WoodGate)
+                Check(building.Definition.Direction == direction && building.Definition.CellCount == 3 &&
+                    Enumerable.Range(0, 3).All(index =>
+                        map.BuildingAt(building.Definition.CellAt(origin, index)) == building.Id),
+                    $"Gate upgrade did not preserve orientation and three occupied cells for {direction}");
+        }
+
+        UpgradeAndComplete(BuildingKind.Wall, BuildingKind.StoneWall, new Price(10, Stone: 3));
+        UpgradeAndComplete(BuildingKind.WoodWatchtower, BuildingKind.StoneWatchtower,
+            new Price(50, Stone: 10));
+        foreach (var direction in Enum.GetValues<GateDirection>())
+            UpgradeAndComplete(BuildingKind.WoodGate, BuildingKind.StoneGate, new Price(30, Stone: 9), direction);
     }
 
     private static void TestOilDepositAndWarehouseBonus()

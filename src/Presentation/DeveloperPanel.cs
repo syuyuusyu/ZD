@@ -156,9 +156,9 @@ public partial class DeveloperPanel : CanvasLayer
 
     private string _summary = "开发者试玩";
 
-    internal void AddBuildingTools(Action toggle, Action build)
+    internal void AddBuildingTools(Action toggle, Action build, bool economy)
     {
-        _summary = "F6 规划线   F7 按图建造";
+        _summary = economy ? "营地运营   F6 规划线" : "F6 规划线   F7 按图建造";
         var row = new HBoxContainer();
         _body.AddChild(row);
         AddAction(row, "TogglePlan", "规划线  F6", toggle);

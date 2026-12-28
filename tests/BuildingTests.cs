@@ -110,6 +110,23 @@ public partial class BuildingTests : Node
             mixed.Place(1, i + 2, BuildingKind.Wall, new(7, 5 + i));
         mixed.Place(1, 5, BuildingKind.Wall, new(5, 7));
         mixed.Place(1, 6, BuildingKind.Wall, new(6, 7));
+
+        // Wood and stone walls share the same thickness and neighbor rules.
+        var world = BuildingTestMap.Create(UnitRules.Default, out var map);
+        var centerCell = new Vector2I(70, 30);
+        int seq = 0;
+        foreach (var delta in new[] { Vector2I.Right, Vector2I.Up, Vector2I.Left, Vector2I.Down })
+        {
+            var kind = delta.X == 0 ? BuildingKind.StoneWall : BuildingKind.Wall;
+            world.Enqueue(new BuildCommand(1, ++seq, BuildAction.Place, kind, centerCell + delta));
+            world.Step();
+            Check(!map.IsWalkable(centerCell + delta, true) && !map.IsWalkable(centerCell + delta),
+                $"{kind} must block both teams");
+        }
+        foreach (var kind in new[] { BuildingKind.Wall, BuildingKind.StoneWall })
+            Check(world.CheckPlacement(1, kind, centerCell) == CommandResult.WallTooThick &&
+                world.CheckPlacement(1, kind, centerCell + Vector2I.One) == CommandResult.Success,
+                "Mixed wooden and stone walls did not share wall thickness and adjacency rules");
     }
 
     private static void TestGateDirections()

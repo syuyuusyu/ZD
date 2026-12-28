@@ -171,6 +171,7 @@ public sealed partial class UnitWorld
     public int FlowBuilds => _planner.FlowBuilds;
     public double PlanningMs => _planner.PlanningMs;
     internal long Candidates => _index.Candidates;
+    internal bool HasDefenderAt(Vector2I cell) => _index.HasDefenderAt(cell);
     internal double FormationMs { get; private set; }
 
     public UnitWorld(TestMap map, Func<ZombieTarget, ZombieTarget, bool> preferTarget = null, UnitRules rules = null)

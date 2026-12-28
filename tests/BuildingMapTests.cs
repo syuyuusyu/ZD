@@ -5,6 +5,13 @@ using System.Linq;
 
 public partial class BuildingMapTests : Node
 {
+    private static void ChooseMap(Main game, string label)
+    {
+        var actions = game.FindChild("Actions", true, false);
+        var button = actions.GetChildren().OfType<Button>().Single(b => b.Text == label);
+        button.EmitSignal(Button.SignalName.Pressed);
+    }
+
     public override void _Ready()
     {
         try
@@ -12,19 +19,29 @@ public partial class BuildingMapTests : Node
             var game = GD.Load<PackedScene>("res://scenes/game/Main.tscn").Instantiate<Main>();
             game.RulesPath = $"user://map-test-{Guid.NewGuid():N}.json";
             AddChild(game);
-            ((Button)game.FindChild("BuildingTrial", true, false)).EmitSignal(Button.SignalName.Pressed);
+            ChooseMap(game, "满资源试摆");
             var world = game.World;
             var buildingView = game.GetNode<BuildingView>("Buildings");
-            foreach (var kind in Enum.GetValues<BuildingKind>().Where(kind =>
-                         kind is not (BuildingKind.Wall or BuildingKind.Tower or BuildingKind.WoodWatchtower or
-                             BuildingKind.StoneWatchtower or BuildingKind.WoodGate or BuildingKind.StoneGate)))
+            foreach (var kind in Enum.GetValues<BuildingKind>())
             {
                 var sprite = buildingView.SpriteFor(kind);
                 Check(sprite != null && sprite.GetWidth() > 0 && sprite.GetHeight() > 0,
                     $"Missing or empty isometric sprite for {kind}");
+                if (kind is BuildingKind.Mill or BuildingKind.AdvancedMill)
+                {
+                    var drawSize = BuildingView.SpriteSize(kind, sprite);
+                    Check(drawSize.X > 0 && drawSize.Y > 0,
+                        $"Solar generator art for {kind} has no drawable dimensions");
+                }
             }
             Check(world.DeveloperEnabled && world.FreeBuild && world.InstantProduction && world.Buildings.Count == 1,
                 "Expected an empty building trial with headquarters");
+            var stock = world.Economy(1);
+            Check(stock.Gold == stock.GoldCap && stock.Wood == stock.Capacity && stock.Stone == stock.Capacity &&
+                stock.Iron == stock.Capacity && stock.Oil == stock.Capacity && stock.TechMask != 0 &&
+                world.Rules.PowerGrid.HeadquartersRadius == UnitRules.MaxPowerRadius &&
+                game.DeveloperSavePath.EndsWith("building-trial.zds", StringComparison.Ordinal),
+                "Building preview must retain full stock, technology, power and its original save slot");
             var initial = UnitWorld.LoadDeveloperState(world.SaveDeveloperState(), out var emptyMap, buildingTrial: true);
             CheckAccess(emptyMap);
             CheckDefenseArea(initial, emptyMap);
@@ -36,8 +53,8 @@ public partial class BuildingMapTests : Node
             game._PhysicsProcess(0.05);
             Check(world.Buildings.Count == BuildingTestMap.Sites.Count + 1, "Build-all missed a site");
             Check(world.Buildings.Values.All(b => b.Complete && b.Powered), "Unfinished or unpowered building");
-            Check(world.Buildings.Values.Select(b => b.Definition.Kind).Distinct().Count() ==
-                Enum.GetValues<BuildingKind>().Length - 4, "Missing non-defensive building type");
+            Check(world.Buildings.Values.Select(b => b.Definition.Kind).ToHashSet().SetEquals(
+                BuildingTestMap.Sites.Select(s => s.Kind).Append(BuildingKind.Headquarters)), "Missing planned building type");
             var restored = UnitWorld.LoadDeveloperState(world.SaveDeveloperState(), out var map, buildingTrial: true);
             CheckAccess(map);
             CheckDefenseArea(restored, map);
@@ -97,6 +114,7 @@ public partial class BuildingMapTests : Node
             Check(restored.TotalSpawned == 50 && firstWave.Length == 50 &&
                 firstWave.All(unit => unit.Position.Y < BuildingTestMap.DefenseArea.Position.Y),
                 "All first-wave units must spawn north of the defense area");
+            CheckCampEconomy();
             GD.Print($"ZD_BUILDING_MAP_OK buildings={restored.Buildings.Count} tents={tents.Length} farms={farms.Length}");
             GetTree().Quit();
         }
@@ -105,6 +123,97 @@ public partial class BuildingMapTests : Node
             GD.PrintErr($"ZD_BUILDING_MAP_FAILED {error}");
             GetTree().Quit(1);
         }
+    }
+
+    private void CheckCampEconomy()
+    {
+        var game = GD.Load<PackedScene>("res://scenes/game/Main.tscn").Instantiate<Main>();
+        game.RulesPath = $"user://building-economy-rules-{Guid.NewGuid():N}.json";
+        try
+        {
+            AddChild(game);
+            ChooseMap(game, "建筑测试地图");
+            var world = game.World;
+            var opening = world.Economy(1);
+            GD.Print($"ZD_CAMP_START gold={opening.Gold} wood={opening.Wood} free={world.FreeBuild} instant={world.InstantProduction}");
+            _ = UnitWorld.LoadDeveloperState(world.SaveDeveloperState(), out var map, buildingTrial: true);
+            CheckAccess(map);
+            CheckDefenseArea(world, map);
+            Check(world.DeveloperEnabled && !world.FreeBuild && !world.InstantProduction &&
+                  world.Buildings.Count == 1 && opening.Gold == EconomyRules.Initial.Gold &&
+                  opening.Wood == EconomyRules.Initial.Wood && opening.Stone == 0 && opening.Iron == 0 &&
+                  opening.Oil == 0 && opening.TechMask == 0,
+                "Camp economy must start with default stock and no developer cheats or unlocked tech");
+            Check(world.Rules.PowerGrid == UnitRules.Default.PowerGrid,
+                "Camp economy must keep the normal starting power grid");
+            Check(game.DeveloperSavePath.EndsWith("building-economy.zds", StringComparison.Ordinal),
+                "Camp economy must use its own quick-save slot");
+
+            int buildingsBeforeBuildAll = world.Buildings.Count;
+            game._Input(new InputEventKey { Keycode = Key.F7, Pressed = true });
+            game._PhysicsProcess(0.05);
+            Check(world.Buildings.Count == buildingsBeforeBuildAll,
+                "Build-all must not bypass the camp economy's normal construction rules");
+
+            Advance(world, EconomyRules.Period - world.Tick);
+            var income = world.Economy(1);
+            Check(income.Gold > opening.Gold && income.Wood == opening.Wood,
+                "The first tax cycle must provide normal starting income without granting wood");
+
+            // Extend power along the clear strip just south of the gold deposit.
+            var relayOrigin = new Vector2I(80, 64);
+            var sawmillOrigin = new Vector2I(86, 64);
+            Check(world.CheckPlacement(1, BuildingKind.Sawmill, sawmillOrigin) == CommandResult.NoCoverage &&
+                  world.CheckPlacement(1, BuildingKind.Relay, relayOrigin) == CommandResult.Success,
+                "Opening income should allow a relay in reach of the headquarters");
+            int sequence = world.DeveloperSequence;
+            world.Enqueue(new BuildCommand(1, ++sequence, BuildAction.Place, BuildingKind.Relay, relayOrigin));
+            world.Step();
+            var relay = world.Buildings.Values.Single(building => building.Definition.Kind == BuildingKind.Relay);
+            Check(world.Economy(1).Gold == income.Gold - EconomyRules.Building(BuildingKind.Relay).Cost.Gold &&
+                  world.Economy(1).Wood == income.Wood - EconomyRules.Building(BuildingKind.Relay).Cost.Wood &&
+                  !relay.Complete,
+                "Relay placement must deduct its normal cost and begin a real construction timer");
+            Advance(world, relay.Definition.BuildTicks - relay.ProgressTicks);
+            Check(relay.Complete && world.IsPowered(sawmillOrigin),
+                "The completed relay must extend power toward the eastern forest");
+
+            int thirdTaxTick = 3 * EconomyRules.Period;
+            Advance(world, Math.Max(0, thirdTaxTick - world.Tick));
+            Check(world.Tick == thirdTaxTick &&
+                  world.Economy(1).Gold >= EconomyRules.Building(BuildingKind.Sawmill).Cost.Gold,
+                "The third normal income settlement must fund the first sawmill");
+            Check(world.TerrainAt(new Vector2I(88, 64)) == Terrain.Forest &&
+                  world.CheckPlacement(1, BuildingKind.Sawmill, sawmillOrigin) == CommandResult.Success,
+                "The powered eastern forest should accept a sawmill");
+            var beforeSawmill = world.Economy(1);
+            world.Enqueue(new BuildCommand(1, ++sequence, BuildAction.Place, BuildingKind.Sawmill, sawmillOrigin));
+            world.Step();
+            var sawmill = world.Buildings.Values.Single(building => building.Definition.Kind == BuildingKind.Sawmill);
+            var afterSawmill = world.Economy(1);
+            Check(afterSawmill.Gold == beforeSawmill.Gold - EconomyRules.Building(BuildingKind.Sawmill).Cost.Gold &&
+                  afterSawmill.Wood == beforeSawmill.Wood && !sawmill.Complete,
+                "Sawmill placement must charge the listed gold cost and retain the initial wood stock");
+            Advance(world, sawmill.Definition.BuildTicks - sawmill.ProgressTicks);
+            Check(sawmill.Complete && sawmill.Powered,
+                "The sawmill must finish after its normal build duration while powered");
+            Advance(world, EconomyRules.HarvestPeriod - 1);
+            Check(world.Economy(1).Wood == afterSawmill.Wood && sawmill.HarvestTicks == EconomyRules.HarvestPeriod - 1,
+                "The sawmill must hold its first delivery until the full harvest period elapses");
+            Advance(world, 1);
+            Check(sawmill.Harvest.Wood > 0 && world.Economy(1).Wood == afterSawmill.Wood + sawmill.Harvest.Wood,
+                "The powered sawmill must deliver its first normal timber batch");
+            GD.Print($"ZD_BUILDING_ECONOMY_OK tick={world.Tick} gold={world.Economy(1).Gold} wood={world.Economy(1).Wood}");
+        }
+        finally
+        {
+            game.QueueFree();
+        }
+    }
+
+    private static void Advance(UnitWorld world, int ticks)
+    {
+        for (int i = 0; i < ticks; i++) world.Step();
     }
 
     private static void CheckShoreFarm(UnitWorld world)

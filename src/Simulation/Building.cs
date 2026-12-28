@@ -5,7 +5,7 @@ public enum BuildingKind
     Headquarters, Wall, Tower, Tent, Hunter, Sawmill, Quarry, Farm, Mill, Barracks, Workshop, Relay, Fisher,
     Warehouse, Market, StoneWorkshop, Bank, Cottage, StoneHouse, PowerPlant, Foundry, AdvancedMill,
     AdvancedFarm, AdvancedQuarry, OilPlatform, EngineeringCenter,
-    WoodWatchtower, StoneWatchtower, WoodGate, StoneGate
+    WoodWatchtower, StoneWatchtower, WoodGate, StoneGate, StoneWall
 }
 
 public enum GateDirection : byte { AlongX, DiagonalDown, AlongY, DiagonalUp }
@@ -14,6 +14,7 @@ public sealed record BuildingDefinition(BuildingKind Kind, int Size, int MaxHeal
     WeaponDefinition Weapon = null, int Attraction = 0)
 {
     public GateDirection Direction { get; init; }
+    public bool IsWall => Kind is BuildingKind.Wall or BuildingKind.StoneWall;
     public bool IsGate => Kind is BuildingKind.WoodGate or BuildingKind.StoneGate;
     public bool IsWatchtower => Kind is BuildingKind.WoodWatchtower or BuildingKind.StoneWatchtower;
     public bool AllowsFriendlyPassage => IsGate || IsWatchtower || Kind is BuildingKind.Relay or BuildingKind.Tower;

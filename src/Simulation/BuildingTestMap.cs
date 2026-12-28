@@ -14,12 +14,18 @@ internal static class BuildingTestMap
     internal static readonly Rect2I DefenseArea = new(65, 25, 10, 10);
     internal static readonly IReadOnlyList<(BuildingKind Kind, Vector2I Origin)> Sites = Plan();
 
-    internal static UnitWorld Create(UnitRules rules, out TestMap map)
+    internal static UnitWorld CreateEconomy(UnitRules rules, out TestMap map)
     {
         map = new TestMap { BuildingTrial = true };
-        var grid = rules.PowerGrid with { HeadquartersRadius = UnitRules.MaxPowerRadius };
-        var world = new UnitWorld(map, rules: rules.WithPowerGrid(grid));
+        var world = new UnitWorld(map, rules: rules);
         world.StartDeveloperTrial();
+        return world;
+    }
+
+    internal static UnitWorld Create(UnitRules rules, out TestMap map)
+    {
+        var grid = rules.PowerGrid with { HeadquartersRadius = UnitRules.MaxPowerRadius };
+        var world = CreateEconomy(rules.WithPowerGrid(grid), out map);
         world.SetFreeBuild(true);
         world.SetInstantProduction(true);
         world.UnlockDeveloperTech();

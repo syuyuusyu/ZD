@@ -17,6 +17,7 @@ public partial class CommandTests : Node
             TestOrders();
             TestStopWaiting();
             TestControls();
+            TestBuildingSelection();
             GD.Print("ZD_COMMANDS_OK");
             GetTree().Quit(0);
         }
@@ -198,6 +199,200 @@ public partial class CommandTests : Node
         game.Orders.RemoveDestroyed();
         Check(!game.Orders.Selected.Contains(units[0].Id) && game.Orders.GroupCount(1) == 1,
             "Destroyed unit retained in selection or group");
+        var own = new Vector2I(66, 60);
+        var ally = new Vector2I(64, 60);
+        game.Orders.Place(BuildingKind.Wall, own);
+        game.World.Enqueue(new BuildCommand(2, 1, BuildAction.Place, BuildingKind.Wall, ally));
+        game._PhysicsProcess(0.05);
+        var mine = game.World.Buildings.Values.Single(b => b.Origin == own);
+        var theirs = game.World.Buildings.Values.Single(b => b.Origin == ally);
+        Click(ScreenPoint((Vector2)own + Vector2.One / 2), twice: true);
+        Check(game.Orders.Selected.Count == 0 && game.SelectedBuildings.Contains(mine.Id) &&
+            !game.SelectedBuildings.Contains(theirs.Id), "Building selection retained units or included an ally");
+        game.World.RemoveBuilding(mine);
+        game._PhysicsProcess(0.05);
+        Check(!game.SelectedBuildings.Contains(mine.Id), "Destroyed building retained in selection");
+        Click(ScreenPoint((Vector2)ally + Vector2.One / 2));
+        KeyPress(Key.Delete);
+        game._PhysicsProcess(0.05);
+        Check(game.World.Buildings.ContainsKey(theirs.Id), "Delete removed another player's building");
+        RemoveChild(game);
+        game.QueueFree();
+    }
+
+    private void TestBuildingSelection()
+    {
+        var game = GD.Load<PackedScene>("res://scenes/game/Main.tscn").Instantiate<Main>();
+        game.RulesPath = $"user://building-selection-{Guid.NewGuid():N}.json";
+        AddChild(game);
+        ((Button)game.FindChild("BuildingTrial", true, false)).EmitSignal(Button.SignalName.Pressed);
+        var camera = game.GetNode<MapCamera>("Camera");
+        camera.MakeCurrent();
+        var viewport = GetViewport();
+        camera.Zoom = Vector2.One * (viewport.GetVisibleRect().Size.Y / 2050f);
+        var world = game.World;
+        camera.CenterOn(camera.Projection.ToWorld(new Vector2(70, 44)));
+
+        Vector2 Screen(Building building) =>
+            game.GetCanvasTransform() * camera.Projection.ToWorld(
+                (Vector2)building.Origin + Vector2.One * (building.Definition.Size / 2f));
+
+        void Click(Vector2 point, bool twice = false)
+        {
+            game._UnhandledInput(new InputEventMouseButton
+            {
+                Position = point, ButtonIndex = MouseButton.Left, Pressed = true, DoubleClick = twice
+            });
+            game._UnhandledInput(new InputEventMouseButton
+            {
+                Position = point, ButtonIndex = MouseButton.Left, Pressed = false
+            });
+        }
+
+        void PressDelete() => game._UnhandledInput(new InputEventKey { Keycode = Key.Delete, Pressed = true });
+        void Escape() => game._UnhandledInput(new InputEventKey { Keycode = Key.Escape, Pressed = true });
+        var barButton = new Vector2(viewport.GetVisibleRect().Size.X / 2, viewport.GetVisibleRect().Size.Y - 98);
+
+        Building Place(BuildingKind kind, Vector2I origin, GateDirection direction = default)
+        {
+            var check = world.CheckPlacement(1, kind, origin);
+            Check(check == CommandResult.Success, $"Cannot place {kind} at {origin}: {check}");
+            game.Orders.Place(kind, origin, direction);
+            world.Step();
+            return world.Buildings.Values.Single(building => building.Origin == origin);
+        }
+
+        var hud = game.GetNode<MapHud>("Overlay/Hud");
+        Vector2 BarPoint(int wanted)
+        {
+            var size = viewport.GetVisibleRect().Size;
+            for (int x = 0; x < (int)size.X; x += 2)
+            {
+                var candidate = new Vector2(x, size.Y - 98);
+                if (hud.BarSlot(candidate, CommandMode.Normal) == wanted) return candidate;
+            }
+            throw new Exception($"Building-selection bar did not expose slot {wanted}");
+        }
+
+        var firstWall = Place(BuildingKind.Wall, new Vector2I(65, 26));
+        var secondWall = Place(BuildingKind.Wall, new Vector2I(65, 29));
+        var thirdWall = Place(BuildingKind.Wall, new Vector2I(65, 34));
+        var tower = Place(BuildingKind.WoodWatchtower, new Vector2I(68, 26));
+        var gate = Place(BuildingKind.WoodGate, new Vector2I(72, 29));
+        var crosswiseGate = Place(BuildingKind.WoodGate, new Vector2I(70, 31), GateDirection.AlongY);
+        var offscreenWall = Place(BuildingKind.Wall, new Vector2I(120, 120));
+        Check(!viewport.GetVisibleRect().HasPoint(Screen(offscreenWall)),
+            $"Offscreen fixture {Screen(offscreenWall)} inside {viewport.GetVisibleRect()} at {camera.Zoom}");
+
+        Click(Screen(firstWall));
+        Check(game.SelectedBuildings.SetEquals([firstWall.Id]), "Click did not select one building");
+        PressDelete();
+        world.Step();
+        Check(!world.Buildings.ContainsKey(firstWall.Id),
+            "Delete on a selected building should demolish it without relying on the pointer");
+
+        world.SetInstantProduction(false);
+        var worksite = Place(BuildingKind.Wall, new Vector2I(65, 32));
+        Check(!worksite.Complete, "Worksite fixture unexpectedly completed");
+        Click(Screen(worksite));
+        Check(game.SelectedBuildings.SetEquals([worksite.Id]), "Click did not select an unfinished building");
+        Click(barButton);
+        world.Step();
+        Check(!world.Buildings.ContainsKey(worksite.Id), "The remove button should cancel an unfinished selected building");
+
+        var headquarters = world.Buildings.Values.Single(building =>
+            building.Definition.Kind == BuildingKind.Headquarters);
+        Click(Screen(headquarters));
+        Check(game.SelectedBuildings.SetEquals([headquarters.Id]), "Click did not select the headquarters");
+        PressDelete();
+        world.Step();
+        Check(world.Buildings.ContainsKey(headquarters.Id), "Delete removed the protected headquarters");
+
+        var unfinished = Place(BuildingKind.Wall, new Vector2I(66, 33));
+        var visibleWalls = world.Buildings.Values
+            .Where(building => building.OwnerId == 1 && building.Definition.Kind == BuildingKind.Wall &&
+                viewport.GetVisibleRect().HasPoint(Screen(building)))
+            .Select(building => building.Id).ToHashSet();
+        Check(visibleWalls.SetEquals([secondWall.Id, thirdWall.Id, unfinished.Id]),
+            "Expected the visible completed walls and worksite in the viewport");
+        Click(Screen(secondWall), twice: true);
+        Check(game.SelectedBuildings.SetEquals(visibleWalls) && !game.SelectedBuildings.Contains(offscreenWall.Id) &&
+              !game.SelectedBuildings.Contains(tower.Id) && !game.SelectedBuildings.Contains(gate.Id) &&
+              !game.SelectedBuildings.Contains(headquarters.Id),
+            "Double click should select visible owned walls and worksite only");
+        PressDelete();
+        world.Step();
+        Check(visibleWalls.All(world.Buildings.ContainsKey),
+            "The first Delete on a multiple selection should only request confirmation");
+        Escape();
+        Check(game.SelectedBuildings.Count == 0, "Escape should clear the pending removal");
+        camera.ToggleProjection();
+        Click(Screen(gate), twice: true);
+        var visibleGates = world.Buildings.Values
+            .Where(building => building.OwnerId == 1 && building.Definition.Kind == BuildingKind.WoodGate &&
+                viewport.GetVisibleRect().HasPoint(Screen(building)))
+            .Select(building => building.Id).ToHashSet();
+        Check(visibleGates.SetEquals([gate.Id, crosswiseGate.Id]) &&
+              game.SelectedBuildings.SetEquals(visibleGates),
+            "Top-down double click did not select same-kind gates with different directions");
+        Click(Screen(thirdWall), twice: true);
+        Check(game.SelectedBuildings.SetEquals(visibleWalls), "Top-down double click missed a visible same-kind worksite");
+        Click(BarPoint(100));
+        world.Step();
+        Check(visibleWalls.All(world.Buildings.ContainsKey), "A new selection reused an earlier confirmation");
+        PressDelete();
+        world.Step();
+        Check(world.Buildings.Keys.ToHashSet().SetEquals([headquarters.Id, offscreenWall.Id, tower.Id,
+                gate.Id, crosswiseGate.Id]),
+            "Confirmed batch Delete should remove visible walls and preserve other kinds and offscreen buildings");
+
+        world.SetInstantProduction(true);
+        var firstTent = Place(BuildingKind.Tent, new Vector2I(57, 41));
+        var secondTent = Place(BuildingKind.Tent, new Vector2I(59, 41));
+        var unpoweredTent = Place(BuildingKind.Tent, new Vector2I(61, 41));
+        var cottage = Place(BuildingKind.Cottage, new Vector2I(57, 43));
+        var stoneHouse = Place(BuildingKind.StoneHouse, new Vector2I(59, 43));
+        world.SetInstantProduction(false);
+        var unfinishedTent = Place(BuildingKind.Tent, new Vector2I(61, 43));
+        unpoweredTent.Powered = false;
+        Click(Screen(firstTent), twice: true);
+        Check(game.SelectedBuildings.SetEquals([firstTent.Id, secondTent.Id, unpoweredTent.Id, unfinishedTent.Id]) &&
+              !game.SelectedBuildings.Contains(cottage.Id) && !game.SelectedBuildings.Contains(stoneHouse.Id),
+            "Double click should select same-kind tents and worksite, excluding other housing levels");
+        Click(BarPoint(101));
+        world.Step();
+        Check(firstTent.Upgrading && secondTent.Upgrading,
+            "Batch upgrade did not upgrade all eligible selected tents");
+        Check(!unpoweredTent.Upgrading && !unfinishedTent.Upgrading && !unfinishedTent.Complete &&
+              !cottage.Upgrading && !stoneHouse.Upgrading,
+            "Batch upgrade changed an unpowered, unfinished, or different-kind home");
+
+        world.SetInstantProduction(true);
+        var firstTimberWall = Place(BuildingKind.Wall, new Vector2I(65, 33));
+        var secondTimberWall = Place(BuildingKind.Wall, new Vector2I(67, 33));
+        Click(Screen(firstTimberWall), twice: true);
+        var selectedWalls = world.Buildings.Values
+            .Where(building => building.OwnerId == 1 && building.Definition.Kind == BuildingKind.Wall &&
+                viewport.GetVisibleRect().HasPoint(Screen(building)))
+            .Select(building => building.Id).ToHashSet();
+        Check(selectedWalls.SetEquals([firstTimberWall.Id, secondTimberWall.Id]) &&
+              game.SelectedBuildings.SetEquals(selectedWalls),
+            "Double click should select visible same-kind defensive walls");
+        Click(BarPoint(101));
+        world.Step();
+        Check(firstTimberWall.Definition.Kind == BuildingKind.StoneWall &&
+              secondTimberWall.Definition.Kind == BuildingKind.StoneWall,
+            "Batch upgrade did not convert eligible timber walls to stone walls");
+        Click(Screen(gate), twice: true);
+        Click(BarPoint(101));
+        world.Step();
+        Check(gate.Definition.Kind == BuildingKind.StoneGate && gate.Definition.Direction == GateDirection.AlongX &&
+              crosswiseGate.Definition.Kind == BuildingKind.StoneGate &&
+              crosswiseGate.Definition.Direction == GateDirection.AlongY,
+            "Batch upgrade must preserve each selected gate's direction");
+        Click(Screen(headquarters));
+        Escape();
+        Check(game.SelectedBuildings.Count == 0, "Escape should clear the building selection");
         game.QueueFree();
     }
 }

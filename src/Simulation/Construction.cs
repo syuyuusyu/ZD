@@ -53,7 +53,7 @@ public sealed partial class UnitWorld
                 if (!definition.AllowsFriendlyPassage) (occupants ??= new()).Add(unit);
             }
         }
-        if (kind == BuildingKind.Wall && WouldEncloseWall(origin)) return CommandResult.WallTooThick;
+        if (definition.IsWall && WouldEncloseWall(origin)) return CommandResult.WallTooThick;
         if (EconomyEnabled)
         {
             if (!HasPower(definition, origin)) return CommandResult.NoCoverage;
@@ -111,7 +111,7 @@ public sealed partial class UnitWorld
         var min = (origin - Vector2I.One * scan).Max(Vector2I.Zero);
         var max = (origin + Vector2I.One * (size + scan - 1)).Min(Vector2I.One * (TestMap.Size - 1));
         Span<int> seen = stackalloc int[(max.X - min.X + 1) * (max.Y - min.Y + 1)];
-        int seenCount = 0, sameKind = 0;
+        int seenCount = 0, wallNeighbors = 0;
         const int wallNeighborLimit = 5;
 
         for (int y = min.Y; y <= max.Y; y++)
@@ -135,12 +135,12 @@ public sealed partial class UnitWorld
                 return CommandResult.BuildingMargin;
             if (gap != 0) continue;
 
-            if (kind is not (BuildingKind.Wall or BuildingKind.Relay or BuildingKind.OilPlatform) &&
-                otherKind is not (BuildingKind.Wall or BuildingKind.Relay or BuildingKind.OilPlatform) &&
+            if (!definition.IsWall && kind is not (BuildingKind.Relay or BuildingKind.OilPlatform) &&
+                !neighbor.Definition.IsWall && otherKind is not (BuildingKind.Relay or BuildingKind.OilPlatform) &&
                 !(EconomyRules.IsHousing(kind) && EconomyRules.IsHousing(otherKind))) return CommandResult.BuildingMargin;
 
-            if (kind == BuildingKind.Wall && otherKind == kind &&
-                (++sameKind > wallNeighborLimit || AtNeighborLimit(neighbor, wallNeighborLimit)))
+            if (definition.IsWall && neighbor.Definition.IsWall &&
+                (++wallNeighbors > wallNeighborLimit || AtWallNeighborLimit(neighbor, wallNeighborLimit)))
                 return CommandResult.TooManyNeighbors;
 
             int neighborAccess = definition.AllowsFriendlyPassage ? 0 : RequiredAccess(otherKind);
@@ -204,7 +204,7 @@ public sealed partial class UnitWorld
         return count;
     }
 
-    private bool AtNeighborLimit(Building building, int limit)
+    private bool AtWallNeighborLimit(Building building, int limit)
     {
         int size = building.Definition.Size;
         Span<int> seen = stackalloc int[limit];
@@ -214,7 +214,7 @@ public sealed partial class UnitWorld
         {
             int id = _map.BuildingAt(building.Origin + new Vector2I(x, y));
             if (id == 0 || id == building.Id || seen[..count].Contains(id) ||
-                _buildings[id].Definition.Kind != building.Definition.Kind) continue;
+                !_buildings[id].Definition.IsWall) continue;
             seen[count++] = id;
             if (count == limit) return true;
         }
@@ -226,7 +226,7 @@ public sealed partial class UnitWorld
         // The new tile can be either the center or the last arm of a cross.
         bool Wall(Vector2I cell) => cell == origin ||
             (_buildings.TryGetValue(_map.BuildingAt(cell), out var building) &&
-             building.Definition.Kind == BuildingKind.Wall);
+             building.Definition.IsWall);
 
         bool Enclosed(Vector2I cell) => Wall(cell) &&
             Wall(cell + Vector2I.Left) && Wall(cell + Vector2I.Right) &&
@@ -283,6 +283,17 @@ public sealed partial class UnitWorld
         return next;
     }
 
+    internal CommandResult CheckManagement(int player, Building building, BuildAction action)
+    {
+        if (building.OwnerId != player) return CommandResult.Forbidden;
+        if (building.Id == BaseId || building.Id == SecondBaseId) return CommandResult.Forbidden;
+        if (building.Infected) return CommandResult.Infected;
+        if (action == BuildAction.Demolish && building.Complete &&
+            building.Definition.Kind is BuildingKind.StoneWorkshop or BuildingKind.Foundry) return CommandResult.Forbidden;
+        if (building.Upgrading) return CommandResult.Upgrading;
+        return CommandResult.Success;
+    }
+
     private CommandResult ApplyBuild(BuildCommand command)
     {
         int player = command.PlayerId;
@@ -313,12 +324,8 @@ public sealed partial class UnitWorld
 
         // Target an instance, so a delayed order cannot affect its replacement.
         if (!_buildings.TryGetValue(command.BuildingId, out var building)) return CommandResult.Invalid;
-        if (building.OwnerId != player) return CommandResult.Forbidden;
-        if (building.Id == BaseId || building.Id == SecondBaseId) return CommandResult.Forbidden;
-        if (building.Infected) return CommandResult.Infected;
-        if (command.Action == BuildAction.Demolish && building.Complete &&
-            building.Definition.Kind is BuildingKind.StoneWorkshop or BuildingKind.Foundry) return CommandResult.Forbidden;
-        if (building.Upgrading) return CommandResult.Upgrading;
+        var permission = CheckManagement(player, building, command.Action);
+        if (permission != CommandResult.Success) return permission;
         switch (command.Action)
         {
             case BuildAction.Pause when !building.Complete && !building.Paused:

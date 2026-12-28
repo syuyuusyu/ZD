@@ -141,6 +141,19 @@ public partial class TuningTests : Node
             await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
 
             game = Open();
+            Edit("MaxHealth", "225");
+            Click("PowerGrid");
+            Edit("HeadquartersRadius", "13");
+            Edit("RelayRadius", "7");
+            Check(game.World == null && game.Orders == null, "Editing the camp setup started a match");
+            Click("BuildingEconomy");
+            Check(game.World.Tick == 0 && game.World.Rules.PowerGrid == new PowerGridRules(13, 7) &&
+                game.World.Units.Values.Single(u => u.Definition.Type == UnitType.Soldier).Health == 225,
+                "Camp startup ignored the edited roster or power grid");
+            game.QueueFree();
+            await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+
+            game = Open();
             using var host = LanSession.Host(0, UnitRules.Default.WithPowerGrid(new(15, 11)), economy: true);
             Click("Lan");
             var room = game.GetChildren().OfType<LanMenu>().Single();
@@ -155,8 +168,8 @@ public partial class TuningTests : Node
             }
             Check(game.World?.Rules.For(UnitType.Soldier).MaxHealth == 120 && game.World.EconomyEnabled &&
                 game.World.Rules.PowerGrid == new PowerGridRules(15, 11) &&
-                UnitRuleFile.Load(path, out _).PowerGrid == new PowerGridRules(15, 6) &&
-                UnitRuleFile.Load(path, out _).For(UnitType.Soldier).MaxHealth == 201 &&
+                UnitRuleFile.Load(path, out _).PowerGrid == new PowerGridRules(13, 7) &&
+                UnitRuleFile.Load(path, out _).For(UnitType.Soldier).MaxHealth == 225 &&
                 !game.GetChildren().OfType<UnitTuningMenu>().Any(), "Host rules replaced local profile or editor remained live");
             game.QueueFree();
             GD.Print("ZD_TUNING_OK");
