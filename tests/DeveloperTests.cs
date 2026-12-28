@@ -16,6 +16,9 @@ public partial class DeveloperTests : Node
             TestFreeBuild();
             TestPanelAndQuickSave();
             TestDeveloperSaveRoundTrip();
+            TestDeveloperBasePassage();
+            TestDeveloperRetaliation();
+            TestTrialOutageResume();
             TestCombatResume();
             TestRejectedDeveloperState();
             GD.Print("ZD_DEVELOPER_OK");
@@ -335,6 +338,123 @@ public partial class DeveloperTests : Node
         }
         Check(loaded.SaveDeveloperState().SequenceEqual(world.SaveDeveloperState()),
             "Combat diverged after loading an active wave");
+    }
+
+    private static void TestDeveloperBasePassage()
+    {
+        var world = NewDeveloperWorld();
+        world.SetFreeBuild(true);
+        world.SetInstantProduction(true);
+        CommandResult? lastBuild = null;
+        world.BuildResolved += (_, result) => lastBuild = result;
+        foreach (int y in new[] { 61, 63 })
+        foreach (int x in new[] { 61, 63, 65 })
+        {
+            lastBuild = null;
+            Place(world, BuildingKind.Tent, new(x, y));
+            Check(lastBuild == CommandResult.Success, $"Tent ({x},{y}) failed: {lastBuild}");
+        }
+        var thirdRow = new Vector2I(61, 65);
+        var preview = world.CheckPlacement(1, BuildingKind.Tent, thirdRow);
+        Place(world, BuildingKind.Tent, thirdRow);
+        Check(preview == CommandResult.TentTooDeep && lastBuild == preview && world.Buildings.Count == 7,
+            $"Third row at {thirdRow}: preview={preview}, order={lastBuild}");
+
+        // The double row and HQ leave one open column at x=67.
+        var ranger = world.Units.Values.Where(u => u.Definition.Type == UnitType.Ranger).MinBy(u => u.Id);
+        var goal = new Vector2(67.5f, 59.5f);
+        world.Enqueue(new MoveCommand(1, ++_sequence, [ranger.Id], goal));
+        int issued = world.Tick + 1;
+        bool passedLane = false;
+        while (world.Tick < issued + 200 && ranger.Position.DistanceTo(goal) > 0.5f)
+        {
+            world.Step();
+            passedLane |= (Vector2I)ranger.Position == new Vector2I(67, 62);
+        }
+        Check(passedLane && ranger.Position.DistanceTo(goal) <= 0.5f,
+            $"Ranger failed to pass through (67,62), ended at {ranger.Position}");
+        GD.Print($"ZD_PLAYTEST_ROUTE third={thirdRow}:{lastBuild} unit={ranger.Id} via=(67,62) goal={goal} " +
+            $"issued={issued} arrived={world.Tick}");
+    }
+
+    private static void TestDeveloperRetaliation()
+    {
+        var world = NewDeveloperWorld();
+        var shooter = world.Units.Values.Where(u => u.Definition.Type == UnitType.Ranger).MinBy(u => u.Id);
+        var goal = new Vector2(80.5f, 80.5f);
+        world.Enqueue(new MoveCommand(1, ++_sequence, [shooter.Id], goal));
+        while (world.Tick < 200 && shooter.Position.DistanceTo(goal) > 0.5f) world.Step();
+        Check(shooter.Position.DistanceTo(goal) <= 0.5f, $"Ranger did not reach {goal}");
+        world.Enqueue(new StopCommand(1, ++_sequence, [shooter.Id]));
+        world.Step();
+        Check(world.SpawnDeveloperZombies(UnitType.Chubby, 1, new(84, 80)) == 1 && world.AssaultCount == 0,
+            "Hand-placed Chubby should be a wandering zombie");
+        var zombie = world.Units.Values.Single(u => u.IsZombie);
+        var origin = zombie.Position;
+        Check(origin.DistanceTo(shooter.Position) > 3, "Chubby started within normal acquisition range");
+        world.Step();
+        int hit = world.Tick;
+        Check(world.Events.Any(e => e.Kind == CombatEventKind.Damage && e.SourceId == shooter.Id && e.TargetId == zombie.Id)
+            && zombie.AggroSourceId == shooter.Id && zombie.TargetId == shooter.Id && zombie.AggroUntilTick == hit + 60,
+            $"Chubby did not target the ranger on hit at tick {hit}");
+
+        // Retreat without shooting again. The original deadline must not move.
+        world.Enqueue(new MoveCommand(1, ++_sequence, [shooter.Id], new(66.5f, 80.5f), Kind: UnitOrderKind.ForceMove));
+        world.Step();
+        Check(zombie.Position.X < origin.X, $"Chubby did not advance on tick {world.Tick}");
+        while (world.Tick < hit + 59)
+        {
+            world.Step();
+            Check(zombie.TargetId == shooter.Id && zombie.AggroUntilTick == hit + 60,
+                $"Retaliation ended early or was refreshed at tick {world.Tick}");
+        }
+        world.Step();
+        Check(zombie.AggroSourceId == 0 && zombie.TargetId != shooter.Id,
+            $"Chubby still targeted the distant ranger at tick {world.Tick}");
+        GD.Print($"ZD_PLAYTEST_RETALIATION spawn={origin} hit={hit} moved={hit + 1} expired={world.Tick}");
+    }
+
+    private static void TestTrialOutageResume()
+    {
+        var world = NewDeveloperWorld();
+        EconomyMatch.Watch(world);
+        world.SetFreeBuild(true);
+        world.SetInstantProduction(true);
+        var relay = new Vector2I(70, 73);
+        Place(world, BuildingKind.Relay, relay);
+        Place(world, BuildingKind.Barracks, new(69, 76));
+        Place(world, BuildingKind.Tent, new(65, 76));
+        world.SetInstantProduction(false);
+        int Id(BuildingKind kind) => world.Buildings.Values.Single(b => b.Definition.Kind == kind).Id;
+        int relayId = Id(BuildingKind.Relay), homeId = Id(BuildingKind.Tent), barracksId = Id(BuildingKind.Barracks);
+        world.Enqueue(new ProductionCommand(1, ++_sequence, homeId, ProductionAction.Upgrade));
+        world.Enqueue(new ProductionCommand(1, ++_sequence, barracksId, ProductionAction.Queue, Product.Ranger));
+        Place(world, BuildingKind.Tent, new(73, 76));
+        for (int i = 1; i < 136; i++) world.Step();
+        world.Enqueue(new BuildCommand(1, ++_sequence, BuildAction.Demolish, BuildingId: relayId));
+        world.Step();
+
+        // Reopen the outage from an in-memory quicksave without touching the player's slot.
+        var restored = UnitWorld.LoadDeveloperState(world.SaveDeveloperState(), out var map);
+        EconomyMatch.Watch(restored);
+        var site = restored.Buildings[map.BuildingAt(new(73, 76))];
+        var home = restored.Buildings[homeId];
+        var barracks = restored.Buildings[barracksId];
+        Check(!site.Powered && !site.Paused && !home.Powered && !barracks.Powered,
+            "Restoring the outage lost the distinction between power loss and manual pause");
+        Place(restored, BuildingKind.Relay, relay);
+        for (int i = 1; i < EconomyRules.Building(BuildingKind.Relay).Definition.BuildTicks - 1; i++)
+            restored.Step();
+        Check((site.ProgressTicks, home.UpgradeTicks, barracks.WorkTicks) == (136, 136, 136),
+            "Work advanced before the replacement relay was complete");
+        // The grid is rebuilt after construction, before production in the same tick.
+        restored.Step();
+        Check(site.Powered && home.Powered && barracks.Powered &&
+            (site.ProgressTicks, home.UpgradeTicks, barracks.WorkTicks) == (136, 136, 137),
+            "Relay completion did not restore production in the expected phase");
+        restored.Step();
+        Check((site.ProgressTicks, home.UpgradeTicks, barracks.WorkTicks) == (137, 137, 138),
+            "Construction or upgrade did not resume on the next tick");
     }
 
     private static void TestRejectedDeveloperState()

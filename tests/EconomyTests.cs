@@ -19,6 +19,9 @@ public partial class EconomyTests : Node
             TestEnergyLimit();
             TestSameStepDeductionAndRefunds();
             TestFixedProductionAndSnapshotResume();
+            TestOpeningPace(OpeningDefense.Stay);
+            TestOpeningPace(OpeningDefense.Deploy);
+            TestOpeningPace(OpeningDefense.Reinforce);
             TestDefaultGridTraining();
             TestProductionQueueAndSnapshotResume();
             TestInfectionPausesAndDisinfectsQueue();
@@ -206,6 +209,99 @@ public partial class EconomyTests : Node
         Advance(replica, 3 * EconomyRules.Period);
         Check(source.Economy(1) == replica.Economy(1) && source.Economy(1).Gold == 872,
             "Repeated global-period production or restored continuation diverged");
+    }
+
+    private enum OpeningDefense { Stay, Deploy, Reinforce }
+
+    // Follow the documented solo opening. Order each next step as soon as the
+    // previous delivery is available, without touching stock, tech or timers.
+    private static void TestOpeningPace(OpeningDefense defense)
+    {
+        var map = new TestMap();
+        var world = new UnitWorld(map);
+        world.StartEconomy();
+        EconomyMatch.Watch(world);
+        int seq = 0;
+        void Build(BuildingKind kind, int x, int y) =>
+            world.Enqueue(new BuildCommand(1, ++seq, BuildAction.Place, kind, new(x, y)));
+        int Until(Func<bool> done, string milestone)
+        {
+            int limit = world.Tick + 6 * EconomyRules.Period;
+            while (!done() && world.Tick < limit && !world.MatchFinished) world.Step();
+            Check(done(), $"Opening stalled at {milestone}, tick {world.Tick}: {world.Economy(1)}");
+            return world.Tick;
+        }
+
+        Check(!world.DeveloperEnabled && world.Rules.PowerGrid == new PowerGridRules(12, 8),
+            "Opening must use the default single-player economy");
+        foreach (int x in new[] { 61, 63, 65 }) Build(BuildingKind.Tent, x, 61);
+        Advance(world, 2 * EconomyRules.Period);
+        Build(BuildingKind.Sawmill, 59, 57);
+        Build(BuildingKind.Hunter, 65, 58);
+        int firstWood = Until(() => world.Economy(1).Wood > EconomyRules.Initial.Wood, "first wood");
+        Check(world.Economy(1).Wood == 26, "First delivery should add six wood");
+        int quarryOrder = Until(() => world.Economy(1).Wood >= 30, "quarry materials");
+        Build(BuildingKind.Quarry, 63, 55);
+        foreach (int x in new[] { 61, 63, 65 }) Build(BuildingKind.Tent, x, 63);
+        int firstOre = Until(() => world.Economy(1).Stone > 0, "first ore");
+        Check(world.Economy(1) is { Stone: 4, Iron: 3 }, "First mixed ore delivery changed");
+        int barracksOrder = Until(() => world.Economy(1).Stone >= 20, "barracks materials");
+        var site = new Vector2I(70, 70);
+        Build(BuildingKind.Barracks, site.X, site.Y);
+        int trainingOrder = Until(() => world.Buildings.TryGetValue(map.BuildingAt(site), out var b) &&
+            b.Complete, "barracks");
+        int barracksId = map.BuildingAt(site);
+        world.Enqueue(new ProductionCommand(1, ++seq, barracksId, ProductionAction.Queue, Product.Ranger));
+        int recruit = Until(() => world.Units.Count == 6, "first recruit");
+        Check(world.Units.Values.Count(u => u.Definition.Type == UnitType.Ranger) == 5 &&
+            world.Economy(1).Workers == 0 &&
+            world.CheckProduction(1, barracksId, ProductionAction.Queue, Product.Ranger) == CommandResult.NoWorkers,
+            "First ranger did not use the last available worker");
+        var milestones = (firstWood, quarryOrder, firstOre, barracksOrder, trainingOrder, recruit);
+        Check(milestones == (2320, 2920, 4040, 6440, 7240, 7600), $"Opening milestone ticks changed: {milestones}");
+        if (defense == OpeningDefense.Stay)
+            GD.Print($"ZD_OPENING_PACE wood={firstWood} quarryOrder={quarryOrder} ore={firstOre} " +
+                $"barracksOrder={barracksOrder} trainingOrder={trainingOrder} recruit={recruit}");
+
+        if (defense == OpeningDefense.Reinforce)
+        {
+            Build(BuildingKind.Hunter, 74, 61);
+            Build(BuildingKind.Hunter, 74, 71);
+            Build(BuildingKind.Hunter, 61, 69);
+            for (int x = 64; x <= 68; x++) Build(BuildingKind.Wall, x, 57);
+            Advance(world, EconomyRules.Building(BuildingKind.Hunter).Definition.BuildTicks);
+            Build(BuildingKind.Tent, 62, 58);
+            Build(BuildingKind.Tent, 65, 71);
+            Build(BuildingKind.Tent, 67, 71);
+            Advance(world, EconomyRules.Building(BuildingKind.Tent).Definition.BuildTicks);
+            for (int i = 0; i < 6; i++)
+            {
+                world.Enqueue(new ProductionCommand(1, ++seq, barracksId, ProductionAction.Queue, Product.Soldier));
+                Advance(world, EconomyRules.Item(Product.Soldier).Ticks);
+            }
+            Check(world.Units.Count == 12, "Barracks failed to deliver six more soldiers");
+        }
+        if (defense != OpeningDefense.Stay)
+        {
+            int[] guards = world.Units.Keys.Order().ToArray();
+            world.Enqueue(new MoveCommand(1, ++seq, guards, new(67.5f, 58.5f), Kind: UnitOrderKind.ForceMove));
+            if (defense == OpeningDefense.Reinforce) Advance(world, 10 * UnitWorld.TicksPerSecond);
+        }
+        Check(world.Phase == DefensePhase.Preparing && world.Wave == 1 && world.TotalSpawned == 0,
+            "Economy opening started an automatic wave");
+        world.RequestWave();
+        world.Step();
+        int started = world.Tick;
+        Check(world.Phase == DefensePhase.Fighting && world.Wave == 1 && world.TotalSpawned == 50,
+            "Manual first wave did not start on the next tick");
+
+        // Report the early-wave losses without requiring future balance changes to preserve them.
+        Until(() => world.Phase != DefensePhase.Fighting, "wave one resolution");
+        GD.Print($"ZD_OPENING_WAVE defense={defense} start={started} phase={world.Phase} tick={world.Tick} " +
+            $"hq={world.BaseHealth} guards={world.Units.Count - world.ZombieCount} remaining={world.AssaultCount}");
+        if (defense == OpeningDefense.Reinforce)
+            Check(world.Wave == 2 && world.Phase == DefensePhase.Preparing && world.BaseHealth > 0,
+                "The reinforced default-grid opening no longer holds wave one");
     }
 
     private static void TestDefaultGridTraining()

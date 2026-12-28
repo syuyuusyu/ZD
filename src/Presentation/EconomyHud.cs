@@ -287,13 +287,12 @@ public partial class MapHud
 
     private string PreparationHint()
     {
+        bool first = _wave == 1 && _seconds == 0;
+        string timing = first ? "首波待命" : $"下一波准备 {_seconds}s";
+        string wave = $"{timing} · {WaveFront}来袭 × {_waveSize}";
+        if (LocalPlayer == 0) return wave + (first ? " · Enter 开战" : " · Enter 提前开战");
         string ready = $"P1 {((_readyMask & 1) != 0 ? "已确认" : "未确认")} · P2 {((_readyMask & 2) != 0 ? "已确认" : "未确认")}";
-        if (LocalPlayer == 0) return _wave == 1 && _seconds == 0
-            ? "首波待命 · Enter 开战"
-            : $"下一波准备 {_seconds}s · Enter 提前开战";
-        return _wave == 1 && _seconds == 0
-            ? $"首波待命 · {ready} · Enter 确认开战"
-            : $"下一波准备 {_seconds}s · {ready} · Enter 确认开战";
+        return $"{wave} · {ready} · Enter 确认开战";
     }
 
     private void DrawResourcePanel(Vector2 size)
@@ -301,7 +300,9 @@ public partial class MapHud
         float panelWidth = Mathf.Min(size.X - 36, 1116);
         float x = (size.X - panelWidth) / 2;
         DrawRect(new Rect2(x, 16, panelWidth, 86), _ink);
-        Text(x + 16, 40, $"营地经济   P{_economyPlayer}", _lime, 16);
+        Text(x + 16, 40, $"营地经济  P{_economyPlayer}", _lime, 15);
+        int elapsed = _economyWorld.Tick / UnitWorld.TicksPerSecond;
+        Text(x + 112, 40, $"{elapsed / 60:00}:{elapsed % 60:00}", _white, 12);
         string baseStatus = LocalPlayer == 0 ? $"基地 {_health}" : $"P1/P2 {_health}/{_secondHealth}";
         string waveStatus = _phase == DefensePhase.Preparing
             ? _wave == 1 && _seconds == 0 ? "首波待命" : $"准备 {_seconds}s"
@@ -352,9 +353,11 @@ public partial class MapHud
         var kind = b.Definition.Kind;
         var rule = EconomyRules.Building(kind);
         var cost = _economyWorld.PlacementCost(b.OwnerId, rule, b.Origin);
-        string state = b.Infected ? "感染停产" : !b.Powered ? b.Complete ? "断电" : "断电停工" :
+        bool stopped = b.Infected || !b.Powered || b.Paused;
+        string state = b.Infected ? b.Powered ? "感染停产" : "感染停产 · 断电" :
+            !b.Powered ? b.Complete ? "断电" : "断电停工" :
             b.Complete ? "运行中" : b.Clearing ? b.Paused ? "让位暂停" : "部队让位" : b.Paused ? "施工暂停" : "施工中";
-        Text(x + 14, y + 24, $"{EconomyBuildingName(kind)}   {state}", b.Infected ? Warning : _lime, 16);
+        Text(x + 14, y + 24, $"{EconomyBuildingName(kind)}   {state}", stopped ? Warning : _lime, 16);
         if (kind is BuildingKind.Headquarters or BuildingKind.Relay)
             Text(x + width - 145, y + 24, $"供电半径 {_economyWorld.Rules.PowerGrid.Radius(kind)}", _muted, 11);
         if (kind == BuildingKind.Warehouse)
@@ -366,7 +369,7 @@ public partial class MapHud
             string harvest = effective == default ? kind == BuildingKind.OilPlatform ? "净产油 0" : kind == BuildingKind.Sawmill ? "净产木 0" : "食物 0" : HarvestLabel(effective);
             if (_economyWorld.HasWarehouseBonus(kind, b.Origin))
                 harvest += $" · 仓库+{EconomyRules.WarehouseBonusPercent}%";
-            Text(x + 245, y + 24, $"{status}  {harvest}", b.Infected ? _muted : _lime, 14);
+            Text(x + 245, y + 24, $"{status}  {harvest}", stopped ? _muted : _lime, 14);
         }
         if (EconomyRules.IsTimedCollector(kind) && b.Complete)
         {
@@ -380,7 +383,7 @@ public partial class MapHud
             int pct = b.Definition.BuildTicks == 0 ? 0 : 100 * b.ProgressTicks / b.Definition.BuildTicks;
             Text(x + 14, y + 48, $"进度 {pct}%   生命 {b.Health}/{b.Definition.MaxHealth}   防线 {rule.Defense}", _white, 12);
             DrawRect(new Rect2(x + 14, y + 59, 210, 6), new Color("344641"));
-            DrawRect(new Rect2(x + 14, y + 59, 210 * pct / 100f, 6), b.Paused ? Warning : _lime);
+            DrawRect(new Rect2(x + 14, y + 59, 210 * pct / 100f, 6), stopped ? Warning : _lime);
             Text(x + 14, y + 80, $"建造费 {PriceLabel(cost)}", _muted, 11);
             Text(x + 14, y + 98, ConstructionHint(b), b.Clearing || !b.Powered ? Warning : _muted, 11);
         }
@@ -397,9 +400,9 @@ public partial class MapHud
             if (kind == BuildingKind.Bank) yield = $"住宅税收 +{EconomyRules.BankBonusPercent}% · {BankRangeLabel()} · 重叠范围只计一次";
             if (kind is BuildingKind.StoneWorkshop or BuildingKind.Foundry) yield += " · 每人限一座，完工后不可拆除";
             if (kind == BuildingKind.PowerPlant) yield += $" · 每轮消耗 {EconomyRules.PowerPlantWood} 木";
-            string buildingStatus = EconomyRules.IsHousing(kind)
-                ? yield + (b.Infected ? " · 感染" : !b.Powered ? " · 断电" : "")
-                : b.Infected ? "建筑感染，产出暂停" : !b.Powered ? "已断电，恢复接网后继续运行" : yield;
+            string buildingStatus = b.Infected
+                ? b.Powered ? "防线被击穿 · 清除附近感染者后消毒复产" : "防线被击穿 · 清除附近感染者、消毒并恢复供电后复产"
+                : !b.Powered ? "电网断开 · 检查输电塔是否被毁或感染，接网后自动恢复" : yield;
             Text(x + 14, y + 64, buildingStatus,
                 b.Infected || !b.Powered ? Warning : _muted, 11);
             if (kind == BuildingKind.Market)
@@ -435,9 +438,9 @@ public partial class MapHud
                 int total = target.HasValue ? Math.Max(1, EconomyRules.Building(target.Value).Definition.BuildTicks) : 1;
                 int percent = Math.Clamp(100 * b.UpgradeTicks / total, 0, 100);
                 int seconds = (total - b.UpgradeTicks + UnitWorld.TicksPerSecond - 1) / UnitWorld.TicksPerSecond;
-                string phase = b.Infected || !b.Powered ? "暂停" : "升级";
+                string phase = stopped ? "升级暂停" : "升级";
                 Text(x + (EconomyRules.IsTimedCollector(kind) ? 156 : 14), y + 86,
-                    $"{phase} · {EconomyBuildingName(target.Value)} {percent}% · 剩余 {seconds} 秒", _lime, 11);
+                    $"{phase} · {EconomyBuildingName(target.Value)} {percent}% · 剩余 {seconds} 秒", stopped ? Warning : _lime, 11);
                 if (b.OwnerId == _economyPlayer)
                 {
                     if (b.Infected) DrawProductionButtons(x + 14, y + 102, 190, b);
@@ -453,13 +456,14 @@ public partial class MapHud
             var current = b.Jobs.Count == 0 ? null : EconomyRules.Item(b.Jobs[0]);
             int progress = current == null ? 0 : Math.Clamp(100 * b.WorkTicks / Math.Max(1, current.Ticks), 0, 100);
             string queue = b.Jobs.Count == 0 ? "队列空闲" : $"队列 {b.Jobs.Count}/{EconomyRules.QueueLimit}   {ProductName(b.Jobs[0])}   进度 {progress}%";
-            if (progress == 100 && !b.Infected && b.Powered) queue += " · 出口受阻";
+            bool blocked = current != null && (stopped || progress == 100);
+            if (blocked) queue += stopped ? " · 已暂停" : " · 出口受阻";
             if (kind is BuildingKind.Barracks or BuildingKind.Workshop or BuildingKind.StoneWorkshop or BuildingKind.Foundry or BuildingKind.EngineeringCenter)
-                Text(x + 14, y + 84, queue, _muted, 11);
+                Text(x + 14, y + 84, queue, blocked ? Warning : _muted, 11);
             if (current != null)
             {
                 DrawRect(new Rect2(x + 300, y + 78, 120, 6), new Color("344641"));
-                DrawRect(new Rect2(x + 300, y + 78, 120 * progress / 100f, 6), _lime);
+                DrawRect(new Rect2(x + 300, y + 78, 120 * progress / 100f, 6), blocked ? Warning : _lime);
             }
             if (b.OwnerId == _economyPlayer)
             {
@@ -547,9 +551,10 @@ public partial class MapHud
             bool learned = research && _economy.Unlocked(product);
             bool queued = research && building.Jobs.Contains(product);
             bool locked = (research || !_economyWorld.FreeBuild) && item.Requires is Product tech && !_economy.Unlocked(tech);
+            bool unavailable = locked || !building.Powered;
             var rect = new Rect2(x + i % columns * each, y + i / columns * 26, each - 4, research || heavy ? 23 : 36);
             _productionButtons.Add((rect, ProductionAction.Queue, product));
-            DrawRect(rect, learned || queued || locked ? new Color("273235") : new Color("304343"));
+            DrawRect(rect, learned || queued || unavailable ? new Color("273235") : new Color("304343"));
             float left = rect.Position.X + 5, top = rect.Position.Y;
             int seconds = item.Ticks / UnitWorld.TicksPerSecond;
             if (research)
@@ -557,20 +562,20 @@ public partial class MapHud
                 string state = learned ? "已完成" : queued ? "已排队" :
                     CapacityHint(item.Cost).Length > 0 ? $"{item.Cost.Gold}金 需扩仓" :
                     $"{item.Cost.Gold}金 {seconds}秒";
-                Text(left, top + 16, $"{ProductName(product)}  {state}", learned ? _lime : queued || locked ? _muted : _white, 9);
+                Text(left, top + 16, $"{ProductName(product)}  {state}", learned ? _lime : queued || unavailable ? _muted : _white, 9);
             }
             else if (_economyWorld.FreeBuild)
-                Text(left, top + 16, $"{ProductName(product)} · 免费训练", _lime, 10);
+                Text(left, top + 16, $"{ProductName(product)} · 免费训练", unavailable ? _muted : _lime, 10);
             else if (heavy)
             {
                 string state = locked ? "需研发" : CapacityHint(item.Cost).Length > 0 ? "需扩仓" : $"{seconds}秒";
                 Text(left, top + 16, $"{ProductName(product)} {state}   {PriceLabel(item.Cost)}  ·  油-{item.OilUpkeep}/轮",
-                    locked ? _muted : _white, 9);
+                    unavailable ? _muted : _white, 9);
             }
             else
             {
                 Text(left, top + 14, locked ? $"需 {ProductName(item.Requires.Value)}" : ProductName(product),
-                    locked ? _muted : _white, 10);
+                    unavailable ? _muted : _white, 10);
                 Text(left, top + 29, $"{PriceLabel(item.Cost)} · {seconds}秒", _muted, 9);
             }
         }

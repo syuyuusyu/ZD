@@ -499,6 +499,13 @@ public partial class MapHud : Node2D
         if (_phase is DefensePhase.Victory or DefensePhase.Defeat) DrawResult(size);
     }
 
+    private string WaveFront => (_wave, _camera.Projection.Isometric) switch
+    {
+        (1, true) => "右上", (2, true) => "右下", (3, true) => "左下", (4, true) => "右上、左下",
+        (1, false) => "上方", (2, false) => "右侧", (3, false) => "下方", (4, false) => "上下两侧",
+        _ => "四面"
+    };
+
     private void DrawDefense(Vector2 size)
     {
         float right = size.X - 18;
@@ -512,15 +519,9 @@ public partial class MapHud : Node2D
         DrawRect(new Rect2(33, 58, 220, 6), new Color("394b46"));
         DrawRect(new Rect2(33, 58, 220f * localHealth / max, 6), healthColor);
         bool prep = _phase == DefensePhase.Preparing;
-        string front = (_wave, _camera.Projection.Isometric) switch
-        {
-            (1, true) => "右上", (2, true) => "右下", (3, true) => "左下", (4, true) => "右上、左下",
-            (1, false) => "上方", (2, false) => "右侧", (3, false) => "下方", (4, false) => "上下两侧",
-            _ => "四面"
-        };
         DrawRect(new Rect2(middle - 209, 18, 418, LocalPlayer == 0 ? 60 : 82), _ink);
         Text(middle - 192, 43, $"第 {_wave} / 5 波", _white, 17);
-        Text(middle - 87, 43, $"{front}来袭   × {_waveSize}", Warning, 16);
+        Text(middle - 87, 43, $"{WaveFront}来袭   × {_waveSize}", Warning, 16);
         Text(middle + 110, 43, prep ? $"备战  {_seconds}s" : $"剩余 {_zombies}", prep ? _lime : Warning, 16);
         for (int i = 0; i < 5; i++)
             DrawRect(new Rect2(middle - 191 + i * 18, 58, 14, 5),

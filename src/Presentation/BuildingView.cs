@@ -116,9 +116,10 @@ public partial class BuildingView : Node2D
             if (!visible.HasPoint(_camera.Projection.ToWorld((Vector2)b.Origin +
                 Vector2.One * b.Definition.Size / 2))) continue;
             var corners = Footprint(b.Origin, b.Definition.Size);
+            bool constructionStopped = !b.Complete && (b.Paused || !b.Powered);
             if (b.Clearing)
             {
-                var reservation = b.Paused ? new Color("e3a465") : new Color("9bdd82");
+                var reservation = constructionStopped ? new Color("e3a465") : new Color("9bdd82");
                 Polygon(corners, new Color(reservation.R, reservation.G, reservation.B, 0.16f));
                 Outline(corners, new Color(reservation.R, reservation.G, reservation.B, 0.65f), 1.5f);
                 continue;
@@ -165,8 +166,8 @@ public partial class BuildingView : Node2D
                 DrawRect(new Rect2(pos, new Vector2(width, 5)), _ink);
                 float value = b.Complete ? (float)b.Health / b.Definition.MaxHealth : progress;
                 DrawRect(new Rect2(pos + Vector2.One, new Vector2((width - 2) * value, 3)),
-                    b.Paused ? new Color("e3a465") : new Color("9bdd82"));
-                if (b.Paused)
+                    constructionStopped ? new Color("e3a465") : new Color("9bdd82"));
+                if (constructionStopped)
                 {
                     DrawLine(pos + new Vector2(width + 3, 0), pos + new Vector2(width + 3, 5), _trim, 2);
                     DrawLine(pos + new Vector2(width + 7, 0), pos + new Vector2(width + 7, 5), _trim, 2);
