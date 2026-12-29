@@ -58,7 +58,7 @@ public partial class DeveloperOverlay : Node2D
             }
             if (_panel.ShowRange && unit.Weapon is { } weapon &&
                 (focused || (_orders.Selected.Count == 0 && _buildingId == 0 && ranges++ < 12)))
-                Range(position, weapon, color);
+                Range(position, weapon, color, _world.GarrisonBonus(unit));
 
             if (!unit.IsZombie) continue;
             if (_panel.ShowRoutes && (focused || routes++ < 80))
@@ -90,9 +90,9 @@ public partial class DeveloperOverlay : Node2D
         DrawCircle(to, 3, color);
     }
 
-    private void Range(Vector2 center, WeaponDefinition weapon, Color color)
+    private void Range(Vector2 center, WeaponDefinition weapon, Color color, int bonus = 0)
     {
-        Circle(center, weapon.AttackRange, color with { A = 0.7f }, 1.7f, _circle);
+        Circle(center, weapon.AttackRange + bonus, color with { A = 0.7f }, 1.7f, _circle);
         if (weapon.MinRange > 0) Circle(center, weapon.MinRange, new Color("ffce70"), 1, _circle);
     }
 

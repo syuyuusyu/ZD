@@ -58,6 +58,8 @@ public sealed class Unit
     public Vector2 PreviousPosition { get; private set; }
     public Vector2? Destination => Orders.TryPeek(out var order) ? order.Target : null;
     public UnitOrderKind? CurrentOrder => Orders.TryPeek(out var order) ? order.Kind : null;
+    public int GarrisonId { get; internal set; }
+    public bool Garrisoned { get; internal set; }
 
     public bool CanControl(int playerId) => !IsZombie && playerId > 0 && OwnerId == playerId;
 
@@ -223,6 +225,7 @@ public sealed partial class UnitWorld
             _index.Remove(unit, unit.Position);
             _exits.Remove(id);
             unit.Health = 0;
+            if (unit.GarrisonId != 0) LeaveGarrison(unit);
             if (unit.IsZombie) ZombieCount--;
             else if (EconomyEnabled) ChangeEconomyUnits(unit, -1);
             if (unit.Assailant) AssaultCount--;
@@ -251,6 +254,7 @@ public sealed partial class UnitWorld
             case MoveCommand move: Enqueue(move); break;
             case StopCommand stop: Enqueue(stop); break;
             case HoldCommand hold: Enqueue(hold); break;
+            case GarrisonCommand garrison: Enqueue(garrison); break;
             case BuildCommand build: Enqueue(build); break;
             case ProductionCommand production: Enqueue(production); break;
             case ReadyCommand ready: _commands.Enqueue(ready); break;
@@ -282,6 +286,7 @@ public sealed partial class UnitWorld
                     MoveCommand move when ApplyMove(move) => CommandResult.Success,
                     StopCommand stop when ApplyStop(stop) => CommandResult.Success,
                     HoldCommand hold when ApplyHold(hold) => CommandResult.Success,
+                    GarrisonCommand garrison => ApplyGarrison(garrison),
                     _ => CommandResult.Invalid
                 };
             }
@@ -320,6 +325,8 @@ public sealed partial class UnitWorld
                 if (unit.Route.TryPeek(out var waypoint)) next = Steer(unit, waypoint);
             }
             AdvanceUnit(unit, next);
+            if (unit.GarrisonId != 0 && !unit.Garrisoned && !unit.Destination.HasValue)
+                FinishGarrisonOrder(unit);
         }
 
         // Ordinary movement may open or occupy landing cells. Resolve competing
@@ -373,7 +380,7 @@ public sealed partial class UnitWorld
             _index.Query(from, spacing, _nearby);
             foreach (var other in _nearby)
             {
-                if (other == unit) continue;
+                if (other == unit || other.Garrisoned) continue;
                 var offset = other.Position - from;
                 if (offset.Dot(forward) <= 0) continue;
                 float pressure = 1 - offset.Length() / spacing;
@@ -402,14 +409,18 @@ public sealed partial class UnitWorld
         if (units.Count == 0)
             return false;
         var order = new UnitOrder(command.Kind, command.Target, units.Select(u => u.Id).ToArray());
-        foreach (var unit in units) unit.MoveTo(order, command.Append);
+        foreach (var unit in units)
+        {
+            if (unit.GarrisonId != 0) LeaveGarrison(unit);
+            unit.MoveTo(order, command.Append);
+        }
         return true;
     }
 
     private bool ApplyStop(StopCommand command)
     {
         var units = ControlledUnits(command.PlayerId, command.UnitIds);
-        foreach (var unit in units) unit.Stop();
+        foreach (var unit in units) StopWithoutLeavingTower(unit);
         return units.Count > 0;
     }
 
@@ -418,7 +429,7 @@ public sealed partial class UnitWorld
         var units = ControlledUnits(command.PlayerId, command.UnitIds);
         foreach (var unit in units)
         {
-            unit.Stop();
+            StopWithoutLeavingTower(unit);
             unit.Holding = true;
         }
         return units.Count > 0;
@@ -443,6 +454,11 @@ public sealed partial class UnitWorld
         if (order.Members.Length == 1)
         {
             var stop = grid.Clear(unit.Position, order.Target) ? order.Target : grid.ClosestReachable(unit.Position, order.Target);
+            if (unit.GarrisonId != 0 && stop != order.Target)
+            {
+                LeaveGarrison(unit);
+                return;
+            }
             unit.FormationCenter = unit.Slot = stop;
             _planner.Plan(unit, null);
             return;

@@ -202,28 +202,51 @@ public partial class BuildingView : Node2D
             }
             var kind = b.Definition.Kind;
             float progress = (float)b.ProgressTicks / b.Definition.BuildTicks;
-            if (b.Complete && _world.EconomyEnabled && b.Definition.IsWall)
+            if (b.Complete && b.Definition.IsWall)
                 DrawWall(corners, kind);
             else if (b.Complete && b.Definition.IsWatchtower)
                 DrawLookout(b, corners, clock);
             else if (b.Complete && b.Definition.IsGate)
                 GateStructure(b.Definition, gateCells, opening: AnimationsEnabled ? _seenBuildings[b.Id].Opening : 0);
-            else if (b.Complete && _world.EconomyEnabled && kind == BuildingKind.Tower)
+            else if (b.Complete && kind == BuildingKind.Tower)
                 DrawBallista(b, corners, clock);
-            else if (_isometric && b.Complete && !b.Definition.IsWall && kind != BuildingKind.Tower
-                && SpriteFor(kind) is { } sprite)
+            else if (!b.Definition.IsWall && !b.Definition.IsGate && !b.Definition.IsWatchtower &&
+                SpriteFor(kind) is { } sprite)
             {
-                // Keep the same clearance after housing and solar upgrades.
-                float scale = EconomyRules.IsHousing(kind) || kind is BuildingKind.Mill or BuildingKind.AdvancedMill
-                    ? 0.8f : 1f;
-                float margin = (1f - scale) / 2f;
-                var pad = scale == 1f ? corners : Inset(corners, margin, 1f - margin);
-                DrawSetTransform(new Vector2(3, 1) * b.Definition.Size * scale);
-                Polygon(pad, new Color("241a184d"));
-                DrawSetTransform(Vector2.Zero);
-                // The base's front tip is at bottom center.
-                Vector2 size = SpriteSize(kind, sprite);
-                DrawAnimatedSprite(b, sprite, new Rect2(pad[2] - new Vector2(size.X / 2, size.Y), size), detail, clock);
+                if (!b.Complete) Scaffold(corners, progress);
+                if (_isometric)
+                {
+                    // Keep the same clearance after housing and solar upgrades.
+                    float scale = EconomyRules.IsHousing(kind) || kind is BuildingKind.Mill or BuildingKind.AdvancedMill
+                        ? 0.8f : 1f;
+                    float margin = (1f - scale) / 2f;
+                    var pad = scale == 1f ? corners : Inset(corners, margin, 1f - margin);
+                    DrawSetTransform(new Vector2(3, 1) * b.Definition.Size * scale);
+                    Polygon(pad, new Color("241a184d"));
+                    DrawSetTransform(Vector2.Zero);
+                    // The base's front tip is at bottom center.
+                    Vector2 size = SpriteSize(kind, sprite);
+                    var rect = new Rect2(pad[2] - new Vector2(size.X / 2, size.Y), size);
+                    if (b.Complete) DrawAnimatedSprite(b, sprite, rect, detail, clock);
+                    else DrawConstructionSprite(sprite, rect, progress);
+                }
+                else
+                {
+                    var pad = Inset(corners, 0.06f, 0.94f);
+                    var rect = new Rect2(pad[0], pad[2] - pad[0]);
+                    if (!b.Complete) DrawConstructionSprite(sprite, rect, progress);
+                    else if (kind is BuildingKind.Mill or BuildingKind.AdvancedMill)
+                    {
+                        float angle = Mathf.Tau * (clock % Motions[kind].Period) / Motions[kind].Period;
+                        DrawSolarTop(b, At(pad, 0.5f, 0.5f), angle);
+                    }
+                    else
+                    {
+                        DrawTextureRect(sprite, new Rect2(rect.Position + new Vector2(2, 3), rect.Size), false,
+                            new Color("241a184d"));
+                        DrawTextureRect(sprite, rect, false);
+                    }
+                }
             }
             else
             {
@@ -252,6 +275,8 @@ public partial class BuildingView : Node2D
                 }
             }
 
+            if (!b.Complete || b.Upgrading)
+                DrawConstructionWork(corners, b.Upgrading ? b.UpgradeTicks : b.ProgressTicks, detail);
             if (AnimationsEnabled)
             {
                 if (!_isometric && MachineryRunning(b)) DrawRoofEffects(b, corners, clock);
@@ -1020,15 +1045,88 @@ public partial class BuildingView : Node2D
 
     private void Scaffold(Vector2[] c, float progress)
     {
-        Block(Inset(c, 0.1f, 0.9f), 3 + 9 * progress, _stone, _shade, _steel);
+        var basePad = Inset(c, 0.08f, 0.92f);
+        Block(basePad, 3 + 5 * progress, new Color("826044"), _shade, _steel);
+        Vector2 floor = Vector2.Up * Height(3 + 5 * progress);
+        for (int i = 1; i < 8; i++)
+        {
+            var a = At(basePad, i / 8f, 0) + floor;
+            var b = At(basePad, i / 8f, 1) + floor;
+            DrawLine(a, b, new Color("503728"), 1.8f);
+            DrawLine(a + Vector2.Right, b + Vector2.Right, new Color("c49a69"), 0.8f);
+        }
         var frame = Inset(c, 0.16f, 0.84f);
-        Vector2 lift = Vector2.Up * Height(12 + 12 * progress);
+        int stage = Mathf.Clamp((int)(progress * 4), 0, 3);
+        Vector2 lift = Vector2.Up * Height(12 + 48 * progress);
         for (int i = 0; i < 4; i++)
         {
             DrawLine(frame[i], frame[i] + lift, _ink, 4, true);
             DrawLine(frame[i], frame[i] + lift, _trim, 2, true);
-            DrawLine(frame[i] + lift, frame[(i + 1) % 4] + lift, _trim, 2, true);
+            if (i <= stage) DrawLine(frame[i] + lift, frame[(i + 1) % 4] + lift, _trim, 2, true);
         }
-        DrawLine(frame[2], frame[3] + lift, _trim, 1.5f, true);
+        if (stage >= 1) DrawLine(frame[2], frame[3] + lift, _trim, 1.5f, true);
+    }
+
+    private void DrawConstructionSprite(Texture2D sprite, Rect2 rect, float progress)
+    {
+        // The foundation is laid first. Reveal the sprite upward from its base.
+        float visible = Mathf.Clamp((progress - 0.08f) / 0.92f, 0, 1);
+        if (visible <= 0) return;
+        float sourceHeight = sprite.GetHeight() * visible;
+        var source = new Rect2(0, sprite.GetHeight() - sourceHeight, sprite.GetWidth(), sourceHeight);
+        var destination = new Rect2(rect.Position + Vector2.Down * (rect.Size.Y * (1 - visible)),
+            new Vector2(rect.Size.X, rect.Size.Y * visible));
+        DrawTextureRectRegion(sprite, destination, source, new Color(1, 1, 1, 0.94f));
+        // Timber working platform at the growing edge of the wall.
+        if (visible is < 0.12f or > 0.91f) return;
+        float width = rect.Size.X * (visible > 0.65f ? 0.64f : 0.84f);
+        Vector2 left = destination.Position + Vector2.Right * ((rect.Size.X - width) * 0.5f);
+        DrawRect(new Rect2(left - Vector2.One, new Vector2(width + 2, 5)), new Color("51351e"));
+        DrawRect(new Rect2(left, new Vector2(width, 2)), new Color("d79f59"));
+        for (float x = 3; x < width; x += 15)
+        {
+            var post = left + Vector2.Right * x;
+            DrawLine(post + Vector2.Down * 4, post + Vector2.Up * 6, _ink, 2);
+            DrawCircle(post, 0.9f, _trim);
+        }
+        DrawLine(left + Vector2.Up * 5, left + new Vector2(width, -5), _trim, 1.2f);
+    }
+
+    private void DrawConstructionWork(Vector2[] corners, int progressTick, bool detail)
+    {
+        if (!detail) return;
+        float hookPhase = 0.5f - 0.5f * Mathf.Cos(progressTick * Mathf.Tau / 36);
+        Vector2 basePoint = At(corners, 0.15f, 0.65f);
+        Vector2 jib = basePoint + Vector2.Up * (_isometric ? 60 : 24);
+        Vector2 anchor = jib + Vector2.Right * 21;
+        DrawLine(basePoint, jib, _ink, 4, true);
+        DrawLine(jib, anchor, _trim, 3, true);
+        DrawLine(jib + Vector2.Down * 10, anchor, _trim, 1.6f, true);
+        Vector2 hook = anchor + Vector2.Down * (5 + (_isometric ? 32 : 12) * hookPhase);
+        DrawLine(anchor, hook, _ink, 1.4f, true);
+        DrawLine(hook, hook + new Vector2(4, 2), _trim, 2.4f, true);
+        DrawLine(hook + new Vector2(4, 2), hook + new Vector2(5, -2), _trim, 1.8f, true);
+
+        Vector2 feet = At(corners, 0.78f, 0.76f) + Vector2.Up * Height(3);
+        Vector2 head = feet + Vector2.Up * 10;
+        DrawLine(feet, head, _ink, 4, true);
+        DrawCircle(head + Vector2.Up * 4, 3.2f, new Color("d6a15e"));
+        int swing = progressTick % 12;
+        float hammerY = swing < 8 ? 2 - swing : -5 + Mathf.Min(7, (swing - 7) * 3.5f);
+        Vector2 hand = head + new Vector2(-2, -1);
+        Vector2 hammer = hand + new Vector2(-5, hammerY);
+        DrawLine(hand, hammer, _ink, 2.1f, true);
+        DrawLine(feet + new Vector2(-1, -2), feet + new Vector2(-5, 1), _ink, 2, true);
+        DrawLine(feet + new Vector2(1, -2), feet + new Vector2(4, 1), _ink, 2, true);
+        DrawLine(hammer + new Vector2(-3, 0), hammer + new Vector2(3, 0), _steel, 3.2f, true);
+        if (swing is >= 9 and <= 11)
+        {
+            for (int i = -1; i <= 1; i++)
+            {
+                Vector2 spark = hammer + new Vector2(i * 3, 1);
+                Vector2 end = spark + new Vector2(i * 3, -3 - (swing - 9));
+                DrawLine(spark, end, _trim, 1.4f, true);
+            }
+        }
     }
 }

@@ -63,6 +63,8 @@ public partial class UnitView : Node2D
         public readonly WeaponDefinition Weapon = weapon;
         public readonly float Duration = duration;
         public UnitType Shooter;
+        public int TowerSlot = -1;
+        public bool Ballista;
     }
 
     // Called after each simulation step, including when several steps occur in one frame.
@@ -87,7 +89,7 @@ public partial class UnitView : Node2D
             if (e.Kind == CombatEventKind.Noise && (e.Sequence & 7) != 0) continue;
             float duration = e.Kind switch
             {
-                CombatEventKind.Shot => 0.18f,
+                CombatEventKind.Shot => 0.25f,
                 CombatEventKind.Damage => 0.28f,
                 CombatEventKind.Death => 0.75f,
                 CombatEventKind.Noise => 0.45f,
@@ -99,11 +101,13 @@ public partial class UnitView : Node2D
             // Bound presentation work during simultaneous combat.
             WeaponDefinition weapon = null;
             UnitType shooter = default;
+            int slot = -1;
             // A killing shot can clear TargetId before the frame is drawn.
             if (e.Kind == CombatEventKind.Shot && _world.Units.TryGetValue(e.SourceId, out var source))
             {
                 weapon = source.Weapon;
                 shooter = source.Definition.Type;
+                if (source.Garrisoned) slot = _world.GarrisonSlot(source);
                 _poses.TryGetValue(e.SourceId, out var pose);
                 pose.Type = source.Definition.Type;
                 pose.Direction = e.To - e.From;
@@ -128,7 +132,12 @@ public partial class UnitView : Node2D
                 continue;
             }
             if (duration > 0 && _effects.Count < 512)
-                _effects.Add(new Effect(e, weapon, duration) { Shooter = shooter });
+                _effects.Add(new Effect(e, weapon, duration)
+                {
+                    Shooter = shooter, TowerSlot = slot,
+                    Ballista = e.Kind == CombatEventKind.Shot && shooter == 0 &&
+                        _world.Buildings.ContainsKey(e.SourceId)
+                });
         }
         // Developer removals can bypass combat events.
         if (_poses.Count > _world.Units.Count + 64)
@@ -171,6 +180,14 @@ public partial class UnitView : Node2D
     {
         return projection.ToWorld(unit.PreviousPosition.Lerp(unit.Position, fraction));
     }
+
+    private static Vector2 DeckOffset(int slot, MapProjection projection) =>
+        new((slot % 2 == 0 ? -1 : 1) * (projection.Isometric ? 12 : 10),
+            (projection.Isometric ? -60 : -5) + (slot / 2) * 16);
+
+    internal static Vector2 DisplayFeet(UnitWorld world, Unit unit, MapProjection projection) =>
+        unit.Garrisoned ? projection.ToWorld(unit.Position) + DeckOffset(world.GarrisonSlot(unit), projection)
+            : Feet(unit, projection);
 
     public override void _Process(double delta)
     {
@@ -239,7 +256,7 @@ public partial class UnitView : Node2D
         _actors.Clear();
         foreach (var unit in _world.Units.Values)
         {
-            var feet = Feet(unit, projection, fraction);
+            var feet = unit.Garrisoned ? DisplayFeet(_world, unit, projection) : Feet(unit, projection, fraction);
             if (viewport.HasPoint(feet)) VisibleCount++;
             if (!visible.HasPoint(feet)) continue;
             if (Detail == DetailMode.Placeholder)
@@ -338,6 +355,13 @@ public partial class UnitView : Node2D
         bool locomotion = frame < 2 || UnitArt.IsMoving(frame);
         pose.Facing = UnitArt.FacingFor(screenDirection, pose.Facing, locomotion && unit.State != ZombieState.Attack);
         _poses[unit.Id] = pose;
+        // Recoil and the short forward melee lunge follow the same tick as
+        // the impact pose. Leave the feet used by selection and movement alone.
+        if (frame is 7 or 11 or 17 or 20)
+        {
+            float push = unit.IsZombie || pose.Punch || unit.Definition.Type == UnitType.Mutant ? 4f : -3f;
+            feet += screenDirection.Normalized() * (frame is 17 or 20 ? push * 0.4f : push);
+        }
         Color tint = unit.IsZombie && !unit.Assailant ? new Color(1, 0.93f, 0.96f) : Colors.White;
         if (tick < pose.HurtUntil && locomotion) frame = 8;
         DrawPose(feet, unit.Id, pose, frame, tint, !dense && unit.IsZombie && unit.State != ZombieState.Vaulting);
@@ -403,24 +427,54 @@ public partial class UnitView : Node2D
                     var weapon = effect.Weapon;
                     var facing = UnitArt.FacingFor(to - from, UnitArt.Facing.Right, false);
                     var offset = UnitArt.Muzzle(effect.Shooter, facing);
-                    var shotFrom = from + offset;
+                    if (effect.TowerSlot >= 0) from += DeckOffset(effect.TowerSlot, projection);
+                    var shotFrom = effect.Ballista
+                        ? from + Vector2.Up * (projection.Isometric ? 63 : 2) + (to - from).Normalized() * 21
+                        : from + offset;
                     var shotTo = to + Vector2.Up * 9;
+                    var axis = (shotTo - shotFrom).Normalized();
+                    float age = 1 - life;
                     if (weapon?.Shape == AttackShape.Cone)
                     {
                         DrawAttackArc(projection, e.From, e.To, weapon.Radius, weapon.ArcDegrees, life, _flame,
                             effect.Shooter == UnitType.Flamer ? shotFrom : from + Vector2.Up * 12);
+                        if (effect.Shooter == UnitType.Flamer)
+                        {
+                            for (int n = -1; n <= 1; n++)
+                            {
+                                var jet = (shotTo - shotFrom).Rotated(n * 0.18f);
+                                DrawLine(shotFrom, shotFrom + jet * (0.55f + age * 0.6f),
+                                    _flame with { A = life * 0.65f }, 7, true);
+                                DrawCircle(shotFrom + jet * (0.4f + age * 0.6f), 4 * life, _flash with { A = life });
+                            }
+                        }
                     }
                     else if (weapon?.Shape == AttackShape.Circle)
                     {
                         DrawAttackCircle(projection, e.To, weapon.Radius, life, _rocket);
                         DrawLine(shotFrom, shotTo, _flash with { A = life * 0.55f }, 1, true);
-                        DrawCircle(shotTo, 3 * life, _flash with { A = life });
+                        DrawCircle(shotTo, 6 + 15 * age, _flame with { A = life * 0.55f });
+                        DrawCircle(shotTo, 7 * life, _flash with { A = life });
                     }
+                    else if (weapon?.BlocksOnWalls == true)
+                        DrawArc(shotTo, 5 + 8 * age, axis.Angle() - 1, axis.Angle() + 1, 8,
+                            _flash with { A = life }, 3, true);
                     else
                     {
-                        var color = weapon?.DamageType == DamageType.Fire ? _flame : _flash;
-                        DrawLine(shotFrom, shotTo, color with { A = life }, weapon?.DamageType == DamageType.Fire ? 2 : 1, true);
-                        DrawCircle(shotFrom, 1.5f * life, color with { A = life });
+                        bool bolt = effect.Ballista || effect.Shooter == UnitType.Ranger;
+                        Color color = bolt ? new Color("fff0bb") : _flash;
+                        var head = shotFrom.Lerp(shotTo, Mathf.Min(1, 0.25f + age * 1.2f));
+                        DrawLine(shotFrom, shotTo, color with { A = life * 0.4f }, 1, true);
+                        DrawLine(head - axis * (bolt ? 14 : 9), head, color with { A = life }, bolt ? 2 : 2.5f, true);
+                        if (!bolt && life > 0.5f)
+                        {
+                            var flare = axis * (life * 10);
+                            var side = flare.Orthogonal() * 0.36f;
+                            DrawLine(shotFrom, shotFrom + flare * 0.6f + side, _flame, 1.6f, true);
+                            DrawLine(shotFrom, shotFrom + flare * 0.6f - side, _flame, 1.6f, true);
+                            DrawLine(shotFrom, shotFrom + flare, color, 2.6f * life, true);
+                            DrawCircle(shotFrom, 2 * life, Colors.White);
+                        }
                     }
                     break;
                 case CombatEventKind.Damage:

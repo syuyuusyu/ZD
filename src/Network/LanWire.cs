@@ -88,7 +88,7 @@ internal sealed class LanWire : IDisposable
 
 internal static class LanCommands
 {
-    private enum Kind : byte { Move, Stop, Hold, Build, Ready, Production }
+    private enum Kind : byte { Move, Stop, Hold, Build, Ready, Production, Garrison }
 
     // Player identity is never serialized. The host binds this connection to player 2.
     public static void Write(BinaryWriter writer, IWorldCommand command)
@@ -117,6 +117,11 @@ internal static class LanCommands
             case HoldCommand hold:
                 writer.Write((byte)Kind.Hold);
                 Ids(hold.UnitIds);
+                break;
+            case GarrisonCommand garrison:
+                writer.Write((byte)Kind.Garrison);
+                Ids(garrison.UnitIds);
+                writer.Write(garrison.BuildingId);
                 break;
             case BuildCommand build:
                 writer.Write((byte)Kind.Build);
@@ -172,6 +177,7 @@ internal static class LanCommands
                 reader.ReadBoolean(), (UnitOrderKind)reader.ReadByte()),
             Kind.Stop => new StopCommand(playerId, seq, Ids()),
             Kind.Hold => new HoldCommand(playerId, seq, Ids()),
+            Kind.Garrison => new GarrisonCommand(playerId, seq, Ids(), reader.ReadInt32()),
             Kind.Build => ReadBuild(),
             Kind.Ready => new ReadyCommand(playerId, seq, reader.ReadInt32()),
             Kind.Production => new ProductionCommand(playerId, seq, reader.ReadInt32(),

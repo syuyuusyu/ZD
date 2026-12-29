@@ -102,6 +102,21 @@ public partial class Main
         _hud.UpdateBuildingUpgrades(source, _upgradeBuildings.Count, total, reason);
     }
 
+    private void RepairSelectedBuilding()
+    {
+        if (World.Buildings.TryGetValue(_selectedBuilding, out var building) && building.OwnerId == PlayerId &&
+            building.Complete && building.Health < building.Definition.MaxHealth)
+            Orders.Manage(BuildAction.Repair, building.Id);
+    }
+
+    private void SelectTowerCrew()
+    {
+        if (!World.Buildings.TryGetValue(_selectedBuilding, out var tower) ||
+            !tower.Definition.IsWatchtower || tower.OwnerId != PlayerId) return;
+        Orders.SelectGarrison(tower.Id);
+        if (Orders.Selected.Count > 0) ClearBuildingSelection();
+    }
+
     private void UpgradeSelectedBuildings()
     {
         RefreshBuildingSelection();

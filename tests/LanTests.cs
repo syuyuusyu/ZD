@@ -35,6 +35,7 @@ public partial class LanTests : Node
             IndustrySnapshots();
             GridSnapshots();
             GateSnapshots();
+            WatchtowerSnapshots();
             Defeat();
             await Menu();
             GD.Print("ZD_LAN_OK");
@@ -472,6 +473,48 @@ public partial class LanTests : Node
             ReplayScenarios.ObserveGrid(guest.World);
         }
         ReplayScenarios.Check("grid", guest.World, guest.Map);
+    }
+
+    private static void WatchtowerSnapshots()
+    {
+        using var host = LanSession.Host(0, economy: true);
+        using var guest = LanSession.Join("127.0.0.1", host.Port);
+        Sync(host, guest);
+        void Submit(IWorldCommand command)
+        {
+            guest.Submit(command);
+            Until(() => host.RemoteSequence == command.Sequence, host.Pump);
+            host.StepHost();
+            Sync(host, guest);
+        }
+
+        var cell = new Vector2I(68, 65);
+        Submit(new BuildCommand(2, 1, BuildAction.Place, BuildingKind.WoodWatchtower, cell));
+        var tower = host.World.Buildings[host.Map.BuildingAt(cell)];
+        tower.ProgressTicks = tower.Definition.BuildTicks;
+        var guard = host.World.Spawn(2, tower.Center + Vector2.Down);
+        Submit(new GarrisonCommand(2, 2, [guard.Id], tower.Id));
+        var copy = guest.World.Units[guard.Id];
+        Check(copy.GarrisonId == tower.Id && !copy.Garrisoned, "Guest missed its reserved watchtower slot");
+        for (int i = 0; i < 80 && !guard.Garrisoned; i++)
+        {
+            host.StepHost();
+            Sync(host, guest);
+        }
+        Check(copy.Garrisoned && copy.Position == tower.Center, "Guest did not enter its own watchtower");
+        tower.Health = 300;
+        tower.RepairAllowedTick = host.World.Tick + 2;
+        var stock = host.World.Economy(2);
+        Submit(new BuildCommand(2, 3, BuildAction.Repair, BuildingId: tower.Id));
+        var remote = guest.World.Buildings[tower.Id];
+        Check(remote.Health == 300 && remote.RepairAllowedTick == tower.RepairAllowedTick &&
+            guest.World.Economy(2).Gold == stock.Gold, "Premature repair changed stock or lost its deadline");
+        Submit(new BuildCommand(2, 4, BuildAction.Repair, BuildingId: tower.Id));
+        var paid = guest.World.Economy(2);
+        Check(remote.Health == 600 && paid.Gold == stock.Gold - 13 && paid.Wood == stock.Wood - 3,
+            "Remote repair did not charge the exact damaged fraction at the deadline");
+        Submit(new BuildCommand(2, 5, BuildAction.Demolish, BuildingId: tower.Id));
+        Check(copy.GarrisonId == 0 && !copy.Garrisoned && copy.Health > 0, "Stale occupant after demolition");
     }
 
     private static void GateSnapshots()

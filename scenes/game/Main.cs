@@ -167,6 +167,7 @@ public partial class Main : Node2D
             world.Resolved += (command, result) =>
             {
                 if (command is ProductionCommand production && command.PlayerId == PlayerId) _hud.OnProduction(production, result);
+                if (command is GarrisonCommand && command.PlayerId == PlayerId) _hud.OnGarrison(result);
             };
         _hud.UpdateEconomy(world, PlayerId, 0);
         SetMode(CommandMode.Normal);
@@ -323,7 +324,14 @@ public partial class Main : Node2D
             }
             if (_mode == CommandMode.Normal && click.ButtonIndex is MouseButton.Left or MouseButton.Right)
             {
-                if (click.ButtonIndex == MouseButton.Left && BuildingUnder(Pick(click.Position)) is { } site)
+                if (click.ButtonIndex == MouseButton.Right && !click.ShiftPressed && Orders.Selected.Count > 0 &&
+                    ClickedSite(click.Position) is { Definition.IsWatchtower: true, Complete: true } tower &&
+                    tower.OwnerId == PlayerId)
+                {
+                    Orders.Garrison(tower.Id);
+                    return;
+                }
+                if (click.ButtonIndex == MouseButton.Left && ClickedSite(click.Position) is { } site)
                 {
                     SelectBuilding(site, click.DoubleClick);
                     return;
@@ -372,6 +380,16 @@ public partial class Main : Node2D
 
     private void HandleBar(int slot)
     {
+        if (_mode == CommandMode.Normal && slot == 102)
+        {
+            RepairSelectedBuilding();
+            return;
+        }
+        if (_mode == CommandMode.Normal && slot == 103)
+        {
+            SelectTowerCrew();
+            return;
+        }
         if (_mode == CommandMode.Normal && slot == 101)
         {
             UpgradeSelectedBuildings();
@@ -465,9 +483,33 @@ public partial class Main : Node2D
     private Building BuildingUnder(Vector2I? cell) =>
         cell.HasValue && World.Buildings.TryGetValue(_map.BuildingAt(cell.Value), out var building) ? building : null;
 
+    private Building ClickedSite(Vector2 screen)
+    {
+        var projection = _camera.Projection;
+        var point = GetCanvasTransform().AffineInverse() * screen;
+        var ground = BuildingUnder(projection.Pick(point));
+        if (!World.EconomyEnabled || !projection.Isometric || ground?.Definition.IsWatchtower == true)
+            return ground;
+        // The lookout deck is well above its ground tile. Probe only the
+        // short column below the cursor, never the full list of buildings.
+        for (int height = 64; height > 0; height -= 8)
+        {
+            var candidate = BuildingUnder(projection.Pick(point + Vector2.Down * height));
+            if (candidate is not { Definition.IsWatchtower: true, Complete: true }) continue;
+            var offset = point - projection.ToWorld(candidate.Center);
+            if (Mathf.Abs(offset.X) <= 24 && offset.Y is >= -70 and <= 0) return candidate;
+        }
+        return ground;
+    }
+
     private void HandleKey(InputEventKey key)
     {
         if (key.AltPressed || key.MetaPressed) return;
+        if (_mode == CommandMode.Normal && _selectedBuilding != 0 && !key.CtrlPressed)
+        {
+            if (key.Keycode == Key.R) { RepairSelectedBuilding(); return; }
+            if (key.Keycode == Key.G) { SelectTowerCrew(); return; }
+        }
         if (_mode == CommandMode.Build && World.EconomyEnabled && key.Keycode is Key.Pageup or Key.Pagedown)
         {
             HandleBar(97 + (_hud.BuildPage + (key.Keycode == Key.Pagedown ? 1 : 2)) % 3);

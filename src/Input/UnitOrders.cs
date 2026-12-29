@@ -81,6 +81,20 @@ public sealed class UnitOrders(UnitWorld world, MapCamera camera, int playerId, 
     public void Manage(BuildAction action, int id) =>
         Submit(new BuildCommand(playerId, ++_sequence, action, BuildingId: id));
 
+    public void Garrison(int towerId)
+    {
+        CancelDrag();
+        foreach (var ids in _selected.Order().Chunk(100))
+            Submit(new GarrisonCommand(playerId, ++_sequence, ids, towerId));
+    }
+
+    public void SelectGarrison(int towerId)
+    {
+        ClearSelection();
+        foreach (var unit in world.Units.Values)
+            if (unit.GarrisonId == towerId && unit.CanControl(playerId)) _selected.Add(unit.Id);
+    }
+
     public void Stop()
     {
         foreach (var ids in _selected.Chunk(100))
@@ -147,7 +161,7 @@ public sealed class UnitOrders(UnitWorld world, MapCamera camera, int playerId, 
         foreach (var unit in world.Units.Values)
         {
             if (!unit.CanControl(playerId)) continue;
-            var center = canvas * (UnitView.Feet(unit, camera.Projection) + Vector2.Up * 8);
+            var center = canvas * (UnitView.DisplayFeet(world, unit, camera.Projection) + Vector2.Up * 8);
             float distance = center.DistanceTo(screen);
             if (distance <= radius)
             {
@@ -171,7 +185,7 @@ public sealed class UnitOrders(UnitWorld world, MapCamera camera, int playerId, 
         foreach (var unit in world.Units.Values)
         {
             if (!unit.CanControl(playerId) || unit.Definition != clicked.Definition) continue;
-            var center = canvas * (UnitView.Feet(unit, camera.Projection) + Vector2.Up * 8);
+            var center = canvas * (UnitView.DisplayFeet(world, unit, camera.Projection) + Vector2.Up * 8);
             if (viewport.HasPoint(center)) _selected.Add(unit.Id);
         }
         return true;
@@ -194,7 +208,7 @@ public sealed class UnitOrders(UnitWorld world, MapCamera camera, int playerId, 
         foreach (var unit in world.Units.Values)
         {
             if (!unit.CanControl(playerId)) continue;
-            var center = canvas * (UnitView.Feet(unit, camera.Projection) + Vector2.Up * 8);
+            var center = canvas * (UnitView.DisplayFeet(world, unit, camera.Projection) + Vector2.Up * 8);
             if (box.Value.HasPoint(center)) _selected.Add(unit.Id);
         }
     }

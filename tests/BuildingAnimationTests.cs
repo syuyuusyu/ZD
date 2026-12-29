@@ -170,6 +170,7 @@ public partial class BuildingAnimationTests : Node
             Advance(world, 21);
             byte[] tilted = await Capture(game, advancedSolarPlant);
             Check(!overhead.AsSpan().SequenceEqual(tilted), "Top-down solar tracking did not advance");
+            await VerifyTopDownBuildingAssets(game, view);
             game._UnhandledInput(new InputEventKey { Keycode = Key.Tab, Pressed = true });
             await Frames(4);
 
@@ -189,6 +190,13 @@ public partial class BuildingAnimationTests : Node
                 foreach (var group in world.Buildings.Values.Where(b => b.Complete).GroupBy(b => b.Definition.Kind))
                     if (group.Key is not (BuildingKind.Mill or BuildingKind.AdvancedMill or BuildingKind.OilPlatform))
                         await Capture(game, group.First(), ShotPath(basePath, group.Key.ToString()));
+                game._UnhandledInput(new InputEventKey { Keycode = Key.Tab, Pressed = true });
+                await Frames(4);
+                foreach (var group in world.Buildings.Values.Where(b => b.Complete).GroupBy(b => b.Definition.Kind))
+                    if (view.SpriteFor(group.Key) is not null)
+                        await Capture(game, group.First(), ShotPath(basePath, "topdown-" + group.Key));
+                game._UnhandledInput(new InputEventKey { Keycode = Key.Tab, Pressed = true });
+                await Frames(4);
                 await SaveCampShot(game, ShotPath(basePath, "camp"));
             }
 
@@ -197,6 +205,8 @@ public partial class BuildingAnimationTests : Node
                 await BenchmarkFrames(view, 100, zoom, enabled: true);
                 await BenchmarkFrames(view, 100, zoom, enabled: false);
             }
+            view.AnimationsEnabled = true;
+            await VerifyFortControls(game, shot?["--animation-shot=".Length..]);
             GD.Print($"ZD_BUILDING_ANIMATION_OK mode=window buildings={world.Buildings.Count} " +
                     $"solarPlants={solarPlants} advancedSolarPlants={advancedSolarPlants} sawmills={sawmills} oilWells={oilWells} " +
                 $"otherKinds={Count(BuildingKind.PowerPlant) + Count(BuildingKind.Farm) + Count(BuildingKind.Tent)} " +
@@ -212,6 +222,130 @@ public partial class BuildingAnimationTests : Node
         {
             game?.QueueFree();
         }
+    }
+
+    private async Task VerifyFortControls(Main game, string prefix)
+    {
+        var world = game.World;
+        var camera = game.GetNode<MapCamera>("Camera");
+        void Click(Vector2 point, MouseButton button)
+        {
+            game._UnhandledInput(new InputEventMouseButton { Position = point, ButtonIndex = button, Pressed = true });
+            game._UnhandledInput(new InputEventMouseButton { Position = point, ButtonIndex = button });
+        }
+        void Step() => game._Input(new InputEventKey { Keycode = Key.Period, Pressed = true });
+        async Task Shot(string name)
+        {
+            await Frames(3);
+            if (prefix == null) return;
+            using var image = GetViewport().GetTexture().GetImage();
+            Check(image.SavePng(ShotPath(prefix, name)) == Error.Ok, $"Could not save {name}");
+        }
+
+        world.SetInstantProduction(false);
+        game.Orders.Place(BuildingKind.Barracks, new Vector2I(68, 28));
+        Step();
+        var site = world.Buildings.Values.Single(b => b.Origin == new Vector2I(68, 28));
+        byte[] foundation = await Capture(game, site, zoom: 1.8f);
+        Advance(world, site.Definition.BuildTicks / 2);
+        byte[] halfway = await Capture(game, site, zoom: 1.8f);
+        Check(!foundation.AsSpan().SequenceEqual(halfway), "Barracks construction did not change the site");
+        byte[] paused = await Capture(game, site, zoom: 1.8f);
+        Check(halfway.AsSpan().SequenceEqual(paused), "Construction continued at a frozen tick");
+        await Shot("construction");
+        game._UnhandledInput(new InputEventKey { Keycode = Key.Tab, Pressed = true });
+        camera.CenterOn(camera.Projection.ToWorld(site.Center));
+        await Shot("construction-top");
+        byte[] overhead = await Capture(game, site, zoom: 1.8f);
+        Advance(world, 7);
+        byte[] later = await Capture(game, site, zoom: 1.8f);
+        Check(!overhead.AsSpan().SequenceEqual(later), "Overhead construction did not animate");
+        game._UnhandledInput(new InputEventKey { Keycode = Key.Tab, Pressed = true });
+        game.Orders.Manage(BuildAction.Cancel, site.Id);
+        world.SetInstantProduction(true);
+        game.Orders.Place(BuildingKind.WoodWatchtower, new Vector2I(68, 29));
+        Step();
+        var tower = Find(BuildingKind.WoodWatchtower);
+        camera.CenterOn(camera.Projection.ToWorld(tower.Center) - new Vector2(88, 26));
+        await Frames(3);
+        Vector2 Screen(Vector2 cell) => game.GetCanvasTransform() * camera.Projection.ToWorld(cell);
+        var guard = world.Spawn(1, tower.Center + Vector2.Down * 2);
+        Click(Screen(guard.Position) + Vector2.Up * 8 * camera.Zoom.X, MouseButton.Left);
+        Check(game.Orders.Selected.Contains(guard.Id), "Could not select defender");
+        Click(Screen(tower.Center) + Vector2.Up * 50 * camera.Zoom.X, MouseButton.Right);
+        Step();
+        Check(guard.GarrisonId == tower.Id, "Right-click on tower did not reserve a place");
+        for (int i = 0; i < 80 && !guard.Garrisoned; i++) Step();
+        Check(guard.Garrisoned, "Defender never reached the tower");
+        world.SetFreeBuild(false);
+        tower.Health -= 100;
+        Click(Screen(tower.Center), MouseButton.Left);
+        Check(game.SelectedBuildings.Contains(tower.Id), "Click on tower did not select the building");
+        await Shot("garrison");
+        var size = GetViewport().GetVisibleRect().Size;
+        Click(new Vector2(size.X / 2 + 85, size.Y - 98), MouseButton.Left);
+        Step();
+        Check(tower.Health == tower.Definition.MaxHealth, "Repair button did not repair tower");
+        world.SetFreeBuild(true);
+        game._UnhandledInput(new InputEventKey { Keycode = Key.G, Pressed = true });
+        Check(game.Orders.Selected.Contains(guard.Id), "G did not select tower crew");
+        Click(Screen(tower.Center + Vector2.Down * 2), MouseButton.Right);
+        Step();
+        Check(guard.GarrisonId == 0 && guard.Destination.HasValue, "Right-click did not withdraw the crew");
+        world.Destroy(guard.Id);
+        game.Orders.Manage(BuildAction.Demolish, tower.Id);
+        Step();
+
+        void Press(Key key) => game._UnhandledInput(new InputEventKey { Keycode = key, Pressed = true });
+        // Exercise the actual defense menu and build on the now vacant tower tile.
+        world.SetFreeBuild(false);
+        world.SetInstantProduction(false);
+        var before = world.Economy(1);
+        Press(Key.B);
+        Press(Key.Pageup);
+        Press(Key.Key5);
+        await Shot("stone-menu");
+        Press(Key.R);
+        Press(Key.R);
+        Press(Key.R);
+        Click(Screen(tower.Center), MouseButton.Left);
+        Step();
+        Press(Key.Escape);
+        var gate = Find(BuildingKind.StoneGate);
+        var after = world.Economy(1);
+        Check(gate.Origin == tower.Origin && gate.Definition.Direction == GateDirection.DiagonalUp &&
+            before.Gold - after.Gold == 60 && before.Stone - after.Stone == 9,
+            "Stone gate menu, rotation or placement cost failed");
+        Advance(world, gate.Definition.BuildTicks / 2 - gate.ProgressTicks);
+        await Shot("stone-building");
+        Check(!gate.Complete, "Stone gate completed early");
+        Advance(world, 20 * UnitWorld.TicksPerSecond - gate.ProgressTicks);
+        Check(gate.Complete && gate.Health == 1200, "Stone gate did not finish in 20 seconds");
+        await Shot("stone-closed");
+        var walker = world.Spawn(1, gate.Center + Vector2.Up);
+        Advance(world, 5);
+        await Shot("stone-open");
+        Click(Screen(walker.Position) + Vector2.Up * 8 * camera.Zoom.X, MouseButton.Left);
+        var goal = gate.Center + Vector2.Down * 2;
+        Click(Screen(goal), MouseButton.Right);
+        bool crossed = false;
+        for (int i = 0; i < 100; i++)
+        {
+            Step();
+            if ((Vector2I)walker.Position == gate.Origin) crossed = true;
+            if (!walker.Destination.HasValue) break;
+        }
+        Check(crossed && walker.Position.DistanceTo(goal) < 0.1f, "Soldier did not walk through stone gate");
+        world.Destroy(walker.Id);
+        Advance(world, 5);
+        Press(Key.Tab);
+        camera.CenterOn(camera.Projection.ToWorld(gate.Center));
+        await Shot("stone-top");
+        Press(Key.Tab);
+        game.Orders.Manage(BuildAction.Demolish, gate.Id);
+        Step();
+        GD.Print("ZD_STONE_GATE_CONTROLS_OK");
+        GD.Print("ZD_FORT_CONTROLS_OK");
     }
 
     private Building Find(BuildingKind kind) =>
@@ -248,6 +382,33 @@ public partial class BuildingAnimationTests : Node
         }
         GD.Print($"ZD_BUILDING_ANIMATION_OVERVIEW_OK kinds={kinds.Length} zoom={zoom:F3}");
         camera.QueueRedraw();
+    }
+
+    private async Task VerifyTopDownBuildingAssets(Main game, BuildingView view)
+    {
+        BuildingKind[] kinds =
+        [
+            BuildingKind.Headquarters, BuildingKind.Tent, BuildingKind.Cottage, BuildingKind.StoneHouse,
+            BuildingKind.Mill, BuildingKind.AdvancedMill, BuildingKind.Sawmill, BuildingKind.Quarry,
+            BuildingKind.AdvancedQuarry, BuildingKind.OilPlatform, BuildingKind.PowerPlant, BuildingKind.Foundry,
+            BuildingKind.EngineeringCenter, BuildingKind.Workshop, BuildingKind.StoneWorkshop, BuildingKind.Barracks,
+            BuildingKind.Market, BuildingKind.Bank, BuildingKind.Warehouse, BuildingKind.Hunter, BuildingKind.Fisher,
+            BuildingKind.Farm, BuildingKind.AdvancedFarm, BuildingKind.Relay
+        ];
+        foreach (var kind in kinds)
+        {
+            var sprite = view.SpriteFor(kind);
+            Check(sprite is not null && sprite.GetWidth() > 0 && sprite.GetHeight() > 0,
+                $"Missing top-down building artwork for {kind}");
+        }
+
+        var camera = game.GetNode<MapCamera>("Camera");
+        Check(!camera.Projection.Isometric, "Top-down artwork check requires the overhead projection");
+        var sample = Find(BuildingKind.Headquarters);
+        byte[] first = await Capture(game, sample);
+        byte[] repeated = await Capture(game, sample);
+        Check(first.AsSpan().SequenceEqual(repeated), "Top-down building artwork changed at a fixed tick");
+        GD.Print($"ZD_BUILDING_ART_TOPDOWN_OK kinds={kinds.Length} sample={sample.Definition.Kind}");
     }
 
     private async Task VerifyGate(Main game)
@@ -361,7 +522,8 @@ public partial class BuildingAnimationTests : Node
     {
         var camera = game.GetNode<MapCamera>("Camera");
         camera.Zoom = Vector2.One * (zoom ?? (savePath == null ? 0.9f : 1.65f));
-        camera.CenterOn(camera.Projection.ToWorld(building.Center) + Vector2.Up * (building.Complete ? 66 : 0));
+        camera.CenterOn(camera.Projection.ToWorld(building.Center) +
+            Vector2.Up * (camera.Projection.Isometric && building.Complete ? 66 : 0));
         _game.GetNode<BuildingView>("Buildings").QueueRedraw();
         await Frame();
         using var image = GetViewport().GetTexture().GetImage();

@@ -36,19 +36,22 @@ public partial class MapHud
         }
         _economyWorld = world;
         _economyMode = world.EconomyEnabled;
-        if (!_economyMode) return;
-
         world.Buildings.TryGetValue(selectedBuildingId, out var building);
         if (_economyTick == world.Tick && _economyPlayer == player && _economyBuildingId == selectedBuildingId && _economyBuilding == building) return;
         _economyTick = world.Tick;
         _economyPlayer = player;
+        _economyBuilding = building;
+        _economyBuildingId = selectedBuildingId;
+        if (!_economyMode)
+        {
+            if (building != null) QueueRedraw();
+            return;
+        }
         _economy = world.Economy(player);
         _unpoweredBuildings = 0;
         foreach (var buildingEntry in world.Buildings.Values)
             if (buildingEntry.OwnerId == player && !buildingEntry.Definition.IsWall && !buildingEntry.Powered)
                 _unpoweredBuildings++;
-        _economyBuilding = building;
-        _economyBuildingId = selectedBuildingId;
         QueueRedraw();
     }
 
@@ -63,6 +66,19 @@ public partial class MapHud
             return button.Action;
         }
         return null;
+    }
+
+    internal void OnGarrison(CommandResult result)
+    {
+        _economyNotice = result switch
+        {
+            CommandResult.Success => "已指派驻军 · 选中哨塔按 G 选择守军，右键地面撤出",
+            CommandResult.Limit => "哨塔已满，含在途守军最多 4 人",
+            CommandResult.Forbidden => "只能将自己的士兵部署到己方哨塔",
+            _ => "需可到达哨塔的游侠、士兵、狙击手或火箭兵"
+        };
+        _economyNoticeTime = 2.4;
+        QueueRedraw();
     }
 
     public void OnProduction(ProductionCommand command, CommandResult result)
@@ -118,7 +134,7 @@ public partial class MapHud
         DrawEconomyBar();
         float hintWidth = size.X - 348;
         DrawRect(new Rect2(18, size.Y - 64, hintWidth, 44), _ink);
-        string hint = _economyNoticeTime > 0 && _mode != CommandMode.Build ? _economyNotice : _refused > 0 ? _reason :
+        string hint = _economyNoticeTime > 0 && _mode != CommandMode.Build && !ShowRepair ? _economyNotice : _refused > 0 ? _reason :
             _buildingSelectionCount > 0 && _mode == CommandMode.Normal ? BuildingSelectionHint()
             : _mode == CommandMode.Build ? BuildEconomyHint()
                 : _phase == DefensePhase.Preparing ? PreparationHint()
@@ -405,6 +421,8 @@ public partial class MapHud
             string yield = YieldLabel(rule);
             if (b.Definition.IsGate || b.Definition.IsWatchtower)
                 yield = "友军可通过 · 阻挡感染者 · 无需接入电网";
+            if (b.Definition.IsWatchtower)
+                yield = $"驻军 {_economyWorld.GarrisonCount(b)}/4 · 射程 +{UnitWorld.TowerBonus(kind)} 格 · 选中远程步兵后右键哨塔";
             if (EconomyRules.IsHousing(kind))
             {
                 if (cost.Food < rule.Cost.Food) yield += $" · 市场节粮 {rule.Cost.Food - cost.Food}";
@@ -673,7 +691,7 @@ public partial class MapHud
                 CapacityHint(price).Length > 0 ? "需先扩建仓库" : data.Requires is Product required && !_economy.Unlocked(required)
                 ? $"需 {ProductName(required)}"
                 : kind is BuildingKind.WoodGate or BuildingKind.StoneGate ? "1×3 · R旋转 · 友军可通过"
-                : kind is BuildingKind.WoodWatchtower or BuildingKind.StoneWatchtower ? "1×1 · 友军可通过"
+                : kind is BuildingKind.WoodWatchtower or BuildingKind.StoneWatchtower ? $"驻军 4 人 · 射程 +{UnitWorld.TowerBonus(kind)}"
                 : kind == BuildingKind.Farm ? $"{range}×{range} · 草地+2 · 基础上限64"
                 : kind == BuildingKind.OilPlatform ? "2×2油田 · +10油/30秒"
                 : EconomyRules.IsTimedCollector(kind) ? $"{CollectionSource(kind)} · {range}×{range} · {EconomyRules.HarvestPeriod / UnitWorld.TicksPerSecond}秒"
@@ -699,7 +717,14 @@ public partial class MapHud
         var build = BuildingBuildButton(bar);
         DrawRect(bar, _ink);
         float countSize = bar.Size.X < 440 ? 9 : 12;
-        Text(bar.Position.X + 12, bar.Position.Y + 29,
+        if (ShowCrew)
+        {
+            var crew = CrewButton(bar);
+            DrawRect(crew, new Color("304343"));
+            Text(crew.Position.X + 6, bar.Position.Y + 29,
+                $"G 驻军 {_economyWorld.GarrisonCount(_economyBuilding)}/4", _lime, (int)(bar.Size.X < 440 ? 8 : 11));
+        }
+        else Text(bar.Position.X + 12, bar.Position.Y + 29,
             $"建筑 {_buildingSelectionCount} · 可拆 {_buildingRemovableCount}", _white, (int)countSize);
         bool enabled = _buildingRemovableCount > 0;
         Color fill = _buildingSelectionConfirming ? new Color("b8443e") :
@@ -712,7 +737,15 @@ public partial class MapHud
             : enabled ? "Delete 拆除 / 取消施工" : "Delete 无可拆建筑";
         Text(delete.Position.X + 8, delete.Position.Y + delete.Size.Y * 0.66f, deleteLabel,
             enabled ? _white : _muted, (int)(bar.Size.X < 440 ? 8 : 11));
-        if (HasBuildingUpgradeButton)
+        if (ShowRepair)
+        {
+            var repair = BuildingUpgradeButton(bar);
+            bool ready = _economyWorld.CheckManagement(_economyPlayer, _economyBuilding, BuildAction.Repair) == CommandResult.Success;
+            DrawRect(repair, ready ? new Color("385348") : new Color("24302f"));
+            DrawRect(repair, ready ? _lime : _muted, false, 1);
+            Text(repair.Position.X + 8, bar.Position.Y + 29, "R 维修", ready ? _white : _muted, (int)countSize);
+        }
+        else if (HasBuildingUpgradeButton)
         {
             var upgrade = BuildingUpgradeButton(bar);
             bool canUpgrade = CanUpgradeBuildingSelection;

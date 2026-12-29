@@ -50,7 +50,7 @@ public partial class MapHud : Node2D
     private string _stats = "正在采样";
     private (int Rangers, int Soldiers, int Snipers, int Flamers, int Rockets, int Mechs, int Mutants) _composition;
     private int _singleHealth;
-    private int _singleExperience, _singleCooldown;
+    private int _singleExperience, _singleCooldown, _singleRangeBonus;
     private bool _singleVeteran, _singleBurning, _singleMelee;
     private bool _economyMode;
     private string _selectionKinds = "";
@@ -84,6 +84,14 @@ public partial class MapHud : Node2D
 
     public void OnBuild(BuildCommand command, CommandResult result)
     {
+        if (command.Action == BuildAction.Repair)
+        {
+            _economyNoticeTime = 0;
+            _reason = result == CommandResult.Upgrading ? "升级期间暂不能维修" : Reason(result);
+            _refused = result == CommandResult.Success ? 0 : 1.5;
+            QueueRedraw();
+            return;
+        }
         _reason = result == CommandResult.Forbidden && command.Action == BuildAction.Demolish &&
             _economyMode && _economyWorld.Buildings.TryGetValue(command.BuildingId, out var b) &&
             b.OwnerId == _economyPlayer && b.Definition.Kind is BuildingKind.StoneWorkshop or BuildingKind.Foundry
@@ -105,6 +113,8 @@ public partial class MapHud : Node2D
         CommandResult.WallTooThick => "墙最多两层，请隔一格再建",
         CommandResult.Outside => "超出地图范围",
         CommandResult.InsufficientPoints => "建造点不足",
+        CommandResult.RepairCooldown => "受击后 5 秒内不能维修",
+        CommandResult.Undamaged => "建筑生命已满",
         CommandResult.InsufficientResources => "资源不足",
         CommandResult.NoWorkers => "剩余工人不足",
         CommandResult.NoFood => "食物供给不足",
@@ -170,14 +180,21 @@ public partial class MapHud : Node2D
         _buildingUpgradeSource is BuildingKind kind && EconomyRules.UpgradeTarget(kind).HasValue;
     private bool CanUpgradeBuildingSelection => HasBuildingUpgradeButton &&
         _buildingUpgradeCount > 0 && _buildingUpgradeReason == CommandResult.Success;
-    private Rect2 BuildingDeleteButton(Rect2 bar) => HasBuildingUpgradeButton
+    private bool OwnSite => _buildingSelectionCount == 1 && _economyBuilding is { Complete: true } &&
+        _economyBuilding.OwnerId == _economyPlayer;
+    private bool ShowRepair => OwnSite && !_economyBuilding.Infected && !_economyBuilding.Upgrading &&
+        _economyBuilding.Health < _economyBuilding.Definition.MaxHealth;
+    private bool ShowCrew => OwnSite && _economyBuilding.Definition.IsWatchtower;
+    private Rect2 CrewButton(Rect2 bar) => new(bar.Position.X + 5, bar.Position.Y + 5,
+        bar.Size.X * 0.25f, bar.Size.Y - 10);
+    private Rect2 BuildingDeleteButton(Rect2 bar) => HasBuildingUpgradeButton || ShowRepair
         ? new Rect2(bar.Position.X + bar.Size.X * 0.27f, bar.Position.Y + 5,
             bar.Size.X * 0.25f, bar.Size.Y - 10)
         : new Rect2(bar.Position.X + bar.Size.X * 0.39f, bar.Position.Y + 5,
             bar.Size.X * 0.32f, bar.Size.Y - 10);
     private Rect2 BuildingUpgradeButton(Rect2 bar) => new(bar.Position.X + bar.Size.X * 0.54f,
         bar.Position.Y + 5, bar.Size.X * 0.23f, bar.Size.Y - 10);
-    private Rect2 BuildingBuildButton(Rect2 bar) => HasBuildingUpgradeButton
+    private Rect2 BuildingBuildButton(Rect2 bar) => HasBuildingUpgradeButton || ShowRepair
         ? new Rect2(bar.Position.X + bar.Size.X * 0.79f, bar.Position.Y + 5,
             bar.Size.X * 0.19f, bar.Size.Y - 10)
         : new Rect2(bar.Position.X + bar.Size.X * 0.73f, bar.Position.Y + 5,
@@ -204,6 +221,8 @@ public partial class MapHud : Node2D
         if (_buildingSelectionCount > 0 && mode == CommandMode.Normal)
         {
             var buildingBar = BuildingSelectionBar;
+            if (ShowCrew && CrewButton(buildingBar).HasPoint(point)) return 103;
+            if (ShowRepair && BuildingUpgradeButton(buildingBar).HasPoint(point)) return 102;
             if (BuildingDeleteButton(buildingBar).HasPoint(point))
                 return _buildingRemovableCount > 0 ? 100 : 0;
             if (HasBuildingUpgradeButton && BuildingUpgradeButton(buildingBar).HasPoint(point))
@@ -328,13 +347,15 @@ public partial class MapHud : Node2D
         bool veteran = health > 0 && example.Veteran;
         bool burning = health > 0 && example.Burning;
         bool melee = health > 0 && example.MeleeMode;
-        if (_composition != composition || _singleHealth != health || _singleExperience != experience ||
+        int bonus = health > 0 ? world.GarrisonBonus(example) : 0;
+        if (_composition != composition || _singleHealth != health || _singleExperience != experience || _singleRangeBonus != bonus ||
             _singleCooldown != cooldown || _singleVeteran != veteran || _singleBurning != burning || _singleMelee != melee)
         {
             _composition = composition;
             _singleHealth = health;
             _singleExperience = experience;
             _singleCooldown = cooldown;
+            _singleRangeBonus = bonus;
             _singleVeteran = veteran;
             _singleBurning = burning;
             _singleMelee = melee;
@@ -373,7 +394,8 @@ public partial class MapHud : Node2D
                     _ => ""
                 };
                 string damage = weapon.DirectDamage > 0 ? $"{weapon.DirectDamage} / {weapon.Damage}" : $"{weapon.Damage}";
-                string range = weapon.MinRange > 0 ? $"{weapon.MinRange}–{weapon.AttackRange}" : $"{weapon.AttackRange:0.##}";
+                string range = weapon.MinRange > 0 ? $"{weapon.MinRange}–{weapon.AttackRange + bonus}" : $"{weapon.AttackRange + bonus:0.##}";
+                if (bonus > 0) range += $"（驻军 +{bonus}）";
                 _unitDetails = $"{_selectionKinds}   {rank}   生命 {health}/{definition.MaxHealth}   护甲 {definition.Defense.Physical}%   移速 {definition.MoveSpeed:0.##}   {weaponMode}" +
                     (burning ? "   燃烧中" : "");
                 _weaponDetails = $"{shape}   射程 {range}   伤害 {damage}   攻速 {rate:0.##}/秒   冷却 {cooldown} 步   噪音 {weapon.NoiseRadius} 格" +
@@ -489,11 +511,28 @@ public partial class MapHud : Node2D
 
     private string BuildingSelectionHint() => _buildingSelectionConfirming
         ? $"4 秒内再按 Delete 或点击确认，拆除 {_buildingRemovableCount} 座 · Esc 取消"
+        : ShowRepair ? RepairHint()
+        : ShowCrew ? "选中远程步兵后右键哨塔进驻 · G 选中驻军，再右键地面撤出"
         : HasBuildingUpgradeButton
             ? BuildingUpgradeHint()
             : _buildingRemovableCount == 0
                 ? "选中建筑不可拆除 · Esc 取消选择"
                 : "Delete 拆除或取消施工 · 双击选择屏内己方同类建筑 · Esc 取消";
+
+    private string RepairHint()
+    {
+        var site = _economyBuilding;
+        var price = _economyWorld.RepairCost(site);
+        string cost = _economyWorld.FreeBuild ? "免费" : _economyMode ? PriceLabel(price) : $"{price.Gold} 建造点";
+        var check = _economyWorld.CheckManagement(_economyPlayer, site, BuildAction.Repair);
+        string status = check switch
+        {
+            CommandResult.Success => "R 修满",
+            CommandResult.RepairCooldown => $"受击后冷却 {Mathf.CeilToInt((site.RepairAllowedTick - _economyWorld.Tick) / (float)UnitWorld.TicksPerSecond)} 秒",
+            _ => Reason(check)
+        };
+        return $"生命 {site.Health}/{site.Definition.MaxHealth} · 维修 {cost} · {status}";
+    }
 
     private string BuildingUpgradeHint()
     {

@@ -133,10 +133,10 @@ public sealed partial class UnitWorld
         foreach (var building in _firingTowers)
         {
             var weapon = building.Definition.Weapon;
-            var target = FindVisibleZombie(building.Center, building.Id, weapon);
+            var target = FindVisibleZombie(building.Center, building.Id, building.OwnerId, weapon);
             if (target == null) continue;
             building.NextAttackTick = Tick + weapon.AttackTicks;
-            Shoot(building.Id, building.Center, target, weapon);
+            Shoot(building.Id, building.OwnerId, building.Center, target, weapon);
         }
         _firingTowers.Clear();
 
@@ -163,14 +163,15 @@ public sealed partial class UnitWorld
 
     private bool AttackMovePaused(Unit unit) =>
         unit.CurrentOrder == UnitOrderKind.AttackMove &&
-        _units.TryGetValue(unit.TargetId, out var target) && CanShoot(unit.Position, target, unit.Weapon);
+        _units.TryGetValue(unit.TargetId, out var target) && CanShoot(unit, target, unit.Weapon);
 
-    private bool CanShoot(Vector2 from, Unit target, WeaponDefinition weapon)
+    private bool CanShoot(Unit unit, Unit target, WeaponDefinition weapon, int rangeBonus = 0)
     {
         if (!target.IsZombie) return false;
-        float distance = target.Position.DistanceSquaredTo(from);
-        return distance >= weapon.MinRange * weapon.MinRange && distance <= weapon.AttackRange * weapon.AttackRange &&
-            CanFireThrough(from, target.Position, 0, weapon.BlocksOnWalls);
+        float range = weapon.AttackRange + rangeBonus;
+        float distance = target.Position.DistanceSquaredTo(unit.Position);
+        return distance >= weapon.MinRange * weapon.MinRange && distance <= range * range &&
+            CanFireThrough(unit.Position, target.Position, 0, weapon.BlocksOnWalls, unit.OwnerId);
     }
 
     private void ResolveDefender(Unit unit)
@@ -185,10 +186,11 @@ public sealed partial class UnitWorld
         // Idle units and hold orders fire from their current position.
         bool marching = unit.CurrentOrder == UnitOrderKind.AttackMove;
         bool ready = Tick >= unit.NextAttackTick;
+        int rangeBonus = GarrisonBonus(unit);
         Unit target = null;
         if (unit.Definition.SecondaryWeapon is { } melee)
         {
-            target = FindVisibleZombie(unit.Position, 0, melee);
+            if (!unit.Garrisoned) target = FindVisibleZombie(unit.Position, 0, unit.OwnerId, melee);
             unit.MeleeMode = target != null;
         }
         var weapon = unit.Weapon;
@@ -198,23 +200,25 @@ public sealed partial class UnitWorld
             if (!preferThreat)
             {
                 target = _units.GetValueOrDefault(unit.TargetId);
-                if (target != null && !CanShoot(unit.Position, target, weapon)) target = null;
+                if (target != null && !CanShoot(unit, target, weapon, rangeBonus)) target = null;
             }
             if (target == null && (marching || ready))
-                target = FindVisibleZombie(unit.Position, 0, weapon, preferThreat);
+                target = FindVisibleZombie(unit.Position, 0, unit.OwnerId, weapon, preferThreat, rangeBonus);
         }
         unit.TargetId = target?.Id ?? 0;
         if (target == null || !ready) return;
         unit.NextAttackTick = Tick + weapon.AttackTicks;
-        Shoot(unit.Id, unit.Position, target, weapon);
+        Shoot(unit.Id, unit.OwnerId, unit.Position, target, weapon);
     }
 
-    private Unit FindVisibleZombie(Vector2 from, int sourceId, WeaponDefinition weapon, bool preferThreat = false)
+    private Unit FindVisibleZombie(Vector2 from, int sourceId, int ownerId, WeaponDefinition weapon,
+        bool preferThreat = false, int rangeBonus = 0)
     {
-        _index.Query(from, weapon.AttackRange, _combatNearby);
+        float range = weapon.AttackRange + rangeBonus;
+        _index.Query(from, range, _combatNearby);
         Unit best = null;
         float minDistance = weapon.MinRange * weapon.MinRange;
-        float bestDistance = weapon.AttackRange * weapon.AttackRange;
+        float bestDistance = range * range;
         int bestThreat = int.MinValue;
         foreach (var unit in _combatNearby)
         {
@@ -224,7 +228,7 @@ public sealed partial class UnitWorld
             if (distance < minDistance || threat < bestThreat) continue;
             if (best != null && threat == bestThreat && (distance > bestDistance ||
                 (distance == bestDistance && unit.Id >= best.Id))) continue;
-            if (!CanFireThrough(from, unit.Position, sourceId, weapon.BlocksOnWalls)) continue;
+            if (!CanFireThrough(from, unit.Position, sourceId, weapon.BlocksOnWalls, ownerId)) continue;
             best = unit;
             bestDistance = distance;
             bestThreat = threat;
@@ -232,7 +236,7 @@ public sealed partial class UnitWorld
         return best;
     }
 
-    private void Shoot(int sourceId, Vector2 from, Unit target, WeaponDefinition weapon)
+    private void Shoot(int sourceId, int ownerId, Vector2 from, Unit target, WeaponDefinition weapon)
     {
         int directDamage = weapon.DirectDamage > 0 ? weapon.DirectDamage : weapon.Damage;
         EmitCombat(CombatEventKind.Shot, sourceId, target.Id, from, target.Position, directDamage);
@@ -260,7 +264,7 @@ public sealed partial class UnitWorld
                 if (victim.Id == sourceId || (!victim.IsZombie && !weapon.FriendlyFire)) continue;
                 var offset = victim.Position - center;
                 if (cone && offset.Dot(direction) < arcCosine * offset.Length()) continue;
-                if (!CanFireThrough(center, victim.Position, sourceId, weapon.BlocksOnWalls)) continue;
+                if (!CanFireThrough(center, victim.Position, sourceId, weapon.BlocksOnWalls, ownerId)) continue;
             }
             int damage = victim == target ? directDamage : weapon.Damage;
             DamageUnit(sourceId, from, victim, damage, weapon.DamageType, weapon.Ignites, refreshAggro: true);
@@ -325,6 +329,7 @@ public sealed partial class UnitWorld
         if (damage <= 0) return;
         int previous = target.Health;
         target.Health -= damage;
+        target.RepairAllowedTick = Tick + 5 * TicksPerSecond;
         if (EconomyEnabled) TryInfect(target);
         EmitCombat(CombatEventKind.Damage, source, target.Id, from, target.Center, previous - target.Health);
         if (target.Health != 0) return;
@@ -552,7 +557,7 @@ public sealed partial class UnitWorld
 
         if (_units.TryGetValue(attacker.TargetId, out var defender))
         {
-            if (!InReach(defender.Position)) return;
+            if (defender.Garrisoned || !InReach(defender.Position)) return;
             if (weapon.Shape == AttackShape.Cone) Sweep(attacker, defender.Position, weapon);
             else DamageUnit(attacker.Id, from, defender, weapon.Damage, weapon.DamageType);
         }
@@ -592,7 +597,14 @@ public sealed partial class UnitWorld
         tower = null;
         int source = zombie.AggroSourceId;
         if (source == 0 || Tick >= zombie.AggroUntilTick) return false;
-        if (_units.TryGetValue(source, out defender)) return !defender.IsZombie && defender.HealthHundredths > 0;
+        if (_units.TryGetValue(source, out defender))
+        {
+            if (defender.IsZombie || defender.HealthHundredths == 0) return false;
+            if (!defender.Garrisoned) return true;
+            tower = _buildings[defender.GarrisonId];
+            defender = null;
+            return true;
+        }
         return _buildings.TryGetValue(source, out tower) && tower.Health > 0 && tower.Complete &&
             !tower.Infected && tower.Definition.Kind == BuildingKind.Tower;
     }
@@ -609,7 +621,7 @@ public sealed partial class UnitWorld
         var point = defender != null ? defender.Position : BuildingEdge(from, tower);
         var grid = _planner.Grid;
         if (grid.Clear(from, point.MoveToward(from, 0.01f), out var blocked))
-            return new ZombieTarget(zombie.AggroSourceId, point, from.DistanceSquaredTo(point),
+            return new ZombieTarget(defender?.Id ?? tower.Id, point, from.DistanceSquaredTo(point),
                 defender != null ? defender.Definition.Attraction : tower.Definition.Attraction);
 
         if (!_buildings.TryGetValue(_map.BuildingAt(blocked), out var wall) ||
@@ -645,7 +657,7 @@ public sealed partial class UnitWorld
         {
             _index.Query(from, Math.Min(radius, defenderRange), _combatNearby, soldiersOnly: true);
             foreach (var other in _combatNearby)
-                Consider(other.Id, other.Position, other.Definition.Attraction);
+                if (!other.Garrisoned) Consider(other.Id, other.Position, other.Definition.Attraction);
         }
         if (_buildings.Count == 0) return best;
         foreach (var building in NearbyBuildings((Vector2I)from))
@@ -692,10 +704,10 @@ public sealed partial class UnitWorld
         return _sight[cell.X / Block, cell.Y / Block] ??= new();
     }
 
-    private bool CanFireThrough(Vector2 from, Vector2 to, int sourceId, bool blocksOnWalls)
+    private bool CanFireThrough(Vector2 from, Vector2 to, int sourceId, bool blocksOnWalls, int ownerId = 0)
     {
-        // Water passes sight. Most guns can shoot over low walls. Sample the short
-        // combat ray, including its endpoints.
+        // Water passes sight. Defender projectiles can cross allied defenses.
+        // Infected sweeps still reach through low walls. Include both ray endpoints.
         int steps = Math.Max(1, Mathf.CeilToInt(from.DistanceTo(to) * 4));
         for (int i = 0; i <= steps; i++)
         {
@@ -703,8 +715,14 @@ public sealed partial class UnitWorld
             if (_map[cell] == Terrain.Rock) return false;
             int id = _map.BuildingAt(cell);
             if (id == 0 || id == sourceId) continue;
-            if (!blocksOnWalls && _buildings.TryGetValue(id, out var wall) && wall.Definition.IsWall)
-                continue;
+            if (!blocksOnWalls && _buildings.TryGetValue(id, out var building))
+            {
+                var definition = building.Definition;
+                if (ownerId == 0 && definition.IsWall) continue;
+                if (ownerId > 0 && building.OwnerId > 0 && !building.Infected &&
+                    (definition.IsWall || definition.IsGate || definition.IsWatchtower ||
+                        definition.Kind == BuildingKind.Tower)) continue;
+            }
             return false;
         }
         return true;

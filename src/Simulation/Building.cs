@@ -53,6 +53,7 @@ public sealed class Building(int id, int ownerId, BuildingDefinition definition,
     public BuildingDefinition Definition { get; internal set; } = definition;
     public Vector2I Origin { get; } = origin;
     public int Health { get; internal set; } = definition.MaxHealth;
+    public int RepairAllowedTick { get; internal set; }
     public int ProgressTicks { get; internal set; }
     public bool Clearing { get; internal set; }
     public bool Paused { get; internal set; }
@@ -73,14 +74,15 @@ public sealed class Building(int id, int ownerId, BuildingDefinition definition,
     internal bool NoiseOnResume;
 }
 
-public enum BuildAction { Place, Pause, Resume, Cancel, Demolish }
+public enum BuildAction { Place, Pause, Resume, Cancel, Demolish, Repair }
 public enum CommandResult
 {
     Success, Duplicate, Forbidden, Invalid, Outside, BadTerrain, Occupied, InsufficientPoints, NoExit, WallTooThick,
     InsufficientResources, NoWorkers, NoFood, NoEnergy, Locked, QueueFull, Limit, Infected,
     BuildingMargin, CollectionOverlap, NoYield, NotEnoughAccess, TooManyNeighbors, NoCoverage, NeedsWater, TentTooDeep,
     NeedsWood, NeedsMineral, NeedsGrass, MarketLimit, NeedPopulation, NeedWorkshop, StorageFull,
-    BankLimit, NeedBankPopulation, NeedStoneWorkshop, NeedsOil, NeedFoundry, NeedEngineeringCenter, OilShortage, Upgrading, WoodShortage
+    BankLimit, NeedBankPopulation, NeedStoneWorkshop, NeedsOil, NeedFoundry, NeedEngineeringCenter, OilShortage, Upgrading, WoodShortage,
+    RepairCooldown, Undamaged
 }
 
 public readonly record struct BuildCommand(int PlayerId, int Sequence, BuildAction Action,
