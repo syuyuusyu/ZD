@@ -12,6 +12,7 @@ internal static class BuildingTestMap
     private static readonly Vector2I[] Logging = [new(38, 45), new(38, 79), new(88, 46), new(88, 80)];
     internal static readonly Vector2I[] OilSites = [new(84, 68), new(84, 74)];
     internal static readonly Rect2I DefenseArea = new(65, 25, 10, 10);
+    internal static readonly MapSites Ruins = MapSites.Trial();
     internal static readonly IReadOnlyList<(BuildingKind Kind, Vector2I Origin)> Sites = Plan();
 
     internal static UnitWorld CreateEconomy(UnitRules rules, out TestMap map)
@@ -31,6 +32,27 @@ internal static class BuildingTestMap
         world.UnlockDeveloperTech();
         world.FillDeveloperStock();
         return world;
+    }
+
+    // Snapshot the actual saved terrain, keeping the camp and northern approach free of large props.
+    internal static MapLayout Describe(TestMap map)
+    {
+        const int size = TestMap.Size;
+        var cells = new Terrain[size, size];
+        var lots = new bool[size, size];
+        var front = DefenseArea.Grow(2);
+        bool complete = true;
+        for (int y = 0; y < size; y++)
+        for (int x = 0; x < size; x++)
+        {
+            var cell = cells[x, y] = map[new Vector2I(x, y)];
+            if (Ruins.IsBlocked(x, y) && cell != Terrain.Rock) complete = false;
+            bool camp = x is >= 33 and <= 94 && y is >= 33 and <= 94;
+            bool approach = x >= front.Position.X && x < front.End.X && y < front.End.Y;
+            lots[x, y] = cell == Terrain.Grass && !camp && !approach;
+        }
+        // Earlier saves have open ground where the current trial has solid footprints.
+        return new MapLayout(731, cells, complete ? Ruins : MapSites.Empty, lots);
     }
 
     internal static void Paint(Terrain[,] terrain)
@@ -70,6 +92,7 @@ internal static class BuildingTestMap
             Fill(p.X + 2, p.Y + 2, 2, 2, Terrain.Dirt);
         }
         foreach (var p in OilSites) Fill(p.X, p.Y, 2, 2, Terrain.Oil);
+        Ruins.Stamp(terrain);
     }
 
     private static List<(BuildingKind, Vector2I)> Plan()

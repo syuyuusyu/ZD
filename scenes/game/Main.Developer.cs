@@ -6,6 +6,7 @@ public partial class Main
 {
     private DeveloperPanel _developer;
     private BuildingMapGuide _buildingGuide;
+    private MapTheme _trialTheme = MapTheme.Default;
     private DeveloperOverlay _debugView;
     private int _simulationSpeed = 1;
     private int _resumeSpeed = 1;
@@ -124,6 +125,11 @@ public partial class Main
             case Key.F5: QuickSave(); return true;
             case Key.F6 when _buildingGuide != null: ToggleBuildingGuide(); return true;
             case Key.F7 when _buildingGuide != null: BuildPlannedSites(); return true;
+            case Key.T when _trialLayout != null && !key.ShiftPressed:
+                _trialTheme = _trialTheme == MapTheme.City ? MapTheme.Default : MapTheme.City;
+                DrawTerrain();
+                _developer.Notice(_trialTheme.Title);
+                return true;
             case Key.F9: QuickLoad(); return true;
             case Key.P: SetDeveloperSpeed(_simulationSpeed == 0 ? _resumeSpeed : 0); return true;
             case Key.Escape when _spawnCount > 0: CancelSpawn(); return true;

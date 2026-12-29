@@ -2,7 +2,19 @@
 
 ZD 是一款使用 Godot 4 .NET 和 C# 开发的 2D 合作生存 RTS。玩家指挥部队、建设基地、改变敌人进攻路线，并共同抵御尸潮。
 
-**战斗单位概念图**　[游侠](docs/concept-art/ranger-v1.png)（[提示词](docs/concept-art/ranger-v1.md)）、[士兵](docs/concept-art/soldier-v1.png)（[提示词](docs/concept-art/soldier-v1.md)）和[狙击手](docs/concept-art/sniper-v1.png)（[提示词](docs/concept-art/sniper-v1.md)）均已完成正背面、肖像和战斗姿态初稿。下一步按游戏实际尺寸对照游侠的黄围巾与反曲弓、士兵的白条钢盔与短步枪、狙击手的灰绿兜帽与长瞄准镜。当前未替换游戏贴图。
+**战斗单位美术**　7 种守军与 8 种感染者共 23 套外观已按地图实际位移迈步。正常行进和冲锋每轮十个姿势，丧尸游荡采用八个等距离的短步姿势，近景阴影跟随落脚位置。见[常规五波游荡和冲锋前后对照](docs/concept-art/zombie-ground-compare.mp4)。上版从常规五波入口录制[实机视频](docs/concept-art/five-distance.mp4)与[半速对照](docs/concept-art/five-distance-compare.mp4)。另见[八向行军与交战](docs/concept-art/unit-distance.mp4)、[各兵种步长与提示词](docs/concept-art/unit-distance-prompts.md)和[验收记录](#战斗单位动画验收)。下一步检查高楼和城门前的遮挡。
+
+**地图布局与主题**　随机预览、建筑测试地图和满资源试摆按 T 切换[废土](src/Presentation/WastelandTheme.cs)与[末日城市](src/Presentation/CityTheme.cs)，沿用当前只读 [MapLayout](src/Simulation/MapLayout.cs)。默认废土，预览按 G 查看占格。种子 731 加 6 处废墟，两种主题的 16,384 格遮罩一致，岩石和废墟共 3,281 格，低于 30% 上限。两种建筑试玩仍保留营地、资源、北口与 67 格实体。见[同镜头三图、实机验收与复测命令](docs/concept-art/city-preview.md)。下一步检查正俯视地标边角和密集队形的贴墙辨识度。
+
+**末日城市概念图**　「折楼河湾」[错层废墟 V3](docs/concept-art/map-city-v3.png)参照废土岩壁恢复一层残墙，在巡逻路线前局部收低。附[高度对照与提示词](docs/concept-art/map-city-v3.md)、[低矮废墟 V2](docs/concept-art/map-city-v2.md)和 [V1 全景与河岸近景](docs/concept-art/map-city-v1.md)。实机已核对[临水墙角](docs/concept-art/city/close.png)与[连廊后方的四名士兵](docs/concept-art/city/patrol.png)。
+
+**废土地图概念图**　[盐海搁浅港 V1](docs/concept-art/map-wasteland-v1.png)（[设计与提示词](docs/concept-art/map-wasteland-v1.md)）已归档。缩至 520 像素宽仍能区分搁浅货轮、营地与桥头。尚未接入游戏，下一步在实际缩放下检查白色盐滩与深色桥面上的单位辨识度。
+
+**感染者概念图**　[8 种感染者的 16 套外观与提示词](#感染者概念图索引)已归档。行尸、跑尸、高管和胖子各有三套，按实体 ID 固定外观，同兵种属性和动作时序相同。特殊感染者保留原有出场条件。
+
+**工程中心概念图**　[喷火兵](docs/concept-art/flamethrower-v1.png)（[提示词](docs/concept-art/flamethrower-v1.md)）、[火箭兵](docs/concept-art/rocketeer-v1.png)（[提示词](docs/concept-art/rocketeer-v1.md)）、[重型机甲](docs/concept-art/heavy-mech-v1.png)（[提示词](docs/concept-art/heavy-mech-v1.md)）、[近战变种人](docs/concept-art/mutant-v1.png)（[提示词](docs/concept-art/mutant-v1.md)）已完成正背面、肖像和战斗姿态初稿。四张均为 1536 × 1024 PNG，已核对各视图。四种进阶兵和三种兵营单位共用[战斗图集](assets/units/combat-eight.png)。
+
+**兵营概念图**　[游侠](docs/concept-art/ranger-v1.png)（[提示词](docs/concept-art/ranger-v1.md)）、[士兵](docs/concept-art/soldier-v1.png)（[提示词](docs/concept-art/soldier-v1.md)）和[狙击手](docs/concept-art/sniper-v1.png)（[提示词](docs/concept-art/sniper-v1.md)）均已完成正背面、肖像和战斗姿态初稿。辨认时注意游侠的黄围巾与反曲弓、士兵的白条钢盔与短步枪、狙击手的灰绿兜帽与长瞄准镜。
 
 **M9 建筑动画**　两级风车已换成[太阳能发电站](#太阳能与全景动画)，保持原电量、间距和升级费用。开局选「满资源试摆」按 F7，默认全景即可查看 24 种经济建筑的动作。等距与正俯视下太阳能板都会缓慢俯仰，阳光扫过板面。按 P 暂停，英文句点单步。正常运营仍选「建筑测试地图」。下一步核对高楼与单位遮挡，结合双机经济试玩观察停电和复产反馈。
 
@@ -21,6 +33,62 @@ F5 进入[开局设置](#开局设置与单位配置)，选择[经济与生产](
 **试玩窗口**　五波主场景独立启动时默认全屏，按 **F11** 切换窗口和全屏。命令行用 `godot --path . --windowed` 可直接以窗口启动。若编辑器嵌入了游戏画面，请改用独立窗口运行。
 
 **首个交付版本 v0.1** 覆盖 M0～M2。玩家可以在测试地图上移动和缩放视角，框选 100 名占位士兵，右键指挥他们分散到达目标区域。M3 在此基础上加入动态寻路与局部避让。
+
+## 战斗单位动画验收
+
+- [x] [战斗图集](docs/concept-art/unit-sprite-prompts.md)覆盖 15 个兵种、23 套外观。[八向版](docs/concept-art/unit-eight-prompts.md)新增 694 格动作，左侧三向镜像绘制。火箭兵保留独立出拳帧，跃尸会收势起跳。未改动兵种参数、波次、快照和回放格式。
+- [x] [补帧图集](assets/units/combat-motion.png)增加 820 格，含 460 格移动、345 格常规攻击和 15 格火箭兵近战。原移动每轮四帧改为八帧。首发即时射击保留开火时刻，连续攻击增加准备姿势，高攻速单位压缩收招。
+- [x] [跑步节奏](src/Presentation/UnitArt.cs)按每个逻辑步走过的地图距离累计，用脚底位置的插值比例选帧。15 个兵种验证同距离不同分步，并覆盖折返、转向、重复绘制、静止和越墙落地。[新跨步](assets/units/combat-stride.png)共 230 格，最大跨步每次占一轮的 1/6，原跨步保留作过渡。游荡和冲锋共用相位，游荡时使用幅度较小的姿势。
+- [x] 主菜单点「常规五波防守」，在等距 250% 下让狙击手水平向右走，再切至北侧游荡跑尸，按 Enter 开启第一波。对照前后各 210 帧，狙击手在视频前 40 帧内的脚部最大横向跨度约从 43 增至 61 像素（统一输出为 1152 × 648，脚部深色轮廓估算）。跑尸游荡每轮 0.64 格，冲锋每轮 1.4 格，以 0.3 和 1.75 格/秒行进时分别约 0.94 和 2.5 步/秒。对比[上版](docs/concept-art/unit-stride.mp4)齐射的 27 张原始截图，只有开火前第 0 步不同，第 1–26 步完全一致。
+- [x] [丧尸落脚对照](docs/concept-art/zombie-ground-compare.mp4)采用同一五波镜头，上方修正前，下方修正后，先原速再半速。16 套外观的 800 格移动图像最下方不透明度过半的像素均在第 115 行（从 0 计）。原圆影中心与伸出的脚分离，改为浅底影叠加脚底轮廓，翻墙期间保留地面投影。对比修正前后的等距八向截图，128 处丧尸脚底均出现贴地暗部，守军行像素不变。跑尸游荡单个姿势持续的最大距离由 0.28 格降至 0.08 格。测试覆盖八种丧尸的游荡周期与进攻切换。
+- [x] [动画测试](tests/UnitAnimationTests.cs)通过无窗口与 macOS 窗口检查。检查基础 1178 格、过渡 820 格和跨步 230 格的映射、内容与透明留白，核对所有兵种的步态循环、跑尸前摇和命中、快速射击及出拳收势。等距和正俯视下分别逐一比对 23 套外观的八个移动朝向。七种守军按实际移速绕八边形一周，192 步后均返回起点附近。
+- [x] 两种投影下各用八名狙击手齐射，首步击倒八只行尸，逐方向对比落地、淡出、清除后的画面，检查暂停时像素稳定。攻击按目标方向选择动作，倒地按受击、跌倒、落地、淡出四个阶段播放，共 24 步（1.2 秒）。 比对补帧前后的 27 张齐射原始截图，只有进入场景的第 0 步和开火后的第 3–6 步画面变化，命中的第 1 步及第 7–26 步保持一致。
+- [x] `dotnet build ZD.csproj` 零警告、零错误，`bash tests/smoke.sh`、Unit、Combat、Roster、Defense 通过。五波自动验收在第 4779 步获胜。`bash tests/performance.sh` 的 53 组终态全部符合基线。完成本地审查，未进行外部审查。
+- 初版已通过 `bash tests/replay.sh` 的 18 组录制与独立回放，以及 `bash tests/lan-match.sh` 的本机双进程检查。本次只改动表现，未重跑这两项。
+
+[八向行军与交战](docs/concept-art/unit-distance.mp4)每秒 20 帧，依次编码 `.godot/distance-move-000.png` 至 191、`.godot/distance-volley-00.png` 至 26 和 `.godot/distance-000.png` 至 080，共 300 帧，无音轨。[常规五波对照](docs/concept-art/five-distance-compare.mp4)按每秒 10 帧同步播放，上方为固定步频，下方为按位移迈步。复测命令如下，去掉 `-- --animation-shot=ground` 可跳过截图输出和行军录像。
+
+```sh
+dotnet build ZD.csproj
+export GODOT_MCP_RUNTIME=0
+godot --headless --path . res://tests/UnitAnimationTests.tscn
+godot --path . --windowed --resolution 1152x648 res://tests/UnitAnimationTests.tscn -- --animation-shot=ground
+bash tests/smoke.sh
+for suite in Unit Combat Roster Defense; do godot --headless --path . "res://tests/${suite}Tests.tscn" || exit 1; done
+bash tests/performance.sh
+```
+
+Apple M4 Pro，Godot 4.8 .NET Debug，Metal 窗口 1152 × 648，常规细节。持续进攻场景均有 100 名守军，每档 120 个逻辑步、360 帧。耗时单位为毫秒，三项依次是平均、P95 和最大值。绘制只计 `UnitView._Draw` 提交命令耗时，分配只计模拟。
+
+| 丧尸数 | 同屏峰值 | 模拟步 | 单位绘制 | 帧间隔 | 分配 KiB / GC 次数 |
+| ---: | ---: | --- | --- | --- | --- |
+| 10000 | 2627 | 10.642 / 12.140 / 13.746 | 1.658 / 1.956 / 2.141 | 7.320 / 14.621 / 17.755 | 946.9 / 0 |
+| 30000 | 7432 | 39.546 / 42.347 / 48.350 | 4.134 / 4.888 / 5.255 | 19.588 / 49.764 / 56.742 | 1117.7 / 0 |
+
+3 万档模拟步均在 20 TPS 的 50 ms 预算内，帧间隔仍超过 60 FPS 的预算。密集远景保留动画，省略感染者阴影和未选中单位的血条。倒地队列与其他战斗反馈各限 512 条。首次入镜前已死亡的单位可能只有简化标记。跨设备和建筑遮挡待实机检查。
+
+## 感染者概念图索引
+
+16 张初稿均为 1536 × 1024 PNG，已核对正面、背面、肖像和战斗姿态。行尸、跑尸、高管和胖子用于常规地图或五波防守，其他四种目前仅用于专项场景。
+
+| 设定图 | 造型与动作 | 生成记录 |
+| --- | --- | --- |
+| [行尸](docs/concept-art/zombie-walker-v1.png) | 灰蓝工装、歪斜的肩线，拖步伸手抓挠 | [提示词](docs/concept-art/zombie-walker-v1.md) |
+| [行尸 · 花店女店主](docs/concept-art/zombie-walker-florist-v1.png) | 褪绿头巾、碎花裙和灰蓝围裙 | [提示词](docs/concept-art/zombie-walker-florist-v1.md) |
+| [行尸 · 通勤族](docs/concept-art/zombie-walker-commuter-v1.png) | 驼色长风衣、灰蓝针织衫和旧挎包 | [提示词](docs/concept-art/zombie-walker-commuter-v1.md) |
+| [跑尸](docs/concept-art/zombie-runner-v1.png) | 红夹克背部有白条，前倾冲刺 | [提示词](docs/concept-art/zombie-runner-v1.md) |
+| [跑尸 · 短跑选手](docs/concept-art/zombie-runner-sprinter-v1.png) | 象牙白跑步背心、朱红斜带和黑短裤 | [提示词](docs/concept-art/zombie-runner-sprinter-v1.md) |
+| [跑尸 · 机修女工](docs/concept-art/zombie-runner-mechanic-v1.png) | 赤铜马尾、深青工装和砖红内衫 | [提示词](docs/concept-art/zombie-runner-mechanic-v1.md) |
+| [高管](docs/concept-art/zombie-executive-v1.png) | 银色背头、紫西装和金领带，跨步抓击 | [提示词](docs/concept-art/zombie-executive-v1.md) |
+| [高管 · 女行长](docs/concept-art/zombie-executive-banker-v1.png) | 黑色低发髻、象牙白阔肩套装、金色丝巾 | [提示词](docs/concept-art/zombie-executive-banker-v1.md) |
+| [高管 · 酒店总经理](docs/concept-art/zombie-executive-hotelier-v1.png) | 秃顶、卷翘八字胡、墨绿礼服和金色马甲 | [提示词](docs/concept-art/zombie-executive-hotelier-v1.md) |
+| [胖子](docs/concept-art/zombie-fatty-v1.png) | 赭色围裙包住圆腹，俯身砸拳 | [提示词](docs/concept-art/zombie-fatty-v1.md) |
+| [胖子 · 码头搬运工](docs/concept-art/zombie-fatty-dockworker-v1.png) | 橙红针织帽、蓝白海魂衫、靛蓝背带裤 | [提示词](docs/concept-art/zombie-fatty-dockworker-v1.md) |
+| [胖子 · 女卡车司机](docs/concept-art/zombie-fatty-trucker-v1.png) | 金色双辫、红黑格子衫、米色背心 | [提示词](docs/concept-art/zombie-fatty-trucker-v1.md) |
+| [跃尸](docs/concept-art/zombie-leaper-v1.png) | 白色肩胛骨板、长指尖和屈起的双腿，收膝越墙 | [提示词](docs/concept-art/zombie-leaper-v1.md) |
+| [酸液感染者](docs/concept-art/zombie-acid-spitter-v1.png) | 黄绿色喉囊和肩后双囊，仰头蓄力后吐出酸液弹 | [提示词](docs/concept-art/zombie-acid-spitter-v1.md) |
+| [巨兽](docs/concept-art/zombie-behemoth-v1.png) | 赤色扇形耳廓，伏地疾冲，单臂横扫 | [提示词](docs/concept-art/zombie-behemoth-v1.md) |
+| [巨人](docs/concept-art/zombie-giant-v1.png) | 骨甲覆盖耳部和宽肩，直立挥动加粗的右臂横扫 | [提示词](docs/concept-art/zombie-giant-v1.md) |
 
 ## 新会话交接
 
@@ -1037,3 +1105,15 @@ bash tests/performance.sh
 | M9 开发者试玩 | [试玩操作](#开发者试玩)与[专项测试](tests/DeveloperTests.cs)覆盖单人模式、免付费、快速生产、刷怪及恢复存档。 | 见[新会话交接](#新会话交接)中的试玩方法与待验证项。 |
 | M9 默认电网开局 | [单人开局与首波对照](#m9-默认电网开局验收记录)覆盖正常生产、住宅通道、反击时机及停产提示。 | 双机默认电网实玩，核对两席扩张与工业链断电恢复。 |
 | M9 建筑与防御 | [测试地图](#建筑测试地图)验证 149 座试摆与庄稼遮挡。[四向门与友军通行](#四向门与友军通行)通过 21 个模块、18 组回放、同机双进程及 26 组性能基线。 | [防御美术与待定设计](docs/concept-art/README.md#后续设计可直接使用的参考)，跨设备联机待复测。 |
+| 战斗单位美术 | [动画验收](#战斗单位动画验收)覆盖 23 套外观、两种投影、八向距离驱动步态、游荡与冲锋切换、丧尸脚底接触阴影、停步、暂停、攻击和收势、倒地与 53 组性能终态。 | 高楼和防御建筑前的遮挡、跨设备实玩待验证。 |
+| 废土随机地形 | [复测命令与五张实拍](docs/concept-art/wasteland-preview.md)覆盖河谷、汇流、入湖、临水崖和占格。构建、启动冒烟通过。独立 .NET 检查 261 个种子均可复现且水系四邻连通。实机 R → P 与 G → G 后画面均逐像素复原。 | 未接入正式对局，单位遮挡、窄口通行及 GPU 性能待验证。 |
+| 废土林地与资源 | [实测图与参数](docs/concept-art/wasteland-preview.md)覆盖种子 731 和 18。独立 .NET 对照 0～260、731 共 262 个种子，原山水逐格不变，五类资源齐全，重复生成一致。构建和启动冒烟通过，实机 R → P 和 G → G 均恢复原画面。 | 废车、货柜为视觉装饰，采集和通行未接入。 |
+| 废土工业遗迹 | [实机图与复测参数](docs/concept-art/wasteland-preview.md)覆盖两种公路朝向与三个近景。261 个种子预留格无重叠，船到水面 1～4 格。构建与启动冒烟通过，实机验证 0～4 镜头、R / P、G、H。 | 预览每图一段 23 格直路，未接入正式通行和视野。 |
+| 废土建筑试玩 | `dotnet build ZD.csproj` 零警告、零错误，`bash tests/smoke.sh` 通过。用 `GODOT_MCP_RUNTIME=0 godot --headless --path . res://tests/BuildingMapTests.tscn` 和同目录 `BuildingAnimationTests.tscn` 验证双入口、Tab 往返、149 座建筑与动画。Metal 实机读回两种遮罩均为 125 水、1024 林、104 矿油、14524 草、607 泥。 | 保留原图，景物不占格。普通对局和联机地形未变。 |
+| 废土水面与树冠 | 复跑上一行构建、冒烟和两个无窗口场景通过。Godot 4.8 Metal 双入口实测暂停后隔 6 帧像素一致，单步后画面变化，两个材质时钟推进 0.05 秒。已查看正俯视和随机河谷，附 [11 秒实录](docs/concept-art/wasteland-motion.mp4)。 | 独立预览按本地时间播放，复测种子或占格时应在同一动画时刻比对画面。 |
+| 末日城市概念图 | 两张 1672 × 941 PNG 缩至 520 像素宽查看，全景可辨认玻璃楼、红旗和桥头，近景可沿右岸看清通往商铺尽头的窄路。 | 仅作美术参考，未接入游戏或验证通行。 |
+| 末日城市低矮废墟 V2 | 1672 × 941 全景缩至 520 像素宽，仍能分辨右下停车楼后方的三名巡逻兵。 | 仅作静态对照，未接入游戏。 |
+| 末日城市错层废墟 V3 | 与废土全景同为 1672 × 941，缩至 520 像素宽对照，桥头和车库起伏接近岩壁，巡逻队三人可辨。 | 公交车后红砖墙略高，未验证实机遮挡。 |
+| 废墟阻挡与地面装饰 | `dotnet build ZD.csproj` 零警告零错误。运行 `GODOT_MCP_RUNTIME=0 godot --headless --path . res://tests/WastelandTests.tscn` 验证 10 个种子和两种试玩存读。另测 261 个种子，岩石与废墟合计 2947～3524 格，上限 4915 格。种子 731 额外加 6 处后岩石 3214→3080，废墟 67→201。实机核对两种试玩的 67 格基底和随机预览占格。冒烟、Map、Navigation、Developer、BuildingMap、BuildingAnimation、`bash tests/replay.sh` 18 组和 `bash tests/lan-match.sh` 均通过。 | 旧档按原有占格恢复。正俯视使用旋转后的等距船体，城市美术组合尚未接入。 |
+| 地图布局与主题拆分 | `dotnet build ZD.csproj` 零警告零错误。`GODOT_MCP_RUNTIME=0 godot --headless --path . res://tests/WastelandTests.tscn` 覆盖网格测试主题与废土往返切换、两种投影、地形预算及试玩存读。用改前生成器对照 261 个种子，每个种子使用默认、0、8 处额外废墟，共 783 张图、12,828,672 格，地形、预留、阻挡与地标位置一致。种子 731 额外 6 处的预览和满资源试摆共 8 张实机截图逐字节一致。冒烟、Map、Navigation、Developer、BuildingMap 和 BuildingAnimation 通过。`bash tests/replay.sh` 18 组通过，`bash tests/lan-match.sh` 五波结束时两端均为第 6445 步，快照和时间线一致。 | 网格主题只供测试，末日城市资源及选择菜单尚未接入。 |
+| 末日城市主题 | [四阶段实机截图与复测](docs/concept-art/city-preview.md)。M4 Pro、Godot 4.8 Metal，种子 731 加 6 处废墟，16,384 格遮罩逐字节一致，3080 + 201 = 3281 格。重复导出的城市图一致，暂停、单独推进水面和树冠、恢复时钟通过。两种建筑试玩换主题及投影前后存档一致。构建零警告零错误，冒烟、CityTheme、Wasteland、BuildingMap、BuildingAnimation、Map、Navigation、Command、Developer 通过。回放 18 组通过，双进程五波在 6445 步终态与时间线一致。 | 默认废土，T 仅供预览与建筑试玩。正俯视复用等距地标，未穷举随机窄口下密集队形的遮挡。 |

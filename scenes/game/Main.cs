@@ -21,6 +21,8 @@ public partial class Main : Node2D
     private LanSession _session;
     internal LanSession Session => _session;
     private int _renderedVersion;
+    private MapLayout _trialLayout;
+    private TerrainLayer _terrainLayer;
     private BuildingView _buildings;
     private BuildingDefinition _tool;
     private CommandMode _mode;
@@ -450,6 +452,7 @@ public partial class Main : Node2D
         _view.CaptureEvents(_buildings);
         _audio.Play(World);
         if (_map.TerrainVersion != _renderedVersion) RebuildTerrain();
+        else _terrainLayer?.SetTime(World.Tick * 0.05f);
         Orders.RemoveDestroyed();
         RefreshBuildingSelection();
         if (World.MatchFinished || (_mode is CommandMode.ForceMove or CommandMode.AttackMove && Orders.Selected.Count == 0))
@@ -517,7 +520,7 @@ public partial class Main : Node2D
         {
             Orders.CancelDrag();
             _camera.ToggleProjection();
-            RebuildTerrain();
+            DrawTerrain();
         }
         else if (_mode != CommandMode.Build && key.IsActionPressed("force_move"))
             HandleBar(1);
@@ -543,7 +546,20 @@ public partial class Main : Node2D
     private void RebuildTerrain()
     {
         _renderedVersion = _map.TerrainVersion;
-        GetNode<MeshInstance2D>("Terrain").Mesh = TerrainMesh.Build(_map, _camera.Projection);
+        _trialLayout = _map.BuildingTrial ? BuildingTestMap.Describe(_map) : null;
+        DrawTerrain();
+    }
+
+    private void DrawTerrain()
+    {
+        var terrain = GetNode<MeshInstance2D>("Terrain");
+        var previous = _terrainLayer;
+        _terrainLayer = _trialLayout == null ? null : _trialTheme.Build(_trialLayout, _camera.Projection);
+        previous?.Free();
+        terrain.Mesh = _terrainLayer == null ? TerrainMesh.Build(_map, _camera.Projection) : null;
+        if (_terrainLayer == null) return;
+        _terrainLayer.SetTime(World.Tick * 0.05f);
+        terrain.AddChild(_terrainLayer);
     }
 
     public override void _Process(double delta)

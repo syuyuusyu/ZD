@@ -20,6 +20,7 @@ public partial class BuildingMapTests : Node
             game.RulesPath = $"user://map-test-{Guid.NewGuid():N}.json";
             AddChild(game);
             ChooseMap(game, "满资源试摆");
+            CheckTerrainLayer(game);
             var world = game.World;
             var buildingView = game.GetNode<BuildingView>("Buildings");
             foreach (var kind in Enum.GetValues<BuildingKind>())
@@ -115,6 +116,7 @@ public partial class BuildingMapTests : Node
                 firstWave.All(unit => unit.Position.Y < BuildingTestMap.DefenseArea.Position.Y),
                 "All first-wave units must spawn north of the defense area");
             CheckCampEconomy();
+            CheckTerrainMotion(game, world);
             GD.Print($"ZD_BUILDING_MAP_OK buildings={restored.Buildings.Count} tents={tents.Length} farms={farms.Length}");
             GetTree().Quit();
         }
@@ -133,6 +135,7 @@ public partial class BuildingMapTests : Node
         {
             AddChild(game);
             ChooseMap(game, "建筑测试地图");
+            CheckTerrainLayer(game);
             var world = game.World;
             var opening = world.Economy(1);
             GD.Print($"ZD_CAMP_START gold={opening.Gold} wood={opening.Wood} free={world.FreeBuild} instant={world.InstantProduction}");
@@ -209,6 +212,53 @@ public partial class BuildingMapTests : Node
         {
             game.QueueFree();
         }
+    }
+
+    private static void CheckTerrainLayer(Main game)
+    {
+        var terrain = game.GetNode<MeshInstance2D>("Terrain");
+        Check(terrain.Mesh == null && terrain.GetChildren().OfType<Polygon2D>().Count() == 1,
+            "Building trials must show one themed terrain layer");
+        var layer = terrain.GetChildren().OfType<TerrainLayer>().Single();
+        Check(layer.Material is ShaderMaterial,
+            "Building trials must use a shader material for the terrain layer");
+        var material = (ShaderMaterial)layer.Material;
+        var texture = material.GetShaderParameter("cells").As<Texture2D>();
+        Check(texture != null && texture.GetWidth() == TestMap.Size && texture.GetHeight() == TestMap.Size &&
+              material.GetShaderParameter("isometric").AsBool(),
+            "Building trials must use the 128-square terrain mask in isometric view");
+
+        game._UnhandledInput(new InputEventKey { Keycode = Key.Tab, Pressed = true });
+        layer = terrain.GetChildren().OfType<TerrainLayer>().Single();
+        Check(layer.Material is ShaderMaterial topDown && !topDown.GetShaderParameter("isometric").AsBool(),
+            "Terrain must switch to top-down projection with the map");
+        game._UnhandledInput(new InputEventKey { Keycode = Key.Tab, Pressed = true });
+        layer = terrain.GetChildren().OfType<TerrainLayer>().Single();
+        Check(layer.Material is ShaderMaterial restored && restored.GetShaderParameter("isometric").AsBool() &&
+              terrain.GetChildren().OfType<Polygon2D>().Count() == 1,
+            "Returning to isometric view must restore the single terrain layer");
+    }
+
+    private static void CheckTerrainMotion(Main game, UnitWorld world)
+    {
+        TerrainLayer Layer() => game.GetNode("Terrain").GetChildren().OfType<TerrainLayer>().Single();
+        ShaderMaterial Water() => (ShaderMaterial)Layer().Material;
+        ShaderMaterial Foliage() => (ShaderMaterial)Layer().Details.Material;
+        bool AtTick(ShaderMaterial material) =>
+            Math.Abs(material.GetShaderParameter("motion_time").AsSingle() - world.Tick * 0.05f) < 0.0001f;
+
+        int tick = world.Tick;
+        game._Input(new InputEventKey { Keycode = Key.P, Pressed = true });
+        game._PhysicsProcess(0.05);
+        Check(world.Tick == tick && AtTick(Water()) && AtTick(Foliage()),
+            "Water and tree animation should stay at the current simulation tick while paused");
+        game._Input(new InputEventKey { Keycode = Key.Period, Pressed = true });
+        Check(world.Tick == tick + 1 && AtTick(Water()) && AtTick(Foliage()),
+            "A single simulation step should advance water and tree animation once");
+        game._UnhandledInput(new InputEventKey { Keycode = Key.Tab, Pressed = true });
+        Check(!Water().GetShaderParameter("isometric").AsBool() && AtTick(Water()) && AtTick(Foliage()),
+            "Water and tree animation phase should be preserved in top-down projection");
+        game._UnhandledInput(new InputEventKey { Keycode = Key.Tab, Pressed = true });
     }
 
     private static void Advance(UnitWorld world, int ticks)

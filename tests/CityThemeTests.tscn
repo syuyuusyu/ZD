@@ -1,0 +1,6 @@
+[gd_scene load_steps=2 format=3]
+
+[ext_resource type="Script" path="res://tests/CityThemeTests.cs" id="1_city_theme"]
+
+[node name="CityThemeTests" type="Node"]
+script = ExtResource("1_city_theme")

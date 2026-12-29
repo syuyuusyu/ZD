@@ -120,7 +120,7 @@ public sealed partial class TestMap
         var before = this[cell];
         var after = (before, edit) switch
         {
-            (Terrain.Rock, TerrainEdit.Dig) => Terrain.Grass,
+            (Terrain.Rock, TerrainEdit.Dig) when !BuildingTrial || !BuildingTestMap.Ruins.IsBlocked(cell.X, cell.Y) => Terrain.Grass,
             (Terrain.Grass, TerrainEdit.PlaceRock) when !occupied => Terrain.Rock,
             (Terrain.Water, TerrainEdit.BuildBridge) => Terrain.Bridge,
             (Terrain.Bridge, TerrainEdit.RemoveBridge) when !occupied => Terrain.Water,
