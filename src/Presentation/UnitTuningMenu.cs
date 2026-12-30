@@ -7,6 +7,7 @@ using System.Linq;
 /// <summary>Opening rules editor. Persistence and scene transitions belong to the caller.</summary>
 public partial class UnitTuningMenu : CanvasLayer
 {
+    internal const int FormalGameMode = 9;
     private static readonly Color Background = new("081411");
     private static readonly Color Panel = new("14241e");
     private static readonly Color PanelRaised = new("1b3027");
@@ -28,9 +29,27 @@ public partial class UnitTuningMenu : CanvasLayer
 
     private readonly Dictionary<string, LineEdit> _inputs = new();
     private readonly Dictionary<UnitType, Button> _unitButtons = new();
+    private readonly Dictionary<UnitType, LineEdit> _battleInputs = new();
+    private readonly Dictionary<UnitType, int> _battleForces = new()
+    {
+        [UnitType.Soldier] = 40, [UnitType.Ranger] = 20, [UnitType.Sniper] = 10,
+        [UnitType.Flamer] = 10, [UnitType.RocketTrooper] = 8, [UnitType.Mech] = 6, [UnitType.Mutant] = 6
+    };
     private Button _gridButton;
     private bool _editingGrid;
     private Control _root;
+    private Control _mainPage;
+    private Control _battlePage;
+    private Control _randomPage;
+    private bool _formalSetup;
+    private Label _randomTitle;
+    private Button _randomStart;
+    private LineEdit _mapSideInput;
+    private LineEdit _mapSeedInput;
+    private OptionButton _mapThemeInput;
+    private OptionButton _difficultyInput;
+    private Label _randomStatus;
+    private Label _battleStatus;
     private VBoxContainer _fieldList;
     private ScrollContainer _fieldScroll;
     private Label _status;
@@ -41,7 +60,21 @@ public partial class UnitTuningMenu : CanvasLayer
     private UnitType _selectedType = UnitType.Soldier;
 
     internal event Action<UnitRules, int> Requested;
-    internal void OpenLan() => Submit(3);
+    internal IReadOnlyDictionary<UnitType, int> BattleForces => _battleForces;
+    internal int MapSide { get; private set; }
+    internal int MapSeed { get; private set; }
+    internal HordeDifficulty SelectedDifficulty => _difficultyInput == null
+        ? HordeDifficulty.Maximum : (HordeDifficulty)_difficultyInput.GetSelectedId();
+    internal MapTheme SelectedTheme => _mapThemeInput.GetSelectedId() switch
+    {
+        1 => MapTheme.City,
+        2 => MapTheme.LastLights,
+        _ => MapTheme.Default
+    };
+    internal void OpenLan()
+    {
+        if (!_formalSetup) Submit(3);
+    }
 
     public override void _Ready()
     {
@@ -57,7 +90,7 @@ public partial class UnitTuningMenu : CanvasLayer
         _draftRules = _savedRules;
         Visible = true;
         RefreshFields();
-        SetStatus(string.IsNullOrWhiteSpace(warning) ? "保存位置   user://units.json     ·     开始对局时自动保存修改。" : warning, false);
+        SetStatus(string.IsNullOrWhiteSpace(warning) ? "测试配置   user://units.json     ·     进入测试或局域网时自动保存修改。" : warning, false);
         RefreshDirty();
     }
 
@@ -70,7 +103,12 @@ public partial class UnitTuningMenu : CanvasLayer
         SetStatus("配置已保存到 user://units.json。", false);
     }
 
-    internal void ShowError(string message) => SetStatus(message, true);
+    internal void ShowError(string message)
+    {
+        CloseBattleSetup();
+        CloseRandomMapSetup();
+        SetStatus(message, true);
+    }
 
     private void BuildUi()
     {
@@ -83,6 +121,7 @@ public partial class UnitTuningMenu : CanvasLayer
         _root.AddChild(tint);
 
         var margin = new MarginContainer { Name = "Page", AnchorRight = 1, AnchorBottom = 1 };
+        _mainPage = margin;
         margin.AddThemeConstantOverride("margin_left", 22); margin.AddThemeConstantOverride("margin_right", 22);
         margin.AddThemeConstantOverride("margin_top", 16); margin.AddThemeConstantOverride("margin_bottom", 16);
         _root.AddChild(margin);
@@ -93,10 +132,15 @@ public partial class UnitTuningMenu : CanvasLayer
         var titleStack = new VBoxContainer { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill };
         titleStack.AddThemeConstantOverride("separation", 1); header.AddChild(titleStack);
         var title = new Label { Text = "开局设置", Name = "Title" }; title.AddThemeFontSizeOverride("font_size", 25); title.AddThemeColorOverride("font_color", Lime); titleStack.AddChild(title);
-        var subtitle = new Label { Text = "经济建设与五波防守   /   开局后锁定单位与电网参数", Name = "Subtitle" };
+        var subtitle = new Label { Text = "正式游戏使用内置单位和电网参数，不会应用或保存下方的测试修改。", Name = "Subtitle" };
         subtitle.AddThemeFontSizeOverride("font_size", 12); subtitle.AddThemeColorOverride("font_color", Muted); titleStack.AddChild(subtitle);
         _dirtyLabel = new Label { Name = "Dirty", Text = "已保存", VerticalAlignment = VerticalAlignment.Center };
         _dirtyLabel.AddThemeColorOverride("font_color", Muted); header.AddChild(_dirtyLabel);
+        var formal = MakeButton("FormalGame", "正式游戏", Lime, true);
+        formal.CustomMinimumSize = new Vector2(160, 42);
+        formal.TooltipText = "单人百日生存 · 随机地图 · 战争迷雾 · 10 波尸潮";
+        formal.Pressed += () => OpenRandomMapSetup(formal: true);
+        header.AddChild(formal);
 
         var columns = new HBoxContainer { SizeFlagsVertical = Control.SizeFlags.ExpandFill };
         columns.AddThemeConstantOverride("separation", 12); page.AddChild(columns);
@@ -139,7 +183,7 @@ public partial class UnitTuningMenu : CanvasLayer
         var noteCard = BuildCard("使用说明", "", 0); aside.AddChild(noteCard);
         var notes = (VBoxContainer)noteCard.GetChild(0);
         AddNote(notes, "01", "编辑单位", "切换分类会保留修改。回血比例 0.04 表示每秒恢复 4% 生命。");
-        AddNote(notes, "02", "保存和撤销", "开始时自动保存修改。恢复默认值后，仍可撤销。");
+        AddNote(notes, "02", "保存和撤销", "进入测试或局域网时自动保存。恢复默认值后，仍可撤销。");
         AddNote(notes, "03", "局域网", "本局使用房主的设置，不会覆盖来宾的本地配置。");
         var spacer = new Control { SizeFlagsVertical = Control.SizeFlags.ExpandFill }; aside.AddChild(spacer);
         var save = MakeButton("Save", "保存配置", Lime, true); save.Pressed += () => Submit(0); aside.AddChild(save);
@@ -150,14 +194,18 @@ public partial class UnitTuningMenu : CanvasLayer
         _status = new Label { Name = "Status", Text = "", CustomMinimumSize = new Vector2(0, 22), AutowrapMode = TextServer.AutowrapMode.WordSmart };
         _status.AddThemeFontSizeOverride("font_size", 13); footer.AddChild(_status);
         var actions = new HBoxContainer { Name = "Actions" }; actions.AddThemeConstantOverride("separation", 9); footer.AddChild(actions);
-        var economy = MakeButton("Economy", "经济与生产", Lime, true); economy.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill; economy.Pressed += () => Submit(4); actions.AddChild(economy);
+        var economy = MakeButton("Economy", "经济与生产", new Color("35584b"), false);
+        economy.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
+        economy.TooltipText = "使用自定义单位和电网参数测试百日生存";
+        economy.Pressed += () => OpenRandomMapSetup(formal: false);
+        actions.AddChild(economy);
         var developer = MakeButton("Developer", "开发者试玩", new Color("35584b"), false); developer.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill; developer.Pressed += () => Submit(5); actions.AddChild(developer);
         var buildingEconomy = MakeButton("BuildingEconomy", "建筑测试地图", new Color("35584b"), false);
         buildingEconomy.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
         buildingEconomy.TooltipText = $"营地运营 · {EconomyRules.Initial.Gold} 金、{EconomyRules.Initial.Wood} 木 · 正常费用、科技与工期 · 使用开局电网参数";
         buildingEconomy.Pressed += () => Submit(7);
         actions.AddChild(buildingEconomy);
-        var start = MakeButton("Start", "常规五波防守", new Color("243b30"), false); start.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill; start.Pressed += () => Submit(1); actions.AddChild(start);
+        var start = MakeButton("Start", "常规防守测试", new Color("243b30"), false); start.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill; start.Pressed += () => Submit(1); actions.AddChild(start);
         var heavy = MakeButton("Heavy", "重装试玩", new Color("243b30"), false); heavy.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill; heavy.Pressed += () => Submit(2); actions.AddChild(heavy);
         var lan = MakeButton("Lan", "局域网   F2", new Color("243b30"), false); lan.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill; lan.Pressed += () => Submit(3); actions.AddChild(lan);
         var trial = MakeButton("BuildingTrial", "满资源试摆", new Color("57452d"), false);
@@ -165,6 +213,228 @@ public partial class UnitTuningMenu : CanvasLayer
         trial.TooltipText = "建筑测试地图 · 满资源、全图供电、全科技、免费建造、瞬时生产 · F7 按规划建造";
         trial.Pressed += () => Submit(6);
         actions.AddChild(trial);
+
+        var battleTrial = MakeButton("BattleTrial", "战斗测试地图", new Color("57452d"), false);
+        battleTrial.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
+        battleTrial.TooltipText = "200×200 战斗测试地图 · 随机地形 · 10,000 只游荡丧尸 · 开局暂停";
+        battleTrial.Pressed += OpenBattleSetup;
+        actions.AddChild(battleTrial);
+
+        BuildBattleSetup();
+        BuildRandomMapSetup();
+    }
+
+    private void BuildBattleSetup()
+    {
+        var center = new CenterContainer { Name = "BattleSetup", AnchorRight = 1, AnchorBottom = 1, Visible = false, MouseFilter = Control.MouseFilterEnum.Stop };
+        _battlePage = center;
+        _root.AddChild(center);
+        var card = new PanelContainer { CustomMinimumSize = new Vector2(700, 0), MouseFilter = Control.MouseFilterEnum.Stop };
+        card.AddThemeStyleboxOverride("panel", new StyleBoxFlat { BgColor = Panel, BorderColor = Border, BorderWidthLeft = 1, BorderWidthTop = 1, BorderWidthRight = 1, BorderWidthBottom = 1, CornerRadiusTopLeft = 8, CornerRadiusTopRight = 8, CornerRadiusBottomLeft = 8, CornerRadiusBottomRight = 8, ContentMarginLeft = 22, ContentMarginRight = 22, ContentMarginTop = 18, ContentMarginBottom = 18 });
+        center.AddChild(card);
+        var body = new VBoxContainer(); body.AddThemeConstantOverride("separation", 10); card.AddChild(body);
+        var title = new Label { Text = "战斗测试地图", Name = "BattleTitle" };
+        title.AddThemeFontSizeOverride("font_size", 24); title.AddThemeColorOverride("font_color", Lime); body.AddChild(title);
+        var description = new Label { Text = "200×200 随机地形 · 10,000 只游荡丧尸，含巨兽 10～19 只、巨人 8～9 只", AutowrapMode = TextServer.AutowrapMode.WordSmart };
+        description.AddThemeColorOverride("font_color", Muted); body.AddChild(description);
+        var deployment = new Label { Text = "守军在左下角 40×40 空地自动列阵。开局暂停，可先下达移动指令，按空格开战。", Name = "BattleHint" };
+        deployment.AddThemeColorOverride("font_color", Text); body.AddChild(deployment);
+        var rows = new GridContainer { Name = "BattleForces", Columns = 2, SizeFlagsHorizontal = Control.SizeFlags.ExpandFill };
+        rows.AddThemeConstantOverride("h_separation", 18); rows.AddThemeConstantOverride("v_separation", 4); body.AddChild(rows);
+        var icons = GD.Load<Texture2D>("res://assets/hud/command-deck.png");
+        foreach (var unit in Units)
+        {
+            if (!_battleForces.TryGetValue(unit.Type, out int count)) continue;
+            var row = new HBoxContainer { CustomMinimumSize = new Vector2(0, 38), SizeFlagsHorizontal = Control.SizeFlags.ExpandFill };
+            row.AddThemeConstantOverride("separation", 8);
+            row.AddChild(new TextureRect
+            {
+                Texture = new AtlasTexture { Atlas = icons, Region = MapHud.IconRegion(unit.Node) },
+                ExpandMode = TextureRect.ExpandModeEnum.IgnoreSize, StretchMode = TextureRect.StretchModeEnum.KeepAspectCentered,
+                CustomMinimumSize = new Vector2(38, 38), TextureFilter = CanvasItem.TextureFilterEnum.LinearWithMipmaps
+            });
+            var label = new Label { Text = unit.Name, CustomMinimumSize = new Vector2(90, 0), VerticalAlignment = VerticalAlignment.Center };
+            label.AddThemeColorOverride("font_color", Text); row.AddChild(label);
+            var input = new LineEdit { Name = "Battle" + unit.Node, Text = count.ToString(CultureInfo.InvariantCulture), MaxLength = 6, CustomMinimumSize = new Vector2(110, 32), SizeFlagsHorizontal = Control.SizeFlags.ExpandFill, Alignment = HorizontalAlignment.Right, SelectAllOnFocus = true };
+            input.AddThemeStyleboxOverride("normal", InputStyle(PanelRaised)); input.AddThemeStyleboxOverride("focus", InputStyle(new Color("243d30")));
+            input.TextChanged += _ => ValidateBattleForces();
+            row.AddChild(input); rows.AddChild(row); _battleInputs[unit.Type] = input;
+        }
+        _battleStatus = new Label { Name = "BattleStatus", CustomMinimumSize = new Vector2(0, 22), AutowrapMode = TextServer.AutowrapMode.WordSmart };
+        _battleStatus.AddThemeColorOverride("font_color", Lime); body.AddChild(_battleStatus);
+        var actions = new HBoxContainer(); actions.AddThemeConstantOverride("separation", 10); body.AddChild(actions);
+        var back = MakeButton("BattleBack", "返回开局设置", new Color("243b30"), false);
+        back.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill; back.Pressed += CloseBattleSetup; actions.AddChild(back);
+        var start = MakeButton("BattleStart", "进入战斗测试", Lime, true);
+        start.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill; start.Pressed += () => Submit(8); actions.AddChild(start);
+    }
+
+    private void OpenBattleSetup()
+    {
+        _draftRules = ReadDraft(out string error);
+        if (error.Length > 0) { SetStatus(error, true); return; }
+        _mainPage.Visible = false;
+        _battlePage.Visible = true;
+        ValidateBattleForces();
+    }
+
+    private void BuildRandomMapSetup()
+    {
+        var center = new CenterContainer { Name = "RandomSetup", AnchorRight = 1, AnchorBottom = 1,
+            Visible = false, MouseFilter = Control.MouseFilterEnum.Stop };
+        _randomPage = center;
+        _root.AddChild(center);
+        var card = new PanelContainer { CustomMinimumSize = new Vector2(0, 0), MouseFilter = Control.MouseFilterEnum.Stop };
+        card.SizeFlagsHorizontal = Control.SizeFlags.ShrinkCenter;
+        card.AddThemeStyleboxOverride("panel", new StyleBoxFlat { BgColor = Panel, BorderColor = Border,
+            BorderWidthLeft = 1, BorderWidthTop = 1, BorderWidthRight = 1, BorderWidthBottom = 1,
+            CornerRadiusTopLeft = 8, CornerRadiusTopRight = 8, CornerRadiusBottomLeft = 8,
+            CornerRadiusBottomRight = 8, ContentMarginLeft = 20, ContentMarginRight = 20,
+            ContentMarginTop = 18, ContentMarginBottom = 18 });
+        center.AddChild(card);
+        var body = new VBoxContainer { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill };
+        body.AddThemeConstantOverride("separation", 12);
+        card.AddChild(body);
+        _randomTitle = new Label { Name = "RandomTitle" };
+        _randomTitle.AddThemeFontSizeOverride("font_size", 24);
+        _randomTitle.AddThemeColorOverride("font_color", Lime);
+        body.AddChild(_randomTitle);
+        var description = new Label { Text = $"可建区边长 {RandomMapGenerator.MinSide}～{RandomMapGenerator.MaxSide} 格。每边另留 {RandomMapGenerator.Margin} 格，可通行、禁建。",
+            AutowrapMode = TextServer.AutowrapMode.WordSmart };
+        description.AddThemeColorOverride("font_color", Muted);
+        body.AddChild(description);
+        var form = new GridContainer { Name = "RandomFields", Columns = 2, SizeFlagsHorizontal = Control.SizeFlags.ExpandFill };
+        form.AddThemeConstantOverride("h_separation", 12);
+        form.AddThemeConstantOverride("v_separation", 8);
+        body.AddChild(form);
+        AddRandomLabel(form, "建造区域边长");
+        _mapSideInput = RandomInput("MapSide", RandomMapGenerator.DefaultSide.ToString(CultureInfo.InvariantCulture), 3);
+        form.AddChild(_mapSideInput);
+        AddRandomLabel(form, "随机种子");
+        _mapSeedInput = RandomInput("MapSeed", "", 11);
+        form.AddChild(_mapSeedInput);
+        AddRandomLabel(form, "地图美术");
+        _mapThemeInput = new OptionButton { Name = "MapTheme", CustomMinimumSize = new Vector2(150, 34), SizeFlagsHorizontal = Control.SizeFlags.ExpandFill };
+        _mapThemeInput.AddItem("废土", 0);
+        _mapThemeInput.AddItem("末日城市", 1);
+        _mapThemeInput.AddItem("最后的灯火", 2);
+        form.AddChild(_mapThemeInput);
+        AddRandomLabel(form, "尸潮数量");
+        _difficultyInput = new OptionButton { Name = "HordeDifficulty", CustomMinimumSize = new Vector2(150, 34), SizeFlagsHorizontal = Control.SizeFlags.ExpandFill };
+        _difficultyInput.AddItem("最高数量", (int)HordeDifficulty.Maximum);
+        _difficultyInput.AddItem("标准数量", (int)HordeDifficulty.Standard);
+        _difficultyInput.Select(0);
+        form.AddChild(_difficultyInput);
+        var hint = new Label { Text = "100 天共 10 波尸潮，默认最高数量。清完终潮或守满 100 天即胜。\n同尺寸、同种子可复现地图。枪声会惊动失钟镇，终潮时全图丧尸一同进攻。右键集火镇内建筑　·　Enter 迎战　·　Shift + R 返回设置",
+            AutowrapMode = TextServer.AutowrapMode.WordSmart };
+        hint.AddThemeColorOverride("font_color", Text);
+        body.AddChild(hint);
+        _randomStatus = new Label { Name = "RandomStatus", Text = "", AutowrapMode = TextServer.AutowrapMode.WordSmart };
+        _randomStatus.AddThemeColorOverride("font_color", new Color("ffab82"));
+        body.AddChild(_randomStatus);
+        var buttons = new HBoxContainer();
+        buttons.AddThemeConstantOverride("separation", 10);
+        body.AddChild(buttons);
+        var back = MakeButton("RandomBack", "返回开局设置", new Color("243b30"), false);
+        back.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
+        back.Pressed += CloseRandomMapSetup;
+        buttons.AddChild(back);
+        _randomStart = MakeButton("StartRandom", "", Lime, true);
+        _randomStart.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
+        _randomStart.Pressed += SubmitRandomMap;
+        buttons.AddChild(_randomStart);
+    }
+
+    private static void AddRandomLabel(GridContainer form, string text)
+    {
+        var label = new Label { Text = text, VerticalAlignment = VerticalAlignment.Center };
+        label.AddThemeColorOverride("font_color", Text);
+        form.AddChild(label);
+    }
+
+    private static LineEdit RandomInput(string name, string value, int maxLength) => new()
+    {
+        Name = name, Text = value, MaxLength = maxLength, CustomMinimumSize = new Vector2(150, 34),
+        SizeFlagsHorizontal = Control.SizeFlags.ExpandFill, Alignment = HorizontalAlignment.Right,
+        SelectAllOnFocus = true, PlaceholderText = name == "MapSeed" ? "留空为随机种子" : "128～300"
+    };
+
+    private void OpenRandomMapSetup(bool formal)
+    {
+        if (!formal)
+        {
+            _draftRules = ReadDraft(out string error);
+            if (error.Length > 0) { SetStatus(error, true); return; }
+        }
+        _formalSetup = formal;
+        _randomTitle.Text = formal ? "正式游戏 · 百日生存" : "随机经济地图";
+        _randomStart.Text = formal ? "开始正式游戏" : "开始随机地图";
+        _mainPage.Visible = false;
+        _randomPage.Visible = true;
+        _randomStatus.Text = "";
+        var viewport = GetViewport().GetVisibleRect().Size;
+        _randomPage.GetChild<PanelContainer>(0).CustomMinimumSize = new Vector2(Mathf.Max(0, Mathf.Min(620, viewport.X - 28)), 0);
+    }
+
+    private void CloseRandomMapSetup()
+    {
+        _formalSetup = false;
+        _randomPage.Visible = false;
+        _mainPage.Visible = true;
+    }
+
+    private void SubmitRandomMap()
+    {
+        string sideText = _mapSideInput.Text.Trim();
+        if (!int.TryParse(sideText, NumberStyles.None, CultureInfo.InvariantCulture, out int side) ||
+            side < RandomMapGenerator.MinSide || side > RandomMapGenerator.MaxSide)
+        {
+            _randomStatus.Text = $"建造区域边长请输入 {RandomMapGenerator.MinSide} 至 {RandomMapGenerator.MaxSide} 的整数。";
+            return;
+        }
+        string seedText = _mapSeedInput.Text.Trim();
+        int seed = 0;
+        if (seedText.Length > 0 && !int.TryParse(seedText, NumberStyles.Integer, CultureInfo.InvariantCulture, out seed))
+        {
+            _randomStatus.Text = "随机种子请输入 32 位整数，或留空使用随机种子。";
+            return;
+        }
+        MapSide = side;
+        MapSeed = seedText.Length == 0 ? Random.Shared.Next() : seed;
+        if (_formalSetup) Requested?.Invoke(UnitRules.Default, FormalGameMode);
+        else Submit(4);
+    }
+
+    private void CloseBattleSetup()
+    {
+        _battlePage.Visible = false;
+        _mainPage.Visible = true;
+    }
+
+    private bool ValidateBattleForces()
+    {
+        int total = 0;
+        _battleStatus.AddThemeColorOverride("font_color", new Color("ffab82"));
+        foreach (var unit in Units)
+        {
+            if (!_battleForces.ContainsKey(unit.Type)) continue;
+            string raw = _battleInputs[unit.Type].Text.Trim();
+            if (raw.Length == 0 || !int.TryParse(raw, NumberStyles.None, CultureInfo.InvariantCulture, out int count) || count < 0)
+            {
+                _battleStatus.Text = $"{unit.Name}数量请输入非负整数。";
+                return false;
+            }
+            _battleForces[unit.Type] = count;
+            total += count;
+        }
+        if (total < 1 || total > BattleTestMap.Capacity)
+        {
+            _battleStatus.Text = $"守军总数须为 1 至 {BattleTestMap.Capacity}，当前 {total}。";
+            return false;
+        }
+        _battleStatus.AddThemeColorOverride("font_color", Lime);
+        _battleStatus.Text = $"守军总数  {total} / {BattleTestMap.Capacity}";
+        return true;
     }
 
     private PanelContainer BuildCard(string heading, string description, float width)
@@ -199,7 +469,7 @@ public partial class UnitTuningMenu : CanvasLayer
         if (!string.IsNullOrEmpty(error)) { SetStatus(error, true); return; }
         _selectedType = type;
         _editingGrid = grid;
-        SetStatus("切换分类会保留修改，开始对局时自动保存。", false);
+        SetStatus("切换分类会保留修改，进入测试或局域网时自动保存。", false);
         RefreshFields();
         RefreshDirty();
     }
@@ -211,6 +481,13 @@ public partial class UnitTuningMenu : CanvasLayer
         ]
         : _draftRules.Fields(_selectedType);
 
+    internal static string UnitName(UnitType type)
+    {
+        foreach (var unit in Units)
+            if (unit.Type == type) return unit.Name;
+        return type.ToString();
+    }
+
     private void RefreshFields()
     {
         _fieldScroll.ScrollVertical = 0;
@@ -220,8 +497,7 @@ public partial class UnitTuningMenu : CanvasLayer
             child.QueueFree();
         }
         _inputs.Clear();
-        var unit = Units.FirstOrDefault(item => item.Type == _selectedType);
-        _selectedTitle.Text = _editingGrid ? "电网覆盖" : unit.Name ?? _selectedType.ToString();
+        _selectedTitle.Text = _editingGrid ? "电网覆盖" : UnitName(_selectedType);
         _gridButton.AddThemeColorOverride("font_color", _editingGrid ? Lime : Text);
         foreach (var item in Units)
         {
@@ -256,7 +532,7 @@ public partial class UnitTuningMenu : CanvasLayer
                         _dirtyLabel.Text = "输入有误";
                         SetStatus(error, true);
                     }
-                    else SetStatus("开始对局时自动保存修改。对局过程中无法调参。", false);
+                    else SetStatus("进入测试或局域网时自动保存修改。正式游戏使用内置参数。", false);
                 };
                 row.AddChild(input);
                 var unitText = new Label { Text = $"{Format(stat.Min)}–{Format(stat.Max)} / {Format(stat.Step)}", CustomMinimumSize = new Vector2(104, 0), VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Right };
@@ -306,6 +582,7 @@ public partial class UnitTuningMenu : CanvasLayer
 
     private void Submit(int mode)
     {
+        if (mode == 8 && !ValidateBattleForces()) return;
         _draftRules = ReadDraft(out string error);
         if (!string.IsNullOrEmpty(error)) { SetStatus(error, true); return; }
         RefreshDirty();
@@ -315,7 +592,7 @@ public partial class UnitTuningMenu : CanvasLayer
     private void ResetDraft()
     {
         _draftRules = UnitRules.Default;
-        RefreshFields(); RefreshDirty(); SetStatus("已恢复默认值。保存或开始对局时写入文件。", false);
+        RefreshFields(); RefreshDirty(); SetStatus("已恢复默认值。保存、进入测试或局域网时写入文件。", false);
     }
 
     private void UndoDraft()

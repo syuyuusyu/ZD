@@ -163,14 +163,14 @@ public partial class BuildingAnimationTests : Node
             Check(world.Tick == frozen && Snapshot(world).AsSpan().SequenceEqual(baseline),
                 "Rendering building effects changed authoritative world state");
 
-            game._UnhandledInput(new InputEventKey { Keycode = Key.Tab, Pressed = true });
+            game._UnhandledInput(new InputEventKey { Keycode = Key.F1, Pressed = true });
             await Frames(4);
             Check(!game.GetNode<MapCamera>("Camera").Projection.Isometric, "Top-down projection did not activate");
             byte[] overhead = await Capture(game, advancedSolarPlant);
             Advance(world, 21);
             byte[] tilted = await Capture(game, advancedSolarPlant);
             Check(!overhead.AsSpan().SequenceEqual(tilted), "Top-down solar tracking did not advance");
-            game._UnhandledInput(new InputEventKey { Keycode = Key.Tab, Pressed = true });
+            game._UnhandledInput(new InputEventKey { Keycode = Key.F1, Pressed = true });
             await Frames(4);
 
             string shot = OS.GetCmdlineUserArgs().FirstOrDefault(arg => arg.StartsWith("--animation-shot=", StringComparison.Ordinal));

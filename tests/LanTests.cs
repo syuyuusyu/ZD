@@ -21,6 +21,7 @@ public partial class LanTests : Node
         try
         {
             Synchronization();
+            SharedFog();
             CustomRules();
             AbilitySnapshots();
             VaultSnapshots();
@@ -29,6 +30,7 @@ public partial class LanTests : Node
             HearingSnapshots();
             SweepSnapshots();
             EconomySnapshots();
+            SurvivalWaves();
             WarehouseSnapshots();
             MarketSnapshots();
             BankSnapshots();
@@ -81,6 +83,55 @@ public partial class LanTests : Node
         session.Map.WriteTerrain(writer, null);
         session.World.WriteSnapshot(writer);
         return buffer.ToArray();
+    }
+
+    private static void SharedFog()
+    {
+        using var host = LanSession.Host(0, EconomyMatch.WideGrid, economy: true);
+        var world = host.World;
+        world.EnableFog();
+        var corner = new Vector2I(10, 10);
+        var scout = world.Spawn(2, new Vector2(10.5f, 10.5f));
+        world.Step();
+        world.Destroy(scout.Id);
+        world.Step();
+        using var guest = LanSession.Join("127.0.0.1", host.Port);
+        Sync(host, guest);
+        var fog = guest.World.Fog;
+        Check(fog != null && fog.IsExplored(corner) && !fog.IsVisible(corner) &&
+            world.Fog.Pixels.SequenceEqual(fog.Pixels), "Initial frame lost explored terrain");
+        CommandResult? reply = null;
+        guest.Confirmed += (_, _, result) => reply = result;
+        guest.Submit(new BuildCommand(2, 1, BuildAction.Place, BuildingKind.Wall, corner));
+        Until(() => host.RemoteSequence == 1, host.Pump);
+        host.StepHost();
+        Sync(host, guest);
+        Check(reply == CommandResult.NotVisible && host.Map.BuildingAt(corner) == 0,
+            "Host allowed a guest to build in remembered terrain");
+        world.Spawn(1, new Vector2(10.5f, 10.5f));
+        host.StepHost();
+        Sync(host, guest);
+        Check(fog.IsVisible(corner) && world.Fog.Pixels.SequenceEqual(fog.Pixels),
+            "Guest did not gain the host scout's sight on a delta frame");
+
+        var hq = world.Buildings[world.BaseId];
+        var edge = new Vector2I(125, 125);
+        world.IndustryTestSetTech(1, Product.ObserverResearch);
+        world.IndustryTestSetStock(EconomyRules.Item(Product.Observer).Cost);
+        host.Submit(new ProductionCommand(1, 1, hq.Id, ProductionAction.Queue, Product.Observer));
+        host.StepHost();
+        Sync(host, guest);
+        Check(!fog.IsExplored(edge), "Observer revealed the map before installation finished");
+        hq.WorkTicks = EconomyRules.Item(Product.Observer).Ticks - 1;
+        host.StepHost();
+        Sync(host, guest);
+        Check(fog.IsVisible(edge) && world.Fog.Pixels.SequenceEqual(fog.Pixels),
+            "Guest did not receive the host Observer's full sight");
+        world.RemoveBuilding(hq);
+        host.StepHost();
+        Sync(host, guest);
+        Check(!fog.IsVisible(edge) && fog.IsExplored(edge) && world.Fog.Pixels.SequenceEqual(fog.Pixels),
+            "Destroying the Observer did not leave shared exploration memory");
     }
 
     private static void CustomRules()
@@ -520,7 +571,8 @@ public partial class LanTests : Node
             host.StepHost();
             Sync(host, guest);
         }
-        Check(peer.EconomyEnabled && peer.Economy(2).Gold == 100 && peer.SecondsLeft == 0, "Economy handshake");
+        Check(peer.EconomyEnabled && peer.Economy(2).Gold == 100 && peer.Difficulty == HordeDifficulty.Maximum &&
+            peer.SecondsLeft == 1080 && peer.WaveCount == 10, "Economy handshake");
         guest.Submit(new BuildCommand(1, 1, BuildAction.Place, BuildingKind.Tent, new(10, 10)));
         host.Submit(new ReadyCommand(1, 1, 1));
         Step(1);
@@ -635,9 +687,43 @@ public partial class LanTests : Node
         Check(peer.Phase == DefensePhase.Fighting && peer.TotalSpawned == 50, "Cooperative start failed");
     }
 
+    private static void SurvivalWaves()
+    {
+        using var host = LanSession.Host(0, economy: true, difficulty: HordeDifficulty.Standard);
+        using var guest = LanSession.Join("127.0.0.1", host.Port);
+        Sync(host, guest);
+        var world = host.World;
+        var peer = guest.World;
+        Check(peer.Difficulty == HordeDifficulty.Standard && peer.WaveSize == 25, "Guest missed host density");
+        var walker = world.SpawnZombie(new(20.5f, 65.5f), type: UnitType.Walker);
+        for (int wave = 1; wave <= 10; wave++)
+        {
+            host.Submit(new ReadyCommand(1, wave, wave));
+            guest.Submit(new ReadyCommand(2, wave, wave));
+            Until(() => host.RemoteSequence == wave, host.Pump);
+            do
+            {
+                host.StepHost();
+                Sync(host, guest);
+                Check(peer.Wave == wave && peer.Phase == DefensePhase.Fighting && peer.ReadyMask == 0 &&
+                    peer.WaveSize == world.WaveSize, "Guest diverged during the survival wave");
+                if (world.Units.ContainsKey(walker.Id))
+                {
+                    var remote = peer.Units[walker.Id];
+                    Check(remote.Assailant == (wave == 10) && (wave != 10 || remote.AssaultBaseId == world.SecondBaseId),
+                        "Guest missed the walker switching to the nearer headquarters");
+                }
+                foreach (var unit in world.Units.Values.Where(u => u.Assailant).ToArray()) world.Destroy(unit.Id);
+            } while (world.PendingSpawns > 0);
+            host.StepHost();
+            Sync(host, guest);
+        }
+        Check(peer.Phase == DefensePhase.Victory && peer.TotalSpawned == 8525 && peer.MobilizedCount == 1, "Guest missed the final wave");
+    }
+
     private static void WarehouseSnapshots()
     {
-        using var host = LanSession.Host(0, EconomyMatch.WideGrid, economy: true);
+        using var host = LanSession.Host(0, EconomyMatch.WideGrid, economy: true, difficulty: HordeDifficulty.Trial);
         var world = host.World;
         // Prepare an established colony before the initial full snapshot.
         while (world.Tick < 25 * EconomyRules.Period)
@@ -680,7 +766,7 @@ public partial class LanTests : Node
 
     private static void MarketSnapshots()
     {
-        using var host = LanSession.Host(0, EconomyMatch.WideGrid, economy: true);
+        using var host = LanSession.Host(0, EconomyMatch.WideGrid, economy: true, difficulty: HordeDifficulty.Trial);
         var world = host.World;
         while (world.Tick < ReplayScenarios.MarketStart)
         {
@@ -735,7 +821,7 @@ public partial class LanTests : Node
 
     private static void BankSnapshots()
     {
-        using var host = LanSession.Host(0, EconomyMatch.WideGrid, economy: true);
+        using var host = LanSession.Host(0, EconomyMatch.WideGrid, economy: true, difficulty: HordeDifficulty.Trial);
         var world = host.World;
         // Join during bank research. P2 places its own tent through the live connection.
         while (world.Tick < 58 * EconomyRules.Period + 1)
@@ -797,7 +883,7 @@ public partial class LanTests : Node
 
     private static void IndustrySnapshots()
     {
-        using var host = LanSession.Host(0, EconomyMatch.WideGrid, economy: true);
+        using var host = LanSession.Host(0, EconomyMatch.WideGrid, economy: true, difficulty: HordeDifficulty.Trial);
         var world = host.World;
         void RequireOpeningSuccess(IWorldCommand cmd, CommandResult result)
         {
@@ -884,7 +970,7 @@ public partial class LanTests : Node
         Check(menu.Opened, "Missing F2 menu");
         bool load = OS.GetCmdlineUserArgs().Contains("load");
         using var host = LanSession.Host(0);
-        menu.FindChildren("*", "LineEdit", true, false).OfType<LineEdit>().Last().Text = host.Port.ToString();
+        ((LineEdit)menu.FindChild("LanPort", true, false)).Text = host.Port.ToString();
         menu.FindChildren("*", "Button", true, false).OfType<Button>().Single(b => b.Text.Contains("加入")).EmitSignal(Button.SignalName.Pressed);
         Until(() => !menu.Opened, () => { host.Pump(); game._PhysicsProcess(0.05); });
         Check(game.World.SecondBaseId != 0, "Did not join");
@@ -906,7 +992,14 @@ public partial class LanTests : Node
         Until(() => menu.Opened, () => game._PhysicsProcess(0.05));
         Check(game.World.SecondBaseId == 0 && menu.FindChildren("*", "Label", true, false).OfType<Label>()
             .Any(l => l.Text.Contains("断开") || l.Text.Contains("中断")), "Missing disconnect reason");
-        if (!load) ((CheckBox)menu.FindChild("HostEconomy", true, false)).ButtonPressed = true;
+        if (!load)
+        {
+            var difficulty = (OptionButton)menu.FindChild("HordeDifficulty", true, false);
+            Check(!difficulty.Visible, "Showing difficulty for a short game");
+            ((CheckBox)menu.FindChild("HostEconomy", true, false)).ButtonPressed = true;
+            Check(difficulty.Visible && menu.SelectedDifficulty == HordeDifficulty.Maximum, "Default host difficulty");
+            difficulty.Select(1);
+        }
         menu.FindChildren("*", "Button", true, false).OfType<Button>().Single(b => b.Text.Contains("创建")).EmitSignal(Button.SignalName.Pressed);
         Check(game.Session?.IsHost == true, "Cannot rehost on the same port");
         using var peer = LanSession.Join("127.0.0.1", host.Port);
@@ -914,6 +1007,7 @@ public partial class LanTests : Node
         Sync(game.Session, peer);
         Check(peer.World.EconomyEnabled == !load && game.World.EconomyEnabled == !load, "Room mode selection");
         if (load) await Load(game, peer);
+        else Check(peer.World.Difficulty == HordeDifficulty.Standard, "Lobby ignored host difficulty");
         Press(Key.F2);
         menu.FindChildren("*", "Button", true, false).OfType<Button>().Single(b => b.Text.Contains("确认离开")).EmitSignal(Button.SignalName.Pressed);
         Until(() => peer.Error != null, peer.Pump);

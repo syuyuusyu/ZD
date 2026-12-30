@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>太阳能飞艇 · 电力奇观显示预览</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#101d21;color:#edf2e9;font:16px/1.6 system-ui,"PingFang SC",sans-serif}
+main{width:min(1360px,95%);margin:3vw auto}
+header,section{display:flex;gap:18px}
+header{align-items:center;justify-content:space-between;margin-bottom:20px}
+h1,h2,p,figure{margin:0}
+h1{font-size:clamp(24px,3.2vw,40px);line-height:1.3;letter-spacing:.04em}
+small{display:block;color:#efbf61;font-size:13px;letter-spacing:.18em;margin-bottom:5px}
+aside{color:#b5c9c5;text-align:right;font-size:15px}
+figure{flex:1;min-width:0;background:#1c2e32;border:1px solid #425658}
+svg{width:100%;display:block;user-select:none}
+figcaption{padding:16px 20px 20px;border-top:1px solid #425658}
+h2{font-size:20px;letter-spacing:.03em}
+h2 span{font-size:15px;color:#efbf61;margin-right:12px;font-variant-numeric:tabular-nums}
+p{color:#bdd0cb;margin-top:4px}
+.air{transition:opacity .15s;pointer-events:none}
+.clear .air,.sky:hover ~ .air,.sky:focus-visible ~ .air{opacity:.22}
+.selection,.box{display:none}
+.clear .box,.sky:hover ~ .box,.sky:focus-visible ~ .box,.pad[aria-pressed=true] ~ .selection{display:block;pointer-events:none}
+.sky{cursor:crosshair}
+.pad{cursor:pointer}
+.pad:focus,.sky:focus{outline:none}
+.pad:focus-visible{stroke:#ffe2a9;stroke-dasharray:4 4}
+@media(max-width:830px){section,header{flex-direction:column}header{gap:6px;align-items:start}aside{text-align:left;font-size:13px}figure{width:100%}figcaption{padding:12px 15px}p{font-size:14px}}
+</style>
+<main>
+<header><div><small>ZD　/　电力奇观　·　显示概念</small><h1>太阳能飞艇</h1></div>
+<aside>最后的灯火　 /　 等距视角　 /　 6 × 6 格<br>悬停在常态图的艇身上可预览遮挡处理，点击地台切换选中框</aside></header>
+<section>
+<figure id="normal"><figcaption><h2><span>01</span>常态供电</h2><p>四根电缆把飞艇连到地面站。占地和受击范围都以地台为准。</p></figcaption></figure>
+<figure id="clear" class="clear"><figcaption><h2><span>02</span>框选后方守军</h2><p>艇身与电缆降至 22% 不透明度，地台保持清晰。鼠标可穿过艇身。</p></figcaption></figure>
+</section>
+</main>
+<template>
+<svg viewBox="390 93 540 467" xmlns="http://www.w3.org/2000/svg" aria-label="夜景基地中的太阳能飞艇">
+  <defs>
+    <clipPath id="below"><path d="M510 468H590L624 439H688L725 468H820V555H510Z"/></clipPath>
+    <clipPath id="above"><path d="M510 468H590L624 439H688L725 468H820V170H510Z"/></clipPath>
+    <radialGradient id="shadow"><stop stop-opacity=".52"/><stop offset="1" stop-opacity="0"/></radialGradient>
+  </defs>
+  <image href="random-last-lights.png" width="1440" height="810"/>
+  <ellipse cx="661" cy="498" rx="152" ry="59" fill="url(#shadow)"/>
+  <image href="../concept-art/solar-airship-v1.png" x="513" y="175" width="300" height="375" clip-path="url(#below)"/>
+  <path class="sky" tabindex="0" aria-label="预览框选" fill="transparent" d="M515 320L540 245L800 172L813 270L735 315L730 429H570L581 356Z"/>
+  <image class="air" href="../concept-art/solar-airship-v1.png" x="513" y="175" width="300" height="375" clip-path="url(#above)"/>
+  <g class="box">
+    <rect x="602" y="315" width="98" height="72" stroke="#98ffe0" fill="#64f2bd" fill-opacity=".06" stroke-width="1.5"/>
+    <path d="M700 387l2 19 5-5 5 8 4-3-5-8 7-1Z" fill="white" stroke="#102527" stroke-width="1.5"/>
+  </g>
+  <path class="pad" role="button" tabindex="0" aria-pressed="false" aria-label="选中地面站" d="M540 490L660 430L780 490L660 550Z" fill="transparent"/>
+  <path class="selection" d="M536 490L660 428L784 490L660 552Z" fill="#9dffdf" fill-opacity=".06" stroke="#9dffdf" stroke-width="2"/>
+</svg>
+</template>
+<script>
+for (const figure of document.querySelectorAll('figure')) {
+  const markup = document.querySelector('template').innerHTML.replace(/(id="|url\(#)/g,'$1'+figure.id+'-');
+  figure.insertAdjacentHTML('afterbegin',markup);
+  const pad = figure.querySelector('.pad');
+  pad.onclick = () => pad.setAttribute('aria-pressed',pad.getAttribute('aria-pressed') !== 'true');
+  pad.onkeydown = event => {
+    if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); pad.dispatchEvent(new MouseEvent('click')); }
+  };
+}
+</script>
+</html>

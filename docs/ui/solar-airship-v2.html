@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>太阳能飞艇 V2 · 双特斯拉线圈</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#101d21;color:#edf2e9;font:16px/1.6 system-ui,"PingFang SC",sans-serif}
+main{width:min(1360px,95%);margin:3vw auto}
+header,section{display:flex;gap:18px}
+header{align-items:center;justify-content:space-between;margin-bottom:20px}
+h1,h2,p,figure{margin:0}
+h1{font-size:clamp(24px,3.2vw,40px);line-height:1.3;letter-spacing:.04em}
+small{display:block;color:#efbf61;font-size:13px;letter-spacing:.18em;margin-bottom:5px}
+aside{color:#b5c9c5;text-align:right;font-size:15px}
+figure{flex:1;min-width:0;background:#1c2e32;border:1px solid #425658}
+svg{width:100%;display:block;user-select:none}
+figcaption{padding:16px 20px 20px;border-top:1px solid #425658}
+h2{font-size:20px;letter-spacing:.03em}
+h2 span{font-size:15px;color:#efbf61;margin-right:12px;font-variant-numeric:tabular-nums}
+p{color:#bdd0cb;margin-top:4px}
+.air{transition:opacity .2s;pointer-events:none}
+.clear .air,.sky:hover ~ .air,.sky:focus-visible ~ .air{opacity:.25}
+.selection,.box{display:none}
+.clear .box,.sky:hover ~ .box,.sky:focus-visible ~ .box,.pad[aria-pressed=true] ~ .selection{display:block;pointer-events:none}
+.sky{cursor:crosshair}
+.pad{cursor:pointer}
+.pad:focus,.sky:focus{outline:none}
+.pad:focus-visible{stroke:#ffe2a9;stroke-dasharray:4 4}
+@media(max-width:830px){section,header{flex-direction:column}header{gap:6px;align-items:start}aside{text-align:left;font-size:13px}figure{width:100%}figcaption{padding:12px 15px}p{font-size:14px}}
+</style>
+<main>
+<header><div><small>ZD　/　电力奇观　·　概念设计 V2</small><h1>太阳能飞艇</h1></div>
+<aside><strong style="color:#ffcf76;font-size:19px">地基 4 × 4 格　 /　 供电半径 40 格</strong><br>悬停艇身查看遮挡效果，点击地台查看占地</aside></header>
+<section>
+<figure id="normal"><figcaption><h2><span>01</span>双线圈供电</h2><p>艇背光伏板发电，四根电缆接入地台，两侧特斯拉线圈向周围供电。</p></figcaption></figure>
+<figure id="clear" class="clear"><figcaption><h2><span>02</span>框选后方守军</h2><p>艇身和电缆淡至 25% 不透明度，线圈与地台保持清晰。</p></figcaption></figure>
+</section>
+</main>
+<template>
+<svg viewBox="444 143 432 374" xmlns="http://www.w3.org/2000/svg" aria-label="夜景基地中的太阳能飞艇">
+  <defs>
+    <clipPath id="below"><path d="M550 371H627V413L615 433H632L643 409H677L690 433H704L692 413V371H780V500H550Z"/></clipPath>
+    <clipPath id="above"><path d="M550 371H627V413L615 433H632L643 409H677L690 433H704L692 413V371H780V215H550Z"/></clipPath>
+    <radialGradient id="shadow"><stop stop-opacity=".52"/><stop offset="1" stop-opacity="0"/></radialGradient>
+  </defs>
+  <image href="random-last-lights.png" width="1440" height="810"/>
+  <ellipse cx="660" cy="457" rx="103" ry="42" fill="url(#shadow)"/>
+  <image href="../concept-art/solar-airship-v2.png" x="555" y="221" width="216" height="270" clip-path="url(#below)"/>
+  <path class="sky" tabindex="0" aria-label="预览框选" fill="transparent" d="M556 328L572 270L766 219L772 289L701 329L694 399H625L609 364Z"/>
+  <image class="air" href="../concept-art/solar-airship-v2.png" x="555" y="221" width="216" height="270" clip-path="url(#above)"/>
+  <g class="box">
+    <rect x="602" y="315" width="88" height="62" stroke="#98ffe0" fill="#64f2bd" fill-opacity=".06" stroke-width="1.5"/>
+    <path d="M690 377l2 19 5-5 5 8 4-3-5-8 7-1Z" fill="white" stroke="#102527" stroke-width="1.5"/>
+  </g>
+  <path class="pad" role="button" tabindex="0" aria-pressed="false" aria-label="选中地面站" d="M580 450L660 410L740 450L660 490Z" fill="transparent"/>
+  <path class="selection" d="M578 450L660 409L742 450L660 491Z" fill="#9dffdf" fill-opacity=".06" stroke="#9dffdf" stroke-width="2"/>
+</svg>
+</template>
+<script>
+for (const figure of document.querySelectorAll('figure')) {
+  const markup = document.querySelector('template').innerHTML.replace(/(id="|url\(#)/g,'$1'+figure.id+'-');
+  figure.insertAdjacentHTML('afterbegin',markup);
+  const pad = figure.querySelector('.pad');
+  pad.onclick = () => pad.setAttribute('aria-pressed',pad.getAttribute('aria-pressed') !== 'true');
+  pad.onkeydown = event => {
+    if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); pad.dispatchEvent(new MouseEvent('click')); }
+  };
+}
+</script>
+</html>

@@ -5,7 +5,9 @@ public enum BuildingKind
     Headquarters, Wall, Tower, Tent, Hunter, Sawmill, Quarry, Farm, Mill, Barracks, Workshop, Relay, Fisher,
     Warehouse, Market, StoneWorkshop, Bank, Cottage, StoneHouse, PowerPlant, Foundry, AdvancedMill,
     AdvancedFarm, AdvancedQuarry, OilPlatform, EngineeringCenter,
-    WoodWatchtower, StoneWatchtower, WoodGate, StoneGate, StoneWall
+    WoodWatchtower, StoneWatchtower, WoodGate, StoneGate, StoneWall,
+    CrystalPalace, ImmortalsAcademy, VictoryMemorial, SolarAirship, AtlasConverter,
+    LookoutTower, RadarTower
 }
 
 public enum GateDirection : byte { AlongX, DiagonalDown, AlongY, DiagonalUp }
@@ -57,6 +59,8 @@ public sealed class Building(int id, int ownerId, BuildingDefinition definition,
     public bool Clearing { get; internal set; }
     public bool Paused { get; internal set; }
     public bool Complete => ProgressTicks == Definition.BuildTicks;
+    public bool HasObserver => Definition.Kind == BuildingKind.Headquarters &&
+        ReferenceEquals(Definition, EconomyRules.ObserverHeadquarters);
     public bool Infected { get; internal set; }
     public bool Powered { get; internal set; } = true;
     public Harvest Harvest { get; internal set; }
@@ -80,7 +84,8 @@ public enum CommandResult
     InsufficientResources, NoWorkers, NoFood, NoEnergy, Locked, QueueFull, Limit, Infected,
     BuildingMargin, CollectionOverlap, NoYield, NotEnoughAccess, TooManyNeighbors, NoCoverage, NeedsWater, TentTooDeep,
     NeedsWood, NeedsMineral, NeedsGrass, MarketLimit, NeedPopulation, NeedWorkshop, StorageFull,
-    BankLimit, NeedBankPopulation, NeedStoneWorkshop, NeedsOil, NeedFoundry, NeedEngineeringCenter, OilShortage, Upgrading, WoodShortage
+    BankLimit, NeedBankPopulation, NeedStoneWorkshop, NeedsOil, NeedFoundry, NeedEngineeringCenter, OilShortage, Upgrading, WoodShortage,
+    OilMargin, NotVisible
 }
 
 public readonly record struct BuildCommand(int PlayerId, int Sequence, BuildAction Action,

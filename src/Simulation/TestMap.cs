@@ -22,20 +22,36 @@ public readonly record struct BuildingChange(int Tick, int Version, Vector2I Ori
 
 public sealed partial class TestMap
 {
+    // Existing scenarios and the LAN snapshot format use the original fixed size.
     public const int Size = 128;
+    public int Extent { get; }
+    public Rect2I BuildArea { get; }
+    internal bool RandomEconomy => BattleLayout?.BuildMargin > 0;
+    internal MapLayout BattleLayout { get; }
 
     private static readonly Terrain[,] Layout = new Terrain[Size, Size];
     private readonly Terrain[,] _cells;
-    private readonly bool[,] _bridges = new bool[Size, Size];
-    private readonly int[,] _buildings = new int[Size, Size];
-    private readonly bool[,] _friendlyPassage = new bool[Size, Size];
+    private readonly bool[,] _bridges;
+    private readonly int[,] _buildings;
+    private readonly bool[,] _friendlyPassage;
 
     public int Version { get; private set; }
     public int TerrainVersion { get; private set; }
     public event System.Action<TerrainChange> Changed;
     public event System.Action<BuildingChange> BuildingChanged;
 
-    public TestMap() => _cells = (Terrain[,])Layout.Clone();
+    public TestMap() : this(null) { }
+
+    internal TestMap(MapLayout battleLayout)
+    {
+        BattleLayout = battleLayout;
+        Extent = battleLayout?.Extent ?? Size;
+        BuildArea = new Rect2I(0, 0, Extent, Extent).Grow(-(battleLayout?.BuildMargin ?? 0));
+        _cells = battleLayout?.CopyCells() ?? (Terrain[,])Layout.Clone();
+        _bridges = new bool[Extent, Extent];
+        _buildings = new int[Extent, Extent];
+        _friendlyPassage = new bool[Extent, Extent];
+    }
 
     static TestMap()
     {
@@ -73,7 +89,10 @@ public sealed partial class TestMap
     public static bool Contains(Vector2I cell) =>
         cell.X >= 0 && cell.X < Size && cell.Y >= 0 && cell.Y < Size;
 
-    public int BuildingAt(Vector2I cell) => Contains(cell) ? _buildings[cell.X, cell.Y] : 0;
+    public bool InBounds(Vector2I cell) =>
+        (uint)cell.X < Extent && (uint)cell.Y < Extent;
+
+    public int BuildingAt(Vector2I cell) => InBounds(cell) ? _buildings[cell.X, cell.Y] : 0;
 
     public int Cost(Vector2I cell) => BuildingAt(cell) != 0 ? int.MaxValue : TerrainCost(cell);
 
@@ -82,7 +101,7 @@ public sealed partial class TestMap
 
     public static bool IsBuildable(Terrain terrain) => terrain is Terrain.Grass or Terrain.Dirt;
 
-    internal int TerrainCost(Vector2I cell) => !Contains(cell) ? int.MaxValue : this[cell] switch
+    internal int TerrainCost(Vector2I cell) => !InBounds(cell) || _doomCells?[cell.X, cell.Y] != null ? int.MaxValue : this[cell] switch
     {
         Terrain.Grass or Terrain.Dirt or Terrain.Stone or Terrain.Iron or Terrain.Gold or Terrain.Oil => 10,
         Terrain.Bridge => 14,
@@ -116,11 +135,12 @@ public sealed partial class TestMap
 
     internal bool TryEdit(Vector2I cell, TerrainEdit edit, int tick, bool occupied)
     {
-        if (!Contains(cell) || _buildings[cell.X, cell.Y] != 0) return false;
+        if (!InBounds(cell) || _buildings[cell.X, cell.Y] != 0) return false;
         var before = this[cell];
         var after = (before, edit) switch
         {
-            (Terrain.Rock, TerrainEdit.Dig) when !BuildingTrial || !BuildingTestMap.Ruins.IsBlocked(cell.X, cell.Y) => Terrain.Grass,
+            (Terrain.Rock, TerrainEdit.Dig) when BattleLayout?.Sites.IsBlocked(cell.X, cell.Y) != true &&
+                (!BuildingTrial || !BuildingTestMap.Ruins.IsBlocked(cell.X, cell.Y)) => Terrain.Grass,
             (Terrain.Grass, TerrainEdit.PlaceRock) when !occupied => Terrain.Rock,
             (Terrain.Water, TerrainEdit.BuildBridge) => Terrain.Bridge,
             (Terrain.Bridge, TerrainEdit.RemoveBridge) when !occupied => Terrain.Water,

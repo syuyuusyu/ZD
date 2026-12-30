@@ -14,10 +14,12 @@ internal static class IndustryTests
     public static void RunAll()
     {
         TestIndustryRules();
+        WonderTests.RunAll();
         TestHousingUpgradeRefund();
         TestDefensiveUpgrades();
         TestPowerPlantReservationAndState();
         TestBankHousingRounding();
+        TestOilFieldSpacing();
         TestOilDepositAndWarehouseBonus();
         TestIndustryOperations();
     }
@@ -126,7 +128,7 @@ internal static class IndustryTests
     private static void TestPowerPlantReservationAndState()
     {
         var world = new UnitWorld(new TestMap(), rules: EconomyMatch.WideGrid);
-        world.StartEconomy(cooperative: true);
+        world.StartEconomy(cooperative: true, difficulty: HordeDifficulty.Trial);
         while (world.Tick < ReplayScenarios.BankComplete)
         {
             ReplayScenarios.BankOpening(world, world.Submit);
@@ -169,7 +171,7 @@ internal static class IndustryTests
     {
         var map = new TestMap();
         var world = new UnitWorld(map, rules: EconomyMatch.WideGrid);
-        world.StartEconomy(cooperative: true);
+        world.StartEconomy(cooperative: true, difficulty: HordeDifficulty.Trial);
         while (world.Tick < ReplayScenarios.Duration("industry"))
         {
             ReplayScenarios.IndustryOpening(world, world.Submit);
@@ -286,7 +288,7 @@ internal static class IndustryTests
     private static void TestHousingUpgradeRefund()
     {
         var world = new UnitWorld(new TestMap(), rules: EconomyMatch.WideGrid);
-        world.StartEconomy(cooperative: true);
+        world.StartEconomy(cooperative: true, difficulty: HordeDifficulty.Trial);
         while (world.Tick < ReplayScenarios.BankComplete)
         {
             ReplayScenarios.BankOpening(world, world.Submit);
@@ -363,7 +365,7 @@ internal static class IndustryTests
     {
         var map = new TestMap();
         var world = new UnitWorld(map, rules: EconomyMatch.WideGrid);
-        world.StartEconomy(cooperative: true);
+        world.StartEconomy(cooperative: true, difficulty: HordeDifficulty.Trial);
         void UpgradeAndComplete(BuildingKind source, BuildingKind target, Price expectedCost,
             GateDirection direction = default)
         {
@@ -434,7 +436,7 @@ internal static class IndustryTests
     private static void TestOilDepositAndWarehouseBonus()
     {
         var world = new UnitWorld(new TestMap(), rules: EconomyMatch.WideGrid);
-        world.StartEconomy(cooperative: true);
+        world.StartEconomy(cooperative: true, difficulty: HordeDifficulty.Trial);
         while (world.Tick < ReplayScenarios.BankComplete)
         {
             ReplayScenarios.BankOpening(world, world.Submit);
@@ -470,10 +472,52 @@ internal static class IndustryTests
             EconomyRules.Item(Product.OilPlatforms).Facility == BuildingKind.Foundry,
             "Oil production skipped the foundry technology chain");
     }
+
+    private static void TestOilFieldSpacing()
+    {
+        var world = BuildingTestMap.Create(EconomyMatch.WideGrid, out var map);
+        world.SetInstantProduction(false);
+        var field = BuildingTestMap.OilSites[0];
+        var edge = field + Vector2I.Left;
+        void CheckPerimeter()
+        {
+            Check(world.CheckPlacement(1, BuildingKind.Wall, edge) == CommandResult.OilMargin &&
+                world.CheckPlacement(1, BuildingKind.WoodWatchtower, field - Vector2I.One) == CommandResult.OilMargin &&
+                world.CheckPlacement(1, BuildingKind.Tent, field - Vector2I.One * 2) == CommandResult.OilMargin &&
+                world.CheckPlacement(1, BuildingKind.Tent, field + Vector2I.Left * 3) == CommandResult.Success,
+                "Oil fields require one clear cell along edges and across corners");
+            var gate = edge + Vector2I.Left;
+            Check(world.CheckPlacement(1, BuildingKind.WoodGate, gate, GateDirection.AlongX) == CommandResult.OilMargin &&
+                world.CheckPlacement(1, BuildingKind.WoodGate, gate, GateDirection.AlongY) == CommandResult.Success,
+                "Only the rotated gate's actual footprint should count against the oil margin");
+        }
+
+        CheckPerimeter();
+        Check(world.CheckPlacement(1, BuildingKind.Relay, field) == CommandResult.BadTerrain &&
+            world.CheckPlacement(1, BuildingKind.Relay, edge) == CommandResult.Success,
+            "A relay may border oil but cannot occupy it");
+        BuildComplete(world, BuildingKind.OilPlatform, field);
+        CheckPerimeter();
+        Check(world.CheckPlacement(1, BuildingKind.Relay, edge) == CommandResult.Success,
+            "A relay could not touch a completed oil platform");
+        var other = BuildingTestMap.OilSites[1];
+        BuildComplete(world, BuildingKind.Relay, other + Vector2I.Left);
+        Check(world.CheckPlacement(1, BuildingKind.OilPlatform, other) == CommandResult.Success,
+            "An existing relay blocked an oil platform");
+
+        world.SetFreeBuild(false);
+        var stock = world.Economy(1);
+        CommandResult? result = null;
+        world.BuildResolved += (_, value) => result = value;
+        world.Enqueue(new BuildCommand(1, ++_sequence, BuildAction.Place, BuildingKind.Wall, edge));
+        world.Step();
+        Check(result == CommandResult.OilMargin && world.Economy(1) == stock && map.BuildingAt(edge) == 0,
+            "Rejected construction beside oil charged resources or reserved the cell");
+    }
 }
 
 public sealed partial class UnitWorld
 {
-    internal void IndustryTestSetStock(Price stock) => _stock[1] = stock;
-    internal void IndustryTestSetTech(int playerId, Product product) => _tech[playerId] |= 1 << (int)product;
+    internal void IndustryTestSetStock(Price stock, int playerId = 1) => _stock[playerId] = stock;
+    internal void IndustryTestSetTech(int playerId, Product product) => _tech[playerId] |= EconomyRules.ResearchFlag(product);
 }

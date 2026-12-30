@@ -1,0 +1,44 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="240" height="40" viewBox="0 0 240 40">
+  <!-- 40px cells. Arrow tips at (2,2), target centers at (20,20). -->
+  <defs>
+    <g id="arrow" stroke-linejoin="round">
+      <path d="M3 4L29 17L18 20L11 31Z" fill="#061014" stroke="#061014" stroke-width="3" opacity=".48"/>
+      <path d="M2 2L29 15L17 18L10 29Z" fill="#fffbe4" stroke="#081719" stroke-width="3"/>
+      <path d="M5 6L23 15L15 16L10.5 23Z" fill="#92ebc0"/>
+      <path d="M5 6L15 16L10.5 23Z" fill="#369882"/>
+      <path d="M7 8L15.5 16.5" stroke="#102e30" stroke-width="1.5"/>
+    </g>
+    <path id="move" d="M12 4L20 12L28 4H22L20 6L18 4Z M12 36L20 28L28 36H22L20 34L18 36Z M4 12L12 20L4 28V22L6 20L4 18Z M36 12L28 20L36 28V22L34 20L36 18Z"/>
+    <path id="sight" d="M8 16A13 13 0 0 1 16 8 M24 8A13 13 0 0 1 32 16 M32 24A13 13 0 0 1 24 32 M16 32A13 13 0 0 1 8 24 M20 3V12 M20 28V37 M3 20H12 M28 20H37"/>
+  </defs>
+  <g stroke-linejoin="round" stroke-linecap="round">
+    <use xlink:href="#arrow"/>
+    <g transform="translate(40 0)">
+      <use xlink:href="#arrow"/>
+      <path d="M5 6L23 15L15 16L10.5 23Z" fill="#ffdc7c"/>
+      <path d="M5 6L15 16L10.5 23Z" fill="#c07e36"/>
+      <path d="M20 27L28 20L36 27H34V35H30V29H26V35H22V27Z" fill="#ffdc7c" stroke="#081719" stroke-width="2.5"/>
+    </g>
+    <g transform="translate(80 0)">
+      <use xlink:href="#move" stroke="#081719" stroke-width="4" fill="#081719"/>
+      <use xlink:href="#move" fill="#95e5ff"/>
+      <path d="M20 16L24 20L20 24L16 20Z" fill="#ecffff" stroke="#081719" stroke-width="2"/>
+    </g>
+    <g transform="translate(120 0)" fill="none">
+      <use xlink:href="#sight" stroke="#160f10" stroke-width="6"/>
+      <use xlink:href="#sight" stroke="#ff8751" stroke-width="3"/>
+      <circle cx="20" cy="20" r="3" fill="#ffefaf" stroke="#160f10" stroke-width="2"/>
+    </g>
+    <g transform="translate(160 0)">
+      <use xlink:href="#arrow"/>
+      <path d="M18 34L29 23L33 27L22 38Z" fill="#ffbb54" stroke="#081719" stroke-width="2.5"/>
+      <path d="M21 22L26 18L31 19L37 25L32 30L26 24Z" fill="#fff1be" stroke="#081719" stroke-width="2.5"/>
+    </g>
+    <g transform="translate(200 0)">
+      <use xlink:href="#arrow"/>
+      <circle cx="28" cy="28" r="10" fill="#241619" stroke="#081719" stroke-width="2"/>
+      <circle cx="28" cy="28" r="7.5" fill="none" stroke="#ff7966" stroke-width="3"/>
+      <path d="M23 23L33 33" stroke="#ff7966" stroke-width="3"/>
+    </g>
+  </g>
+</svg>

@@ -1,7 +1,7 @@
 using System;
 using System.Collections.Generic;
 
-internal static class RandomMapGenerator
+internal static partial class RandomMapGenerator
 {
     internal const int ObstacleLimit = TestMap.Size * TestMap.Size * 30 / 100;
     internal const int MaxExtraRuins = 8;

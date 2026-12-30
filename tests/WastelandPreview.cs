@@ -52,6 +52,8 @@ public partial class WastelandPreview : Node2D
                     _grid = true;
                 else if (arg == "--theme=city")
                     _theme = MapTheme.City;
+                else if (arg == "--theme=last-lights")
+                    _theme = MapTheme.LastLights;
             }
 
             BuildHud();
@@ -94,12 +96,14 @@ public partial class WastelandPreview : Node2D
         ApplyTheme(MapTheme.Default);
         await Capture(Path.Combine(directory, "wasteland.png"));
         using var original = Mask(_map).GetImage();
-        ApplyTheme(MapTheme.City);
-        await Capture(Path.Combine(directory, "city.png"));
-        var cells = Mask(_map);
-        using var current = cells.GetImage();
-        if (!ReferenceEquals(layout, _layout) || !original.GetData().AsSpan().SequenceEqual(current.GetData()))
-            throw new InvalidOperationException("切换主题后布局或地形遮罩发生变化。");
+        foreach (var (theme, file) in new[] { (MapTheme.City, "city.png"), (MapTheme.LastLights, "last-lights.png") })
+        {
+            ApplyTheme(theme);
+            await Capture(Path.Combine(directory, file));
+            using var current = Mask(_map).GetImage();
+            if (!ReferenceEquals(layout, _layout) || !original.GetData().AsSpan().SequenceEqual(current.GetData()))
+                throw new InvalidOperationException($"切换到{theme.Title}后布局或地形遮罩发生变化。");
+        }
 
         // Show the same ground mask without projected roofs, foliage or material shading.
         var shader = new Shader { Code = """
@@ -114,7 +118,7 @@ public partial class WastelandPreview : Node2D
             }
             """ };
         var material = new ShaderMaterial { Shader = shader };
-        material.SetShaderParameter("cells", cells);
+        material.SetShaderParameter("cells", Mask(_map));
         var sites = layout.Sites;
         material.SetShaderParameter("road", new Vector4(sites.RoadStart.X, sites.RoadStart.Y,
             sites.RoadEnd.X, sites.RoadEnd.Y) + Vector4.One * 0.5f);
@@ -122,7 +126,7 @@ public partial class WastelandPreview : Node2D
         _map.Material = material;
         _map.Details.Hide();
         await Capture(Path.Combine(directory, "grid.png"));
-        GD.Print($"ZD_THEME_MATCH seed={layout.Seed} cells={current.GetWidth() * current.GetHeight()} " +
+        GD.Print($"ZD_THEME_MATCH seed={layout.Seed} cells={original.GetWidth() * original.GetHeight()} " +
             $"blocked={layout.ObstacleCount} ruins={layout.Sites.BlockedCount}");
 
         static Texture2D Mask(TerrainLayer layer) =>
@@ -156,7 +160,7 @@ public partial class WastelandPreview : Node2D
                 RebuildMap();
                 break;
             case Key.T:
-                ApplyTheme(_theme == MapTheme.City ? MapTheme.Default : MapTheme.City);
+                ApplyTheme(_theme.Next());
                 break;
             case Key.G:
                 _grid = !_grid;

@@ -13,7 +13,10 @@ public sealed partial class UnitWorld
     private const byte MeleeFlag = 1 << 6;
     private const byte BurnFlag = 1 << 7;
     private const byte ZombieRegenFlag = 1 << 5;
+    private const int DifficultyShift = 5;
+    private const byte DifficultyMask = 3 << DifficultyShift;
     private const byte EconomyFlag = 1 << 7;
+    private const byte ObserverFlag = 1 << 5;
 
     // Scratch storage for the host's canonical order and the client's entity reconciliation.
     private readonly List<Unit> _snapshotUnits = new();
@@ -30,7 +33,7 @@ public sealed partial class UnitWorld
         WriteAccounts(writer, _points);
         WriteAccounts(writer, _lastSequence);
 
-        writer.Write((byte)((int)Phase | (EconomyEnabled ? EconomyFlag : 0)));
+        writer.Write((byte)((int)Phase | ((int)Difficulty << DifficultyShift) | (EconomyEnabled ? EconomyFlag : 0)));
         if (EconomyEnabled)
             for (int player = 1; player <= 2; player++)
             {
@@ -51,6 +54,7 @@ public sealed partial class UnitWorld
         writer.Write(_startRequested);
         writer.Write7BitEncodedInt(PendingSpawns);
         writer.Write7BitEncodedInt(TotalSpawned);
+        if (Survival && Wave == WaveCount) writer.Write7BitEncodedInt(MobilizedCount);
         writer.Write(AssaultBlocked);
         foreach (int pending in _pendingFronts) writer.Write7BitEncodedInt(pending);
 
@@ -114,7 +118,10 @@ public sealed partial class UnitWorld
 
         byte phase = reader.ReadByte();
         EconomyEnabled = (phase & EconomyFlag) != 0;
-        Phase = (DefensePhase)(phase & ~EconomyFlag);
+        Difficulty = (HordeDifficulty)((phase & DifficultyMask) >> DifficultyShift);
+        if (Difficulty > HordeDifficulty.Maximum || (Survival && !EconomyEnabled))
+            throw new InvalidDataException("Invalid horde difficulty.");
+        Phase = (DefensePhase)(phase & ~(EconomyFlag | DifficultyMask));
         if (Phase > DefensePhase.Defeat) throw new InvalidDataException("Invalid defense phase.");
         if (EconomyEnabled)
         {
@@ -134,11 +141,14 @@ public sealed partial class UnitWorld
         BaseId = ReadNumber(reader, _lastEntityId);
         SecondBaseId = ReadNumber(reader, _lastEntityId);
         ReadyMask = ReadNumber(reader, 3);
-        Wave = ReadNumber(reader, Waves.Length);
+        Wave = ReadNumber(reader, WaveCount);
         _waveTick = ReadNumber(reader);
         _startRequested = reader.ReadBoolean();
         PendingSpawns = ReadNumber(reader);
         TotalSpawned = ReadNumber(reader);
+        MobilizedCount = Survival && Wave == WaveCount ? ReadNumber(reader, MaxSnapshotUnits) : 0;
+        if (Phase == DefensePhase.Preparing && MobilizedCount != 0)
+            throw new InvalidDataException("Premature mobilization.");
         AssaultBlocked = reader.ReadBoolean();
         for (int i = 0; i < _pendingFronts.Length; i++) _pendingFronts[i] = ReadNumber(reader);
 
@@ -165,6 +175,7 @@ public sealed partial class UnitWorld
         ReadEvents(reader, _combatEvents);
         ReadEvents(reader, _pendingNoise);
         ReadEvents(reader, _audibleNoise);
+        Fog?.Update();
     }
 
     private static void WriteAccounts(BinaryWriter writer, Dictionary<int, int> accounts)
@@ -197,7 +208,8 @@ public sealed partial class UnitWorld
         writer.Write7BitEncodedInt(building.ProgressTicks);
         writer.Write7BitEncodedInt(building.NextAttackTick);
         writer.Write((byte)((building.Clearing ? 1 : 0) | (building.Paused ? 2 : 0) |
-            (building.NoiseOnResume ? 4 : 0) | (building.Infected ? 8 : 0) | (building.Upgrading ? 16 : 0)));
+            (building.NoiseOnResume ? 4 : 0) | (building.Infected ? 8 : 0) | (building.Upgrading ? 16 : 0) |
+            (building.HasObserver ? ObserverFlag : 0)));
         if (!EconomyEnabled) return;
         if (DeveloperEnabled)
             writer.Write((byte)((building.FreeConstruction ? 1 : 0) | (building.FreeUpgrade ? 2 : 0) |
@@ -215,9 +227,11 @@ public sealed partial class UnitWorld
     {
         bool collectionsChanged = _collectionTerrainVersion != _map.TerrainVersion;
         bool gridChanged = false;
+        bool observerClaimed = false;
         _warehouses.Clear();
         _markets.Clear();
         _banks.Clear();
+        _wonders.Clear();
         _snapshotRemainingIds.Clear();
         _snapshotRemainingIds.UnionWith(_buildings.Keys);
         _map.ResetOccupancy();
@@ -235,6 +249,20 @@ public sealed partial class UnitWorld
                 origin.Y + definition.Size > TestMap.Size)
                 throw new InvalidDataException("Invalid building.");
 
+            bool observerHost = EconomyEnabled && definition.Kind == BuildingKind.Headquarters && IsObserverHost(id, owner);
+            int health = ReadNumber(reader, observerHost ? EconomyRules.ObserverHeadquarters.MaxHealth : definition.MaxHealth);
+            int progress = ReadNumber(reader, definition.BuildTicks);
+            int nextAttack = ReadNumber(reader);
+            byte flags = ReadByte(reader, observerHost ? (byte)(31 | ObserverFlag) : EconomyEnabled ? (byte)31 : (byte)7);
+            if ((flags & ObserverFlag) != 0)
+            {
+                if (flags != ObserverFlag || health == 0 || progress != definition.BuildTicks ||
+                    !DeveloperEnabled && (_tech[owner] & EconomyRules.ObserverUnlockFlag) == 0)
+                    throw new InvalidDataException("Invalid Observer installation.");
+                definition = EconomyRules.ObserverHeadquarters;
+            }
+            else if (health > definition.MaxHealth) throw new InvalidDataException("Invalid building health.");
+
             if (!_buildings.TryGetValue(id, out var building) || building.OwnerId != owner ||
                 building.Definition != definition || building.Origin != origin)
             {
@@ -249,10 +277,9 @@ public sealed partial class UnitWorld
                 };
             }
             bool wasSource = building.Complete && !building.Infected && building.Health > 0;
-            building.Health = ReadNumber(reader, definition.MaxHealth);
-            building.ProgressTicks = ReadNumber(reader, definition.BuildTicks);
-            building.NextAttackTick = ReadNumber(reader);
-            byte flags = ReadByte(reader, EconomyEnabled ? (byte)31 : (byte)7);
+            building.Health = health;
+            building.ProgressTicks = progress;
+            building.NextAttackTick = nextAttack;
             building.Clearing = (flags & 1) != 0;
             building.Paused = (flags & 2) != 0;
             building.NoiseOnResume = (flags & 4) != 0;
@@ -271,13 +298,18 @@ public sealed partial class UnitWorld
             {
                 var target = UpgradeRule(building);
                 if (!building.Complete || building.Paused || building.Clearing || target == null ||
-                    (target.Requires is Product tech && !building.FreeUpgrade && (_tech[owner] & (1 << (int)tech)) == 0))
+                    (target.Requires is Product tech && !building.FreeUpgrade && !EconomyRules.IsResearched(_tech[owner], tech)))
                     throw new InvalidDataException("Invalid building upgrade.");
                 building.UpgradeTicks = ReadNumber(reader, target.Definition.BuildTicks - 1);
             }
             if (PowerGridRules.IsSource(definition.Kind))
                 gridChanged |= wasSource != (building.Complete && !building.Infected && building.Health > 0);
             if (EconomyEnabled) ReadProduction(reader, building);
+            if (observerHost && ClaimsObserver(building))
+            {
+                if (observerClaimed) throw new InvalidDataException("Duplicate Observer installation.");
+                observerClaimed = true;
+            }
             for (int j = 0; j < definition.CellCount; j++)
             {
                 var cell = definition.CellAt(origin, j);
@@ -289,6 +321,8 @@ public sealed partial class UnitWorld
             if (definition.Kind == BuildingKind.Warehouse) _warehouses.Add(building);
             if (definition.Kind == BuildingKind.Market) _markets.Add(building);
             if (definition.Kind == BuildingKind.Bank) _banks.Add(building);
+            if (EconomyRules.IsWonder(definition.Kind) && !_wonders.TryAdd(definition.Kind, building))
+                throw new InvalidDataException("Duplicate wonder.");
             _snapshotRemainingIds.Remove(id);
         }
         foreach (int id in _snapshotRemainingIds)
@@ -300,7 +334,7 @@ public sealed partial class UnitWorld
         _snapshotRemainingIds.Clear();
         // Progress, damage and infection do not change the collection area.
         if (EconomyEnabled && collectionsChanged) RebuildCollections();
-        if (EconomyEnabled && gridChanged) RebuildPowerGrid();
+        if (EconomyEnabled && gridChanged) RebuildPowerGrid(promoteAcademy: false);
         _collectionTerrainVersion = EconomyEnabled ? _map.TerrainVersion : -1;
     }
 
@@ -308,7 +342,7 @@ public sealed partial class UnitWorld
     {
         var kind = building.Definition.Kind;
         if (!building.FreeConstruction && EconomyRules.Building(kind).Requires is Product prerequisite &&
-            (_tech[building.OwnerId] & (1 << (int)prerequisite)) == 0)
+            !EconomyRules.IsResearched(_tech[building.OwnerId], prerequisite))
             throw new InvalidDataException("Building technology is missing.");
         if (building.Infected && (!building.Complete || EconomyRules.Building(kind).Defense == 0))
             throw new InvalidDataException("Invalid infected building.");
@@ -323,13 +357,27 @@ public sealed partial class UnitWorld
             var item = EconomyRules.Item(product);
             int tech = _tech[building.OwnerId];
             bool free = (building.FreeJobs & (1 << i)) != 0;
-            if (!building.Complete || item == null || item.Facility != kind || (free && item.Unit == null) ||
-                (!free && item.Requires is Product required && (tech & (1 << (int)required)) == 0) ||
-                (item.Unit == null && (building.Jobs.Contains(product) || (tech & (1 << (int)product)) != 0)))
+            if (!building.Complete || item == null || item.Facility != kind)
+                throw new InvalidDataException("Invalid production queue.");
+            if (product == Product.Observer)
+            {
+                if (count != 1 || building.HasObserver || building.Health == 0 || building.Infected ||
+                    !IsObserverHost(building.Id, building.OwnerId) ||
+                    (!free && (tech & EconomyRules.ObserverUnlockFlag) == 0))
+                    throw new InvalidDataException("Invalid Observer installation queue.");
+            }
+            else if ((free && item.Unit == null) ||
+                (!free && item.Requires is Product required && !EconomyRules.IsResearched(tech, required)) ||
+                (item.Unit == null && (building.Jobs.Contains(product) || EconomyRules.IsResearched(tech, product))))
                 throw new InvalidDataException("Invalid production queue.");
             building.Jobs.Add(product);
         }
-        building.WorkTicks = count == 0 ? 0 : ReadNumber(reader, EconomyRules.Item(building.Jobs[0]).Ticks);
+        building.WorkTicks = 0;
+        if (count == 0) return;
+        var first = building.Jobs[0];
+        int workLimit = EconomyRules.Item(first).Ticks;
+        if (first == Product.Observer) workLimit--;
+        building.WorkTicks = ReadNumber(reader, workLimit);
     }
 
     private static void WriteOrder(BinaryWriter writer, UnitOrder order)
@@ -401,6 +449,7 @@ public sealed partial class UnitWorld
         _snapshotRemainingIds.Clear();
         _snapshotRemainingIds.UnionWith(_units.Keys);
         ZombieCount = AssaultCount = 0;
+        int initialMapAttackers = 0;
         int count = ReadNumber(reader, MaxSnapshotUnits);
         int lastId = 0;
         for (int i = 0; i < count; i++)
@@ -417,7 +466,7 @@ public sealed partial class UnitWorld
             if ((state == ZombieState.Vaulting && definition.Type != UnitType.Vaulter) ||
                 (owner != 0 && (assault || state == ZombieState.Windup)) ||
                 (melee && definition.SecondaryWeapon == null) ||
-                (assault && definition.InitialMapOnly) || _buildings.ContainsKey(id))
+                (assault && definition.InitialMapOnly && ++initialMapAttackers > MobilizedCount) || _buildings.ContainsKey(id))
                 throw new InvalidDataException("Invalid unit.");
             int health = ReadNumber(reader, definition.MaxHealth * 100);
             if (health == 0) throw new InvalidDataException("Dead unit in active roster.");
@@ -432,6 +481,7 @@ public sealed partial class UnitWorld
             {
                 RemoveSnapshotUnit(id);
                 _units[id] = unit = new Unit(id, owner, position, definition, assault);
+                Fog?.Add(unit);
                 addToIndex = true;
             }
             else
@@ -487,6 +537,7 @@ public sealed partial class UnitWorld
     {
         if (!_units.Remove(id, out var unit)) return;
         _index.Remove(unit, unit.Position);
+        Fog?.Remove(unit);
         unit.Health = 0;
     }
 

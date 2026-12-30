@@ -47,7 +47,7 @@ internal static class BankTests
     private static void TestFirstBank()
     {
         var world = new UnitWorld(new TestMap(), rules: EconomyMatch.WideGrid);
-        world.StartEconomy(cooperative: true);
+        world.StartEconomy(cooperative: true, difficulty: HordeDifficulty.Trial);
         Check(world.CheckPlacement(1, BuildingKind.Bank, new(84, 62)) == CommandResult.Locked &&
             world.CheckPlacement(1, BuildingKind.StoneWorkshop, new(98, 79)) == CommandResult.Locked,
             "A player could skip the research chain");

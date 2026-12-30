@@ -1,7 +1,8 @@
 using Godot;
 
-public readonly struct MapProjection(bool isometric)
+public readonly struct MapProjection(bool isometric, int extent = TestMap.Size)
 {
+    internal int Extent { get; } = extent;
     public bool Isometric { get; } = isometric;
 
     public Vector2 ToWorld(Vector2 logical)
@@ -23,7 +24,7 @@ public readonly struct MapProjection(bool isometric)
     public Vector2I? Pick(Vector2 world)
     {
         Vector2 logical = ToLogical(world);
-        if (logical.X >= 0f && logical.X < TestMap.Size && logical.Y >= 0f && logical.Y < TestMap.Size)
+        if (logical.X >= 0f && logical.X < Extent && logical.Y >= 0f && logical.Y < Extent)
             return new Vector2I(Mathf.FloorToInt(logical.X), Mathf.FloorToInt(logical.Y));
 
         return null;

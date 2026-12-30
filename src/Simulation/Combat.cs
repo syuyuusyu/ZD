@@ -72,7 +72,7 @@ public sealed partial class UnitWorld
     private void ResolveCombat()
     {
         ResolveAcidShots();
-        if (ZombieCount == 0)
+        if (ZombieCount == 0 && _doomBuildings.Count == 0)
         {
             foreach (var unit in _units.Values)
             {
@@ -134,6 +134,13 @@ public sealed partial class UnitWorld
         {
             var weapon = building.Definition.Weapon;
             var target = FindVisibleZombie(building.Center, building.Id, weapon);
+            if (target == null && _doomBuildings.Count > 0 &&
+                FindDoomTarget(building.Center, building.Id, weapon) is { } site)
+            {
+                building.NextAttackTick = Tick + weapon.AttackTicks;
+                ShootDoomBuilding(building.Id, building.Center, site, weapon);
+                continue;
+            }
             if (target == null) continue;
             building.NextAttackTick = Tick + weapon.AttackTicks;
             Shoot(building.Id, building.Center, target, weapon);
@@ -144,7 +151,8 @@ public sealed partial class UnitWorld
         {
             if (unit.AggroSourceId != 0 && !TryGetAggroSource(unit, out _, out _))
                 unit.AggroSourceId = unit.AggroUntilTick = 0;
-            if (unit.TargetId == 0 || _units.ContainsKey(unit.TargetId) || _buildings.ContainsKey(unit.TargetId)) continue;
+            if (unit.TargetId == 0 || _units.ContainsKey(unit.TargetId) || _buildings.ContainsKey(unit.TargetId) ||
+                (!unit.IsZombie && DoomById(unit.TargetId) != null)) continue;
             if (unit.State == ZombieState.Vaulting)
             {
                 EndVault(unit);
@@ -161,13 +169,16 @@ public sealed partial class UnitWorld
         CombatCandidates += Candidates - candidates;
     }
 
-    private bool AttackMovePaused(Unit unit) =>
-        unit.CurrentOrder == UnitOrderKind.AttackMove &&
-        _units.TryGetValue(unit.TargetId, out var target) && CanShoot(unit.Position, target, unit.Weapon);
+    private bool AttackMovePaused(Unit unit)
+    {
+        if (unit.CurrentOrder != UnitOrderKind.AttackMove || unit.TargetId == 0) return false;
+        if (_units.TryGetValue(unit.TargetId, out var target)) return CanShoot(unit.Position, target, unit.Weapon);
+        return DoomById(unit.TargetId) is { } site && CanHitDoom(unit.Position, 0, unit.Weapon, site);
+    }
 
     private bool CanShoot(Vector2 from, Unit target, WeaponDefinition weapon)
     {
-        if (!target.IsZombie) return false;
+        if (!target.IsZombie || Fog != null && !Fog.IsVisible((Vector2I)target.Position)) return false;
         float distance = target.Position.DistanceSquaredTo(from);
         return distance >= weapon.MinRange * weapon.MinRange && distance <= weapon.AttackRange * weapon.AttackRange &&
             CanFireThrough(from, target.Position, 0, weapon.BlocksOnWalls);
@@ -185,6 +196,18 @@ public sealed partial class UnitWorld
         // Idle units and hold orders fire from their current position.
         bool marching = unit.CurrentOrder == UnitOrderKind.AttackMove;
         bool ready = Tick >= unit.NextAttackTick;
+        if (marching && unit.Orders.Peek().Focus is { } focus)
+        {
+            unit.MeleeMode = unit.Definition.SecondaryWeapon is { } secondary &&
+                CanHitDoom(unit.Position, 0, secondary, focus);
+            unit.TargetId = CanHitDoom(unit.Position, 0, unit.Weapon, focus) ? focus.Id : 0;
+            if (unit.TargetId != 0 && ready)
+            {
+                unit.NextAttackTick = Tick + unit.Weapon.AttackTicks;
+                ShootDoomBuilding(unit.Id, unit.Position, focus, unit.Weapon);
+            }
+            return;
+        }
         Unit target = null;
         if (unit.Definition.SecondaryWeapon is { } melee)
         {
@@ -204,6 +227,15 @@ public sealed partial class UnitWorld
                 target = FindVisibleZombie(unit.Position, 0, weapon, preferThreat);
         }
         unit.TargetId = target?.Id ?? 0;
+        if (target == null && _doomBuildings.Count > 0 && (marching || ready) &&
+            FindDoomTarget(unit.Position, 0, weapon) is { } site)
+        {
+            unit.TargetId = site.Id;
+            if (!ready) return;
+            unit.NextAttackTick = Tick + weapon.AttackTicks;
+            ShootDoomBuilding(unit.Id, unit.Position, site, weapon);
+            return;
+        }
         if (target == null || !ready) return;
         unit.NextAttackTick = Tick + weapon.AttackTicks;
         Shoot(unit.Id, unit.Position, target, weapon);
@@ -218,7 +250,7 @@ public sealed partial class UnitWorld
         int bestThreat = int.MinValue;
         foreach (var unit in _combatNearby)
         {
-            if (!unit.IsZombie) continue;
+            if (!unit.IsZombie || Fog != null && !Fog.IsVisible((Vector2I)unit.Position)) continue;
             float distance = unit.Position.DistanceSquaredTo(from);
             int threat = preferThreat ? unit.Definition.Threat : 0;
             if (distance < minDistance || threat < bestThreat) continue;
@@ -648,15 +680,20 @@ public sealed partial class UnitWorld
                 Consider(other.Id, other.Position, other.Definition.Attraction);
         }
         if (_buildings.Count == 0) return best;
+        bool nearbyRuin = false;
         foreach (var building in NearbyBuildings((Vector2I)from))
         {
-            if (building.Infected) continue;
+            if (building.Infected)
+            {
+                nearbyRuin = true;
+                continue;
+            }
             if (zombie.VaultDirection != Vector2I.Zero && IsCrossedWall(zombie, building)) continue;
             Consider(building.Id, BuildingEdge(from, building), building.Definition.Attraction);
         }
         // Infected facilities stop attracting attacks, but must not become indestructible
         // barricades. An assault can clear a ruin that physically blocks its next step.
-        if (EconomyEnabled && best.Id == 0 && zombie.Assailant &&
+        if (nearbyRuin && EconomyEnabled && best.Id == 0 && zombie.Assailant &&
             _buildings.TryGetValue(zombie.AssaultBaseId, out var hq) &&
             AssaultField(hq).Next((Vector2I)from) is Vector2I step &&
             !_planner.Grid.Clear(from, (Vector2)step + Vector2.One / 2, out var blocked) &&
@@ -668,7 +705,7 @@ public sealed partial class UnitWorld
     // A bucket contains every footprint intersecting its expanded sight rectangle, in
     // the same order as _buildings. The exact distance and line tests still run per zombie.
     private const int Block = 8;
-    private readonly List<Building>[,] _sight = new List<Building>[TestMap.Size / Block, TestMap.Size / Block];
+    private readonly List<Building>[,] _sight;
     private int _sightVersion = -1;
 
     private List<Building> NearbyBuildings(Vector2I cell)
@@ -682,7 +719,7 @@ public sealed partial class UnitWorld
                 var gateExtent = building.Definition.IsGate ? building.Definition.GateAxis.Abs() : Vector2I.Zero;
                 var min = (building.Origin - gateExtent - Vector2I.One * range).Max(Vector2I.Zero) / Block;
                 var max = (building.Origin + gateExtent + Vector2I.One * (building.Definition.Size + range))
-                    .Min(Vector2I.One * (TestMap.Size - 1)) / Block;
+                    .Min(Vector2I.One * (_map.Extent - 1)) / Block;
                 for (int y = min.Y; y <= max.Y; y++)
                 for (int x = min.X; x <= max.X; x++)
                     (_sight[x, y] ??= new()).Add(building);
@@ -692,7 +729,7 @@ public sealed partial class UnitWorld
         return _sight[cell.X / Block, cell.Y / Block] ??= new();
     }
 
-    private bool CanFireThrough(Vector2 from, Vector2 to, int sourceId, bool blocksOnWalls)
+    private bool CanFireThrough(Vector2 from, Vector2 to, int sourceId, bool blocksOnWalls, int targetId = 0)
     {
         // Water passes sight. Most guns can shoot over low walls. Sample the short
         // combat ray, including its endpoints.
@@ -702,7 +739,7 @@ public sealed partial class UnitWorld
             var cell = (Vector2I)from.Lerp(to, (float)i / steps);
             if (_map[cell] == Terrain.Rock) return false;
             int id = _map.BuildingAt(cell);
-            if (id == 0 || id == sourceId) continue;
+            if (id == 0 || id == sourceId || id == targetId) continue;
             if (!blocksOnWalls && _buildings.TryGetValue(id, out var wall) && wall.Definition.IsWall)
                 continue;
             return false;

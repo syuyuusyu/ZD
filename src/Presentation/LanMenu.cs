@@ -19,7 +19,9 @@ public partial class LanMenu : CanvasLayer
     private Button _cancel;
     private Button _leave;
     private CheckBox _economy;
+    private OptionButton _difficulty;
     public bool HostEconomy => _economy.ButtonPressed;
+    internal HordeDifficulty SelectedDifficulty => (HordeDifficulty)_difficulty.GetSelectedId();
 
     public event Action<int> HostRequested;
     public event Action<string, int> JoinRequested;
@@ -61,10 +63,17 @@ public partial class LanMenu : CanvasLayer
 
         _address = new LineEdit { PlaceholderText = "队友的局域网 IPv4，例如 192.168.1.12", Text = "127.0.0.1", ClearButtonEnabled = true };
         _content.AddChild(Field("加入地址", _address));
-        _port = new LineEdit { Text = DefaultPort.ToString(), PlaceholderText = DefaultPort.ToString(), MaxLength = 5, VirtualKeyboardType = LineEdit.VirtualKeyboardTypeEnum.Number };
+        _port = new LineEdit { Name = "LanPort", Text = DefaultPort.ToString(), PlaceholderText = DefaultPort.ToString(), MaxLength = 5, VirtualKeyboardType = LineEdit.VirtualKeyboardTypeEnum.Number };
         _content.AddChild(Field("端口", _port));
         _economy = new CheckBox { Name = "HostEconomy", Text = "房主开启经济与生产模式（来宾跟随房主）" };
+        _economy.Toggled += enabled => _difficulty.Visible = enabled;
         _content.AddChild(_economy);
+        _difficulty = new OptionButton { Name = "HordeDifficulty", Visible = false, CustomMinimumSize = new Vector2(0, 34) };
+        _difficulty.AddItem("100 天尸潮 · 最高数量", (int)HordeDifficulty.Maximum);
+        _difficulty.AddItem("100 天尸潮 · 标准数量", (int)HordeDifficulty.Standard);
+        _difficulty.Select(0);
+        _difficulty.TooltipText = "十波尸潮，清完终潮或守满 100 天即可获胜。";
+        _content.AddChild(_difficulty);
 
         var buttons = new HBoxContainer();
         buttons.AddThemeConstantOverride("separation", 10);
@@ -115,6 +124,7 @@ public partial class LanMenu : CanvasLayer
         _cancel.Visible = true;
         _leave.Visible = false;
         foreach (Control child in _content.GetChildren()) child.Visible = child != _leave;
+        _difficulty.Visible = HostEconomy;
         _cancel.Text = "取消，返回单机";
         _message.Text = string.IsNullOrWhiteSpace(message) ? "联机会开始新对局。加入时请填写房主地址和相同端口。" : message;
         _host.GrabFocus();

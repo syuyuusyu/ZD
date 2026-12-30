@@ -62,7 +62,7 @@ void fragment() {
     vec3 pavement = mix(base * vec3(0.88, 0.95, 1.05), tar, 0.29) * (1.0 - joint * 0.16);
     vec3 color = mix(pavement, base * vec3(0.99, 0.99, 0.98), dust * 0.82);
     color *= mix(vec3(1.0), vec3(0.53, 0.64, 0.45), smoothstep(0.0, 0.9, mask.b));
-    if (has_grass && abs(cell.a - 0.502) < 0.01) color *= vec3(0.88, 0.98, 0.86);
+    if (has_grass && abs(cell.a - 0.502) < 0.01) color *= vec3(0.81, 1.0, 0.77);
     color *= 1.0 - 0.22 * smoothstep(0.52, 1.0, mask.a);
     color = street(color, g);
     if (abs(cell.a - 0.251) < 0.01) {

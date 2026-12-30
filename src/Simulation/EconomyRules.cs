@@ -6,7 +6,9 @@ public enum Product : byte
 {
     Ranger, Soldier, Sniper, Farms, Snipers, Ballista, Markets, Wood, Stone, Iron, StoneWorkshops, Banks,
     Cottages, StoneHouses, PowerPlants, Foundries, AdvancedMills, AdvancedFarms, AdvancedQuarries,
-    OilPlatforms, EngineeringCenters, RocketTroopers, Mechs, Mutants, Flamer, RocketTrooper, Mech, Mutant, Oil
+    OilPlatforms, EngineeringCenters, RocketTroopers, Mechs, Mutants, Flamer, RocketTrooper, Mech, Mutant, Oil, Observer,
+    CrystalPalace, ImmortalsAcademy, VictoryMemorial, SolarAirship, AtlasConverter, ObserverResearch,
+    LookoutTowers, RadarTowers
 }
 public enum ProductionAction : byte { Queue, CancelLast, Disinfect, Buy, Sell, Upgrade, CancelUpgrade }
 
@@ -27,12 +29,17 @@ public readonly record struct EconomyStatus(int Gold, int Wood, int Stone, int I
     int Capacity, int MarketCount, int ActiveMarkets, int MarketFoodSaved,
     int BankCount, int ActiveBanks, int BankGoldBonus, int Oil, int OilRate, int WoodUpkeep, int OilUpkeep)
 {
+    // Includes capacity already committed to construction, upgrades and queue entries.
+    public int WorkersUsed { get; init; }
+    public int FoodUsed { get; init; }
+    public int EnergyUsed { get; init; }
+    public int VictoryGoldBonus { get; init; }
     public int GoldCap => Capacity * EconomyRules.GoldStorageFactor;
     public int MarketPopulationRequired => MarketCount >= EconomyRules.MarketLimit ? 0 :
         (MarketCount + 1) * EconomyRules.PopulationPerMarket;
     public int BankPopulationRequired => BankCount >= EconomyRules.BankLimit ? 0 :
         (BankCount + 1) * EconomyRules.PopulationPerBank;
-    public bool Unlocked(Product tech) => (TechMask & (1 << (int)tech)) != 0;
+    public bool Unlocked(Product tech) => EconomyRules.IsResearched(TechMask, tech);
 }
 
 // M9 uses the supplied numeric roster. Production is in simulation ticks, independent of rendering.
@@ -42,12 +49,38 @@ public static class EconomyRules
     public const int Period = 30 * UnitWorld.TicksPerSecond;
     public const int HarvestPeriod = 30 * UnitWorld.TicksPerSecond;
     public static bool IsTimedCollector(BuildingKind kind) => kind is BuildingKind.Sawmill or BuildingKind.Quarry
-        or BuildingKind.AdvancedQuarry or BuildingKind.OilPlatform;
+        or BuildingKind.AdvancedQuarry or BuildingKind.OilPlatform or BuildingKind.AtlasConverter;
+    public static bool IsWonder(BuildingKind kind) =>
+        kind is BuildingKind.CrystalPalace or BuildingKind.ImmortalsAcademy or BuildingKind.VictoryMemorial
+            or BuildingKind.SolarAirship or BuildingKind.AtlasConverter;
+    public static BuildingKind? WonderFor(Product product) => product switch
+    {
+        Product.CrystalPalace => BuildingKind.CrystalPalace,
+        Product.ImmortalsAcademy => BuildingKind.ImmortalsAcademy,
+        Product.VictoryMemorial => BuildingKind.VictoryMemorial,
+        Product.SolarAirship => BuildingKind.SolarAirship,
+        Product.AtlasConverter => BuildingKind.AtlasConverter,
+        _ => null
+    };
+    public static bool IsWonderProduct(Product product) => WonderFor(product).HasValue;
+    public const int VictoryRadius = 24;
+    public const int VictoryBonusPercent = 20;
+    public const int VictoryOilUpkeep = 10;
+    public const int AirshipRadius = 40;
+    public const int AtlasOil = 40;
+    public static readonly Price AtlasFeedstock = new(Wood: 20, Stone: 20, Iron: 10);
     public static bool IsHousing(BuildingKind kind) => kind is BuildingKind.Tent or BuildingKind.Cottage or BuildingKind.StoneHouse;
+    public static int VisionRange(BuildingKind kind) => kind switch
+    {
+        BuildingKind.LookoutTower => 24,
+        BuildingKind.RadarTower => 40,
+        _ => 0
+    };
     public static BuildingKind? UpgradeTarget(BuildingKind kind) => kind switch
     {
         BuildingKind.Wall => BuildingKind.StoneWall,
         BuildingKind.WoodWatchtower => BuildingKind.StoneWatchtower,
+        BuildingKind.LookoutTower => BuildingKind.RadarTower,
         BuildingKind.WoodGate => BuildingKind.StoneGate,
         BuildingKind.Tent => BuildingKind.Cottage,
         BuildingKind.Cottage => BuildingKind.StoneHouse,
@@ -99,6 +132,9 @@ public static class EconomyRules
     }
 
     public const int QueueLimit = 5;
+    internal const int ObserverHealthBonus = 2500;
+    internal const int ObserverUnlockFlag = 1 << (int)Product.Observer;
+    private static readonly Price ObserverCost = new(7000, 100, 100, 150);
     public static readonly Price Initial = new(100, 20);
 
     private static EconomyBuilding Site(BuildingKind kind, int size, int health, int seconds, Price price,
@@ -118,6 +154,10 @@ public static class EconomyRules
         [BuildingKind.StoneWall] = Site(BuildingKind.StoneWall, 1, 800, 15, new(20, Stone: 3), 0, 0),
         [BuildingKind.WoodWatchtower] = Site(BuildingKind.WoodWatchtower, 1, 600, 15, new(50, 10), 0, 0),
         [BuildingKind.StoneWatchtower] = Site(BuildingKind.StoneWatchtower, 1, 1200, 20, new(100, Stone: 10), 0, 0),
+        [BuildingKind.LookoutTower] = Site(BuildingKind.LookoutTower, 1, 300, 30, new(300, 10, Workers: 1), 0, 75,
+            requires: Product.LookoutTowers),
+        [BuildingKind.RadarTower] = Site(BuildingKind.RadarTower, 1, 500, 50,
+            new(800, 10, 10, 10, Workers: 2, Energy: 10), -30, 125, requires: Product.RadarTowers),
         [BuildingKind.WoodGate] = Site(BuildingKind.WoodGate, 1, 600, 15, new(30, 9), 0, 0),
         [BuildingKind.StoneGate] = Site(BuildingKind.StoneGate, 1, 1200, 20, new(60, Stone: 9), 0, 0),
         [BuildingKind.Relay] = Site(BuildingKind.Relay, 1, 140, 20, new(200, 10, Workers: 1), -4, 35),
@@ -159,10 +199,28 @@ public static class EconomyRules
         [BuildingKind.Market] = Site(BuildingKind.Market, MarketSize, 500, 40,
             new(400, 30, 40, Workers: 8, Energy: 8), -30, 125, requires: Product.Markets),
         [BuildingKind.Tower] = Site(BuildingKind.Tower, 2, 1000, 30, new(500, 20, Workers: 3, Energy: 3), -15, 500,
-            requires: Product.Ballista, weapon: new(9, 150, 20, 16, Shape: AttackShape.Circle, Radius: 0.3f))
+            requires: Product.Ballista, weapon: new(9, 150, 20, 16, Shape: AttackShape.Circle, Radius: 0.3f)),
+        [BuildingKind.CrystalPalace] = Site(BuildingKind.CrystalPalace, 6, 2000, 90,
+            new(6000, 150, 200, 150), -100, 500, food: 800, people: 60, requires: Product.CrystalPalace),
+        [BuildingKind.ImmortalsAcademy] = Site(BuildingKind.ImmortalsAcademy, 4, 3000, 90,
+            new(7000, 200, 200, 100, Workers: 50, Energy: 50), -120, 1500, requires: Product.ImmortalsAcademy),
+        [BuildingKind.VictoryMemorial] = Site(BuildingKind.VictoryMemorial, 4, 10000, 90,
+            new(7000, Stone: 100, Iron: 200, Workers: 50, Energy: 50, Oil: 100), 0, 8000, requires: Product.VictoryMemorial),
+        [BuildingKind.SolarAirship] = Site(BuildingKind.SolarAirship, 4, 3000, 90,
+            new(8000, Stone: 150, Iron: 200, Workers: 60, Oil: 100), -100, 1500, energy: 800, requires: Product.SolarAirship),
+        [BuildingKind.AtlasConverter] = Site(BuildingKind.AtlasConverter, 5, 2000, 90,
+            new(8000, Stone: 100, Iron: 200, Workers: 50, Energy: 100, Oil: 200), -120, 500, requires: Product.AtlasConverter)
     };
 
     private const int Second = UnitWorld.TicksPerSecond;
+    internal static readonly BuildingDefinition ObserverHeadquarters = Sites[BuildingKind.Headquarters].Definition with
+    {
+        MaxHealth = Sites[BuildingKind.Headquarters].Definition.MaxHealth + ObserverHealthBonus
+    };
+
+    private static EconomyProduct WonderResearch(BuildingKind kind, BuildingKind facility, Product? requires = null) =>
+        new(facility, Sites[kind].Cost with { Workers = 0, Energy = 0, Food = 0 }, 150 * Second, null, 0, requires);
+
     private static readonly Dictionary<Product, EconomyProduct> Products = new()
     {
         [Product.Ranger] = new(BuildingKind.Barracks, new(120, 2, Workers: 1), 18 * Second, UnitType.Ranger, 1),
@@ -193,7 +251,17 @@ public static class EconomyRules
         [Product.Mech] = new(BuildingKind.EngineeringCenter, new(2000, Iron: 40, Workers: 1, Food: 2, Oil: 40),
             30 * Second, UnitType.Mech, 40, Product.Mechs, 2),
         [Product.Mutant] = new(BuildingKind.EngineeringCenter, new(5000, Iron: 20, Workers: 1, Food: 20, Oil: 60),
-            30 * Second, UnitType.Mutant, 80, Product.Mutants, 5)
+            30 * Second, UnitType.Mutant, 80, Product.Mutants, 5),
+        [Product.Observer] = new(BuildingKind.Headquarters, ObserverCost, 90 * Second, null, 0),
+        [Product.ObserverResearch] = new(BuildingKind.Workshop, ObserverCost, 120 * Second, null, 0),
+        [Product.CrystalPalace] = WonderResearch(BuildingKind.CrystalPalace, BuildingKind.Workshop),
+        [Product.ImmortalsAcademy] = WonderResearch(BuildingKind.ImmortalsAcademy, BuildingKind.StoneWorkshop, Product.StoneWorkshops),
+        [Product.VictoryMemorial] = WonderResearch(BuildingKind.VictoryMemorial, BuildingKind.StoneWorkshop, Product.StoneWorkshops),
+        [Product.SolarAirship] = WonderResearch(BuildingKind.SolarAirship, BuildingKind.Foundry, Product.Foundries),
+        [Product.AtlasConverter] = WonderResearch(BuildingKind.AtlasConverter, BuildingKind.Foundry, Product.Foundries),
+        [Product.LookoutTowers] = new(BuildingKind.Workshop, new(300, 10), 50 * Second, null, 0),
+        [Product.RadarTowers] = new(BuildingKind.Foundry, new(800, 10, 10, 10), 50 * Second, null, 0,
+            Product.Foundries)
     };
 
     private static readonly Dictionary<BuildingKind, Product[]> FacilityMenus = Products
@@ -202,14 +270,31 @@ public static class EconomyRules
 
     public static System.ReadOnlySpan<Product> ProductsFor(BuildingKind kind) => FacilityMenus.GetValueOrDefault(kind);
 
+    // Use formerly unused training and trade bits while preserving the quicksave format.
+    internal static int ResearchFlag(Product product) => product switch
+    {
+        Product.CrystalPalace => 1 << 0,
+        Product.ImmortalsAcademy => 1 << 1,
+        Product.VictoryMemorial => 1 << 2,
+        Product.SolarAirship => 1 << 7,
+        Product.AtlasConverter => 1 << 8,
+        Product.ObserverResearch => ObserverUnlockFlag,
+        Product.LookoutTowers => 1 << 9,
+        Product.RadarTowers => 1 << 28,
+        _ => product < Product.Observer && Item(product) is { Unit: null } ? 1 << (int)product : 0
+    };
+
+    internal static bool IsResearched(int mask, Product product) =>
+        (mask & ResearchFlag(product == Product.Observer ? Product.ObserverResearch : product)) != 0;
+
     internal static bool ValidResearch(int mask)
     {
         int remaining = mask;
         foreach (var (product, item) in Products)
         {
-            int bit = 1 << (int)product;
-            if ((mask & bit) == 0 || item.Unit != null) continue;
-            if (item.Requires is Product required && (mask & (1 << (int)required)) == 0) return false;
+            int bit = ResearchFlag(product);
+            if ((mask & bit) == 0) continue;
+            if (item.Requires is Product required && !IsResearched(mask, required)) return false;
             remaining &= ~bit;
         }
         return remaining == 0;
@@ -236,10 +321,15 @@ public sealed partial class UnitWorld
 
     public Terrain TerrainAt(Vector2I cell) => _map[cell];
 
-    public void StartEconomy(bool cooperative = false)
+    public void StartEconomy(bool cooperative = false, HordeDifficulty difficulty = HordeDifficulty.Maximum)
     {
+        if (cooperative && _map.RandomEconomy)
+            throw new System.InvalidOperationException("Random economy maps only support single player.");
         if (Tick != 0 || BaseId != 0 || _units.Count != 0 || _buildings.Count != 0)
             throw new System.InvalidOperationException("Economy requires a fresh world.");
+        if (difficulty is < HordeDifficulty.Trial or > HordeDifficulty.Maximum)
+            throw new System.ArgumentOutOfRangeException(nameof(difficulty));
+        Difficulty = difficulty;
         _map.AddResourcePatches();
         EconomyEnabled = true;
         _stock[1] = EconomyRules.Initial;
@@ -248,10 +338,15 @@ public sealed partial class UnitWorld
         RebuildPowerGrid();
         for (int player = 1; player <= (cooperative ? 2 : 1); player++)
         {
-            float x = player == 1 ? 68.5f : 60.5f;
-            for (int i = 0; i < 4; i++) Spawn(player, new Vector2(x + i, 65.5f), UnitType.Ranger);
-            Spawn(player, new Vector2(x + 1.5f, 64.5f));
+            var origin = (Vector2)_buildings[player == 1 ? BaseId : SecondBaseId].Origin;
+            for (int i = 0; i < 4; i++) Spawn(player, origin + new Vector2(i + 0.5f, 5.5f), UnitType.Ranger);
+            Spawn(player, origin + new Vector2(2f, 4.5f));
         }
+        if (_map.BattleLayout?.DoomTown is { } town) StartDoomTown(town);
+        if (_map.RandomEconomy)
+            foreach (var spawn in _map.BattleLayout.WildZombies)
+                if (difficulty == HordeDifficulty.Maximum || spawn.InStandard)
+                    SpawnZombie((Vector2)spawn.Cell + Vector2.One * 0.5f, type: spawn.Type);
     }
 
     public void Enqueue(ProductionCommand command) => _commands.Enqueue(command);

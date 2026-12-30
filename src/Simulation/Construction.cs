@@ -34,17 +34,33 @@ public sealed partial class UnitWorld
         if (!CanPlaceInDefense(kind)) return CommandResult.Forbidden;
         var definition = DefinitionFor(kind, direction);
         if (definition == null) return CommandResult.Invalid;
-        int limit = TestMap.Size - definition.Size;
-        if (origin.X < 0 || origin.Y < 0 || origin.X > limit || origin.Y > limit)
+        var area = _map.BuildArea;
+        var limit = area.End - Vector2I.One * definition.Size;
+        if (origin.X < area.Position.X || origin.Y < area.Position.Y || origin.X > limit.X || origin.Y > limit.Y)
             return CommandResult.Outside;
 
+        if (definition.IsGate && (!area.HasPoint(origin - definition.GateAxis) || !area.HasPoint(origin + definition.GateAxis)))
+            return CommandResult.Outside;
+        if (Fog != null)
+            for (int i = 0; i < definition.CellCount; i++)
+                if (!Fog.IsVisible(definition.CellAt(origin, i))) return CommandResult.NotVisible;
+        bool keepOilClear = EconomyEnabled && kind is not (BuildingKind.Relay or BuildingKind.OilPlatform);
         for (int i = 0; i < definition.CellCount; i++)
         {
             var cell = definition.CellAt(origin, i);
-            if (!TestMap.Contains(cell)) return CommandResult.Outside;
             var terrainResult = CheckFoundation(kind, _map[cell], EconomyEnabled);
             if (terrainResult != CommandResult.Success) return terrainResult;
             if (_map.BuildingAt(cell) != 0) return CommandResult.Occupied;
+            // Check the actual footprint, including both ends of a rotated gate.
+            if (keepOilClear || _doomBuildings.Count > 0)
+                for (int y = -1; y <= 1; y++)
+                for (int x = -1; x <= 1; x++)
+                {
+                    var near = cell + new Vector2I(x, y);
+                    if (keepOilClear && _map.InBounds(near) && _map[near] == Terrain.Oil)
+                        return CommandResult.OilMargin;
+                    if (_doomBuildings.Count > 0 && _map.DoomAt(near) != null) return CommandResult.BuildingMargin;
+                }
             if (!definition.AllowsFriendlyPassage && IsExit(cell)) return CommandResult.NoExit;
             if (WideUnitOverlaps(cell)) return CommandResult.Occupied;
             foreach (var unit in _index.At(cell))
@@ -109,7 +125,7 @@ public sealed partial class UnitWorld
         };
         int scan = Math.Max(1, sameKindMargin);
         var min = (origin - Vector2I.One * scan).Max(Vector2I.Zero);
-        var max = (origin + Vector2I.One * (size + scan - 1)).Min(Vector2I.One * (TestMap.Size - 1));
+        var max = (origin + Vector2I.One * (size + scan - 1)).Min(Vector2I.One * (_map.Extent - 1));
         Span<int> seen = stackalloc int[(max.X - min.X + 1) * (max.Y - min.Y + 1)];
         int seenCount = 0, wallNeighbors = 0;
         const int wallNeighborLimit = 5;
@@ -120,9 +136,11 @@ public sealed partial class UnitWorld
             int id = _map.BuildingAt(new Vector2I(x, y));
             if (id == 0 || seen[..seenCount].Contains(id)) continue;
             seen[seenCount++] = id;
-            var neighbor = _buildings[id];
-            if (neighbor.Definition.IsGate || neighbor.Definition.IsWatchtower) continue;
+            if (!_buildings.TryGetValue(id, out var neighbor)) continue;
             var otherKind = neighbor.Definition.Kind;
+            // Older saves may already have a building on the oil field's perimeter.
+            if (kind == BuildingKind.OilPlatform && otherKind != BuildingKind.Relay) return CommandResult.OilMargin;
+            if (neighbor.Definition.IsGate || neighbor.Definition.IsWatchtower) continue;
             int otherSize = neighbor.Definition.Size;
             var delta = neighbor.Origin - origin;
             int gapX = Math.Max(delta.X - size, -delta.X - otherSize);
@@ -135,8 +153,8 @@ public sealed partial class UnitWorld
                 return CommandResult.BuildingMargin;
             if (gap != 0) continue;
 
-            if (!definition.IsWall && kind is not (BuildingKind.Relay or BuildingKind.OilPlatform) &&
-                !neighbor.Definition.IsWall && otherKind is not (BuildingKind.Relay or BuildingKind.OilPlatform) &&
+            if (!definition.IsWall && kind != BuildingKind.Relay &&
+                !neighbor.Definition.IsWall && otherKind != BuildingKind.Relay &&
                 !(EconomyRules.IsHousing(kind) && EconomyRules.IsHousing(otherKind))) return CommandResult.BuildingMargin;
 
             if (definition.IsWall && neighbor.Definition.IsWall &&
@@ -313,6 +331,7 @@ public sealed partial class UnitWorld
                 if (command.Kind == BuildingKind.Warehouse) _warehouses.Add(site);
                 if (command.Kind == BuildingKind.Market) _markets.Add(site);
                 if (command.Kind == BuildingKind.Bank) _banks.Add(site);
+                if (EconomyRules.IsWonder(command.Kind)) _wonders.Add(command.Kind, site);
                 SetCollectionClaims(site, reserve: true);
             }
             else _points[player] -= definition.Cost;
@@ -356,15 +375,18 @@ public sealed partial class UnitWorld
             return;
         }
 
+        // Use one feedstock check for all deliveries this step, including oil wells
+        // whose allocation can depend on Atlas even before or after it pays for a batch.
+        bool atlasReady = AtlasReady;
         foreach (var site in _buildings.Values)
         {
             if (!site.Complete || site.Upgrading) _economyConstruction.Add(site);
             if (Operating(site) && EconomyRules.IsTimedCollector(site.Definition.Kind))
-                AdvanceHarvest(site);
+                AdvanceHarvest(site, atlasReady);
         }
         if (_economyConstruction.Count > 1)
             _economyConstruction.Sort(static (left, right) => left.Id.CompareTo(right.Id));
-        bool coverageChanged = false;
+        bool coverageChanged = false, academyCompleted = false;
         foreach (var site in _economyConstruction)
         {
             if (site.Upgrading)
@@ -373,10 +395,13 @@ public sealed partial class UnitWorld
                 continue;
             }
             AdvanceSite(site);
-            coverageChanged |= site.Complete && PowerGridRules.IsSource(site.Definition.Kind);
+            if (!site.Complete) continue;
+            academyCompleted |= site.Definition.Kind == BuildingKind.ImmortalsAcademy;
+            coverageChanged |= PowerGridRules.IsSource(site.Definition.Kind);
         }
         _economyConstruction.Clear();
         if (coverageChanged) RebuildPowerGrid();
+        if (academyCompleted) PromoteAcademyVeterans();
     }
 
     private void AdvanceSite(Building site)
@@ -403,6 +428,7 @@ public sealed partial class UnitWorld
                 if (building.Definition.Kind == BuildingKind.Warehouse) _warehouses.Remove(building);
                 if (building.Definition.Kind == BuildingKind.Market) _markets.Remove(building);
                 if (building.Definition.Kind == BuildingKind.Bank) _banks.Remove(building);
+                if (EconomyRules.IsWonder(building.Definition.Kind)) _wonders.Remove(building.Definition.Kind);
                 if (building.Complete && !building.Infected && PowerGridRules.IsSource(building.Definition.Kind))
                     RebuildPowerGrid();
             }

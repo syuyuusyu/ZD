@@ -17,17 +17,17 @@ public sealed partial class UnitWorld
         return capacity;
     }
 
-    public static Rect2I WarehouseBounds(Vector2I origin)
+    public static Rect2I WarehouseBounds(Vector2I origin, int extent = TestMap.Size)
     {
         const int radius = EconomyRules.WarehouseRadius;
         const int width = EconomyRules.WarehouseSize + 2 * radius;
         return new Rect2I(origin - Vector2I.One * radius, Vector2I.One * width)
-            .Intersection(new Rect2I(0, 0, TestMap.Size, TestMap.Size));
+            .Intersection(new Rect2I(0, 0, extent, extent));
     }
 
     public bool HasWarehouseBonus(BuildingKind kind, Vector2I origin)
     {
-        if (_warehouses.Count == 0 || !TestMap.Contains(origin) ||
+        if (_warehouses.Count == 0 || !_map.InBounds(origin) ||
             (ResourceCollection.Slot(kind) < 0 && kind != BuildingKind.OilPlatform)) return false;
         // Either player can supply the bonus. Centers on all four edges count equally.
         int size = EconomyRules.Building(kind).Definition.Size;
@@ -53,7 +53,9 @@ public sealed partial class UnitWorld
         ApplyWarehouseBonus(kind, origin, HarvestAt(kind, origin));
 
     public Harvest EffectiveHarvest(Building building) =>
-        ApplyWarehouseBonus(building.Definition.Kind, building.Origin, building.Harvest);
+        building.Definition.Kind == BuildingKind.AtlasConverter
+            ? new Harvest(Oil: Operating(building) && AtlasHasFeedstock(building) ? EconomyRules.AtlasOil : 0)
+            : ApplyWarehouseBonus(building.Definition.Kind, building.Origin, building.Harvest);
 
     private int FoodLoss(Building source, int after)
     {

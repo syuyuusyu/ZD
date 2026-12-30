@@ -1,0 +1,200 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ZD · 资源栏预览</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#1e2b2b;color:#f6f3e1;font:16px "PingFang SC","Microsoft YaHei",sans-serif}
+body:before{content:"";position:fixed;inset:0;z-index:-1;background:url(../concept-art/city/camp.png) center bottom / max(100vw,232vh) auto no-repeat}
+main{display:flex;align-items:flex-end;flex-direction:column;gap:24px;min-height:100svh;padding:18px}
+aside{width:262px;max-width:100%;border:2px solid #0a1315;box-shadow:0 4px 14px #07131888,0 1px 1px #121c1c;position:relative;border-radius:4px;background:#122125;text-shadow:0 1px 2px #091116}
+.frame{border:1px solid #83918a;box-shadow:inset 0 1px #c7d3bb55,inset 0 0 0 3px #152326;border-radius:2px;padding:5px 9px 0;background:linear-gradient(112deg,#304348,#1c2e33 54%,#18292d)}
+.frame:before,.frame:after{content:"";position:absolute;top:5px;width:4px;height:4px;border-radius:50%;background:#88938a;box-shadow:0 1px 0 #050d12,inset 0 1px #cfdbca}
+.frame:before{left:5px}.frame:after{right:5px}
+.item{height:36px;display:grid;grid-template-columns:26px 58px 1fr 48px;align-items:center;gap:6px;font:600 15px Menlo,Consolas,monospace;letter-spacing:-.5px}
+.item+.item{border-top:1px solid #0f1e22;box-shadow:inset 0 1px #ffffff0f}
+svg{display:block;width:100%;filter:drop-shadow(0 2px 1px #050f13aa);stroke-linejoin:round;stroke-linecap:round}
+.value{display:flex;align-items:baseline;white-space:nowrap;color:#bdcaca;font-size:14px;padding-left:2px}
+.value b{font-size:17px;color:var(--color)}
+.slash{padding:0 2px;color:#849a9c;font-weight:400}
+.end{display:flex;align-items:center;justify-content:flex-end;gap:5px;height:18px;border-left:1px solid #526467;color:#c1d1d4}
+.end svg{width:13px;filter:none}
+.gain{color:#96f1c3}
+.loss{color:#ff9976}
+.track{display:flex;height:11px;background:#09171b;box-shadow:inset 0 2px 2px #03090d80,0 1px #607174;border:1px solid #081114;position:relative}
+.fill{background:linear-gradient(#ffffff42,transparent 30%,#0002),var(--color);box-shadow:inset 0 1px #ffffff61}
+.item .track:after{content:"";position:absolute;inset:0;background:repeating-linear-gradient(90deg,transparent 0 calc(20% - 1px),#0a181c99 calc(20% - 1px) 20%)}
+.over .value b{color:#ff9973}
+.over .track{background:repeating-linear-gradient(-55deg,#d2724d 0 5px,#ffb481 5px 8px)}
+.supply{--color:#96f1c3;margin:0 -6px;padding:0 6px;background:linear-gradient(105deg,#213e3d,#12292b)}
+.supply:first-child{border-top:1px solid #779991}
+.supply:last-child{margin-bottom:5px}
+.supply[data-state=busy]{--color:#ffcd77;background:linear-gradient(105deg,#393830,#272b29)}
+.supply[data-state=short]{--color:#ff9976;background:linear-gradient(105deg,#492e28,#2d2423)}
+.supply .value b{font-size:18px}
+.supply .track{background:#536e7b}
+nav{margin-top:auto;align-self:flex-start;padding:5px;display:flex;align-items:center;flex-wrap:wrap;background:#122225f7;border:1px solid #7f948e;box-shadow:0 0 0 2px #0b1a1d,0 2px 10px #07131866;border-radius:3px}
+nav span{padding:0 14px;color:#aec0be;font-size:13px}
+button{color:#e8eadb;background:none;font-weight:600;font-family:inherit;font-size:14px;border:1px solid transparent;padding:6px 12px;cursor:pointer}
+button:hover{background:#354949}
+button[aria-pressed=true]{color:#ffdf90;background:#48412e;border-color:#d7ad5b}
+body:has(#hud:target){background:transparent}
+body:has(#hud:target):before,#hud:target nav{display:none}
+#hud:target{padding:0}
+</style>
+<main id="hud">
+<aside aria-label="库存与供给" aria-live="polite">
+<div class="frame">
+<div id="stock"></div>
+<div id="supplies"></div>
+</div>
+</aside>
+<nav aria-label="切换示例数据"><span>状态预览</span></nav>
+</main>
+<script>
+const money = `
+<g stroke="#582f10" stroke-width="1.5">
+  <path fill="#da8520" d="M4 11h19v17c0 6-19 6-19 0Z"/>
+  <path fill="#ffdf73" d="M4 11a9.5 4.5 0 1 0 19 0 9.5 4.5 0 1 0-19 0Z"/>
+  <path fill="none" stroke="#91511d" d="M4 15q9 8 19 0M4 20q9 8 19 0M4 25q9 8 19 0"/>
+  <path fill="none" stroke="#ffe47a" stroke-width="2" d="M7 16l5 1m-5 4 5 1m-5 4 5 1"/>
+  <circle cx="25" cy="24" r="12" fill="#dc8425"/>
+  <circle cx="26" cy="23" r="10.5" fill="#ffcf4b" stroke="#fff1a3"/>
+  <circle cx="26" cy="23" r="8" fill="#efa42b" stroke="#b8691c"/>
+  <path fill="#fff09c" stroke="none" d="m26 16 2 5 4 2-4 2-2 5-2-5-4-2 4-2Z"/>
+</g>`
+const log = `<path fill="#87472a" stroke="#432a1b" stroke-width="1.5" d="m4 9 16-8c7-1 10 9 6 11l-16 8Z"/>
+<path fill="#c17a41" d="m5 9 15-7 4 1L9 11Zm5 4 15-7-13 9Z"/>
+<ellipse cx="7.5" cy="14.5" rx="5.5" ry="6.5" transform="rotate(-24 7.5 14.5)" fill="#ffc880" stroke="#4a2c1d" stroke-width="1.5"/>
+<path fill="none" stroke="#a75e30" stroke-width="1.5" d="M5 15q-1-5 3-3t1 6l-2-2"/>`
+const wood = `<g transform="translate(0 15)">${log}</g><g transform="translate(11 17)">${log}</g><g transform="translate(6 4)">${log}</g>`
+const stone = `
+<path stroke="#182129" stroke-width="2" fill="#75838a" d="m2 26 5-13 9-6 12 2 8 10 2 10-13 6-15-1Z"/>
+<path fill="#c2c9c3" d="m3 26 5-13 9-5 10 2-8 9Z"/>
+<path fill="#f3f0d9" d="m8 13 9-5 10 2-10 1Z"/>
+<path fill="#a5b3b8" d="m18 19 10-9 7 9-8 4Z"/>
+<path fill="#57646d" d="m3 26 15-7-8 14Zm15-7 9 4-3 11-5-5Z"/>
+<path fill="#d4dbd4" d="m9 32 7-7 7 2-4 6Z"/>
+<path fill="#48565e" d="m24 34 4-10 7-5 2 10Z"/>`
+const ingot = `<path fill="#53687e" stroke="#161e28" stroke-width="1.6" d="m1 12 3-6 13-5 8 3 2 7-15 6Z"/>
+<path fill="#dae9f1" d="m4 6 13-5 8 3-14 5Z"/>
+<path fill="#93adbe" d="M4 6l7 3 1 7-10-4Z"/>
+<path fill="#fff" d="m11 9 14-5-3 2-11 4Z"/>
+<path fill="#7591a8" d="m16 8 3-1-1 6-3 1Z"/>`
+const iron = `<g transform="translate(0 15) scale(.93)">${ingot}</g><g transform="translate(12 20) scale(.93)">${ingot}</g><g transform="translate(6 6) scale(.93)">${ingot}</g>`
+const oil = `
+<path fill="#42405c" stroke="#140f22" stroke-width="2" d="M7 7q13-6 26 0v27q-12 6-26 0Z"/>
+<path fill="#69658c" d="M10 8h7v27l-7-1Z"/>
+<path fill="#26263d" d="M26 8h6v26l-6 1Z"/>
+<ellipse cx="20" cy="7" rx="13" ry="4" stroke="#1e2131" stroke-width="1.5" fill="#b3b4cd"/>
+<ellipse cx="24" cy="6" rx="3" ry="1.5" fill="#383955"/>
+<path stroke="#211f36" stroke-width="4" fill="none" d="M7 13q13 4 26 0M7 28q13 4 26 0"/>
+<path stroke="#aca3da" stroke-width="2" fill="none" d="M7 12q13 4 26 0M7 27q13 4 26 0"/>
+<path fill="#eddcff" d="M20 16q-4 5-4 7a4 4 0 0 0 8 0q0-2-4-7Z"/>`
+
+const worker = `
+      <path fill="#789b91" stroke="#101c23" stroke-width="2" d="M3 37v-7l12-6h10l12 6v7Z"/>
+      <path fill="#344d51" d="m10 28 10 6 10-6 4 2-6 7H12l-6-7Z"/>
+      <path fill="#f4ba58" d="m10 27 4-2 3 12h-5Zm20 0-4-2-3 12h5Z"/>
+      <path fill="#e1ab79" stroke="#1a2024" stroke-width="2" d="M10 15h20v6l-3 2-2 5-5 3-6-4-2-5-2-1Z"/>
+      <path fill="#824e34" d="m14 23 6 3 6-3-1 4-5 3-5-3Z"/>
+      <path fill="#213339" d="M11 16h18l-2 6h-5l-2-2-2 2h-5Z"/>
+      <path fill="#94d8ce" d="M13 18h5l-3 2h-1Zm9 0h5l-4 2Z"/>
+      <path fill="#dc862e" stroke="#161e21" stroke-width="2" d="M6 16v-3l3-1C10 0 30 0 31 12l3 1v3Z"/>
+      <path fill="#ffce5f" d="M10 12q2-9 12-8l4 8ZM6 13h27v2H6Z"/>
+      <path fill="#ffe4a1" stroke="#905427" d="M17 11V3h6v8"/>
+`
+const food = `
+<g stroke="#17251d" stroke-width="1.6">
+  <path fill="#6eac55" d="M17 24Q1 22 3 8q6 0 10 5Q14 6 20 3q7 7 2 17Z"/>
+  <path fill="#a6cf68" d="M22 19Q21 6 35 7q-1 13-13 15Z"/>
+  <path fill="none" stroke="#457446" d="m6 11 10 11m2-14 1 12m12-9-9 9"/>
+  <g transform="rotate(-29 21 23)">
+    <rect x="2" y="13" width="37" height="19" rx="9.5" fill="#b66628"/>
+    <rect x="3" y="14" width="35" height="14" rx="7" fill="#efaa4e" stroke="none"/>
+    <path d="M5 21q1-5 6-5h18q6 0 7 5" stroke="#ffdb88" fill="none"/>
+    <path fill="#995022" stroke="none" d="M12 14q5 3 4 10l-6-9Zm8 0q5 3 4 10l-7-10Zm8 0q5 3 4 10l-7-10Z"/>
+    <path d="m10 16 5 7m2-8 6 8m2-8 6 8" stroke="#ffe09c"/>
+  </g>
+</g>`
+const energy = `
+<circle cx="20" cy="20" r="16" fill="#163746" stroke="#08171e" stroke-width="2"/>
+<circle cx="20" cy="20" r="14" fill="#285567" stroke="#87cbd1" stroke-width="2"/>
+<path fill="#163440" d="m9 25 23-11a13 13 0 0 1-23 11"/>
+<path fill="#da8929" stroke="#18212a" stroke-width="2" d="M21 2h10l-7 14h10L13 39l4-16H7Z"/>
+<path fill="#ffd257" d="M21 2h9l-9 15h10L14 36l5-15H9Z"/>
+<path fill="#fff4b0" d="M21 2h5L13 20H9Zm0 15h10l-7 3h-5Z"/>`
+
+const materials = [
+  ['金钱', '#ffda73', money], ['木材', '#efb678', wood], ['石头', '#d3d8d3', stone],
+  ['铁', '#9ec7eb', iron], ['石油', '#c4adf3', oil]
+]
+// 每项供给依次为总量、已用。施工和排队计入已用。食物按市场节粮后的实际消耗展示。
+const supplies = [['工人',worker],['食物',food],['电力',energy]]
+const running = [[32,24],[96,58],[90,76]]
+const stores = [2680,82,47,29,12]
+const samples = {
+  '开局': [[100,20,0,0,0],50,[10,5],[20,1],[30,0]],
+  '运营中': [stores,100,...running],
+  '满仓': [[4000,100,100,100,100],100,...running],
+  '无空闲': [stores,100,[32,32],[96,96],[90,90]],
+  '缺工': [stores,100,[24,32],running[1],running[2]],
+  '缺粮': [stores,100,running[0],[48,58],running[2]],
+  '缺电': [stores,100,running[0],running[1],[60,76]],
+  '仓库受损': [stores,50,...running]
+}
+// 净税收与矿金分开，采集设施各自计时。示例收入不受当前仓库余量截断。
+const income = [800,12,8,5,3]
+const nav = document.querySelector('nav')
+const lock = `<svg viewBox="0 0 16 18" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+  <path d="M4 8V5a4 4 0 0 1 8 0v3"/><rect x="2" y="8" width="12" height="9" rx="1.5"/><path d="M8 12v2"/>
+</svg>`
+function rowStart(art,percent) {
+  return `<svg viewBox="0 0 40 40" aria-hidden="true">${art}</svg>
+    <div class="track" aria-hidden="true"><span class="fill" style="width:${percent}%"></span></div>`
+}
+function supplyRow([label,art],[total,used]) {
+  const balance = total - used
+  const state = balance < 0 ? 'short' : balance === 0 ? 'busy' : 'free'
+  const tip = `${label}　可用 ${balance}，已用 ${used}`
+  return `<div class="item supply" data-state="${state}" role="img" title="${tip}" aria-label="${tip}">
+    ${rowStart(art,balance > 0 ? balance/total*100 : 0)}
+    <span class="value"><b>${balance}</b></span>
+    <span class="end">${lock}<span>${used}</span></span>
+  </div>`
+}
+function show(name) {
+  for (const button of nav.querySelectorAll('button'))
+    button.setAttribute('aria-pressed',button.textContent === name)
+  const [stock,capacity,...balances] = samples[name]
+  const initial = name === '开局'
+  const rates = initial ? [193,0,0,0,0] : income
+  document.querySelector('#stock').innerHTML = materials.map(([label,color,art],i) => {
+    const max = i === 0 ? capacity * 40 : capacity
+    const value = stock[i]
+    const over = value > max
+    const rate = rates[i]
+    const signed = rate > 0 ? '+' + rate : String(rate)
+    const period = i === 0 ? `每 30 秒净税收 ${signed}，矿金另计 ${initial ? 0 : '+40'} / 轮`
+                           : `每 30 秒净产量 ${signed}，各设施独立计时`
+    const tip = `${label}　${value} / ${max}　${period}${over ? '，超出容量 ' + (value-max) : ''}`
+    return `<div class="item ${over ? 'over' : ''}" style="--color:${color}" role="img" title="${tip}" aria-label="${tip}">
+      ${rowStart(art,over ? 0 : value/max*100)}
+      <span class="value"><b>${value}</b><span class="slash">/</span>${max}</span>
+      <span class="end ${rate > 0 ? 'gain' : rate < 0 ? 'loss' : ''}">${signed}</span>
+    </div>`
+  }).join('')
+  document.querySelector('#supplies').innerHTML = supplies.map((item,i) => supplyRow(item,balances[i])).join('')
+}
+for (const name of Object.keys(samples)) {
+  const button = document.createElement('button')
+  button.textContent = name
+  button.onclick = () => show(name)
+  nav.append(button)
+}
+// 在指挥界面中点击资源栏后，快捷键仍交给战场。
+if (location.hash === '#hud') addEventListener('click',()=>parent.focus())
+show('运营中')
+</script>
+</html>

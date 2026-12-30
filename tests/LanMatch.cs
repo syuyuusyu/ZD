@@ -15,10 +15,12 @@ public partial class LanMatch : Node
             var args = OS.GetCmdlineUserArgs();
             if (args.Length == 0) throw new Exception("Expected host or client arguments");
             bool host = args[0] == "host";
-            bool economy = args[^1] == "--economy";
+            bool economy = args.Contains("--economy");
             using var session = host
-                ? LanSession.Host(0, economy ? EconomyMatch.WideGrid : null, economy)
+                ? LanSession.Host(0, economy ? EconomyMatch.WideGrid : null, economy, HordeDifficulty.Trial)
                 : LanSession.Join("127.0.0.1", int.Parse(args[1]));
+            bool fog = args.Contains("--fog");
+            if (host && fog) session.World.EnableFog();
             if (host) GD.Print($"ZD_LAN_READY {session.Port}");
 
             var connectedUntil = DateTime.UtcNow.AddSeconds(TimeoutSeconds);
@@ -32,7 +34,7 @@ public partial class LanMatch : Node
 
             var world = session.World;
             Check(world.BaseId != 0 && world.SecondBaseId != 0, "Expected two command centers");
-            Check(world.EconomyEnabled == economy, "Unexpected ruleset");
+            Check(world.EconomyEnabled == economy && (world.Fog != null) == fog, "Unexpected ruleset");
             int startingSize = economy ? 5 : 50;
             if (!economy) Check(world.Points(1) == 800 && world.Points(2) == 800, "Both players must start with 800 points");
             for (int seat = 1; seat <= 2; seat++)
@@ -40,7 +42,11 @@ public partial class LanMatch : Node
 
             // Compare every applied step, including economic changes, combat events and queue order.
             using var timeline = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-            session.FrameApplied += () => timeline.AppendData(LanTests.State(session));
+            session.FrameApplied += () =>
+            {
+                timeline.AppendData(LanTests.State(session));
+                if (fog) timeline.AppendData(world.Fog.Pixels);
+            };
             if (!economy) ReplayMatch.IssueOpening(world, host ? 1 : 2, session.Submit);
             else if (host) EconomyMatch.Watch(world);
             else

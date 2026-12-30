@@ -104,10 +104,11 @@ public partial class Main
     private void SetDeveloperSpeed(int speed)
     {
         if (speed is not (0 or 1 or 2 or 4 or 8)) return;
+        UpdateMatchClock();
         if (speed > 0) _resumeSpeed = speed;
         _simulationSpeed = speed;
         _view.InterpolateMovement = speed != 0;
-        SyncDeveloperPanel();
+        if (_developer != null) SyncDeveloperPanel();
     }
 
     private bool DeveloperKey(InputEventKey key)
@@ -120,13 +121,13 @@ public partial class Main
         if (key.AltPressed || key.MetaPressed || key.CtrlPressed) return false;
         switch (key.Keycode)
         {
-            case Key.F1: _developer.TogglePanel(); return true;
+            case Key.F1 when key.ShiftPressed: _developer.TogglePanel(); return true;
             case Key.Period: StepDeveloperTrial(); return true;
             case Key.F5: QuickSave(); return true;
             case Key.F6 when _buildingGuide != null: ToggleBuildingGuide(); return true;
             case Key.F7 when _buildingGuide != null: BuildPlannedSites(); return true;
             case Key.T when _trialLayout != null && !key.ShiftPressed:
-                _trialTheme = _trialTheme == MapTheme.City ? MapTheme.Default : MapTheme.City;
+                _trialTheme = _trialTheme.Next();
                 DrawTerrain();
                 _developer.Notice(_trialTheme.Title);
                 return true;

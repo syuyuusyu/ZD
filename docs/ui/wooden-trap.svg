@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 80 80">
+  <defs>
+    <g id="stakes" stroke="#472517" stroke-linejoin="round">
+      <path fill="#9c4926" stroke-width="2" d="M-10 0 4-26l7-8-1 12L-2 3Zm13 1-14-25-1-11 8 8L10-2Z"/>
+      <path fill="#df883c" stroke="none" d="M-11-24-7-26 8-1 5 1ZM-10 0 4-26l3 2L-6 2Z"/>
+      <path fill="#ffe3a1" stroke="none" d="M-12-35-4-27l-7 3ZM4-26l7-8-1 12Z"/>
+      <path fill="#ffbf50" stroke-width="1.5" d="m-6-17 13 2-1 6-13-2Z"/>
+      <path stroke="#b46d27" stroke-width="1.5" d="m-6-14 12 2"/>
+    </g>
+  </defs>
+  <path fill="#754226" stroke="#38281e" stroke-width="2" d="M2 53 48 32l29 11-44 26Z"/>
+  <path fill="#bd7035" d="m6 51 40-20 30 11-45 23Z"/>
+  <use href="#stakes" transform="translate(45 39) scale(.88)"/>
+  <use href="#stakes" transform="translate(18 52) scale(.94)"/>
+  <use href="#stakes" transform="translate(63 48)"/>
+  <use href="#stakes" transform="translate(35 65) scale(1.1)"/>
+</svg>

@@ -54,6 +54,21 @@ internal static class UnitArt
         private int _tick;
         private float _phase, _travel;
 
+        // Heel contact is frame 2 or 4. Stride starts two slots before
+        // contact, whereas Wander starts with the foot already planted.
+        internal int Advance(Unit unit, int tick)
+        {
+            if (_started && tick == _tick) return 0;
+            Sample(unit, tick, 1);
+            if (_travel == 0) return 0;
+            float left = unit.IsZombie && unit.State == ZombieState.Wander ? 0 : 1f / 6;
+            float right = left + 0.5f;
+            float end = _phase + _travel;
+            if (_phase < left) return end >= left ? 1 : 0;
+            if (_phase < right) return end >= right ? 2 : 0;
+            return end >= 1 + left ? 1 : 0;
+        }
+
         public float Sample(Unit unit, int tick, float fraction)
         {
             if (!_started || tick != _tick)
@@ -161,6 +176,28 @@ internal static class UnitArt
         return (punch ? 19 : 16) + stage;
     }
 
+    // Signed pitch in radians around the foot anchor. The sprite frames
+    // supply the limb motion. A strike follows through, a shot kicks back.
+    internal static float AttackPitch(UnitType type, int frame, float recovery)
+    {
+        if (frame is not (6 or 7 or 11 or >= 16 and <= 21)) return 0;
+        bool melee = frame is 11 or >= 19 and <= 21 ||
+            type is UnitType.Mutant or UnitType.Walker or UnitType.Runner or UnitType.Executive
+                or UnitType.Chubby or UnitType.Vaulter or UnitType.Behemoth or UnitType.Giant;
+        if (frame is 16 or 19) return melee ? -0.06f : 0.02f;
+        if (frame == 6) return melee ? -0.15f : 0.045f;
+        float remaining = Mathf.Clamp(1 - recovery, 0, 1);
+        if (melee) return 0.22f * remaining * remaining;
+        float recoil = type switch
+        {
+            UnitType.Ranger or UnitType.Flamer => 0.055f,
+            UnitType.Sniper or UnitType.RocketTrooper => 0.16f,
+            UnitType.Spitter => 0.13f,
+            _ => 0.10f
+        };
+        return -recoil * remaining * remaining * remaining;
+    }
+
     internal static int Frame(Unit unit, int tick, float phase = 0)
     {
         if (unit.State == ZombieState.Vaulting)
@@ -182,8 +219,11 @@ internal static class UnitArt
             var poses = unit.IsZombie && unit.State == ZombieState.Wander ? Wander : Stride;
             return poses[(int)(phase * poses.Length)];
         }
-        if (!unit.IsZombie && unit.TargetId != 0 && remaining is > 0 and <= 4)
-            return unit.MeleeMode ? 19 : remaining <= 2 ? 6 : 16;
+        if (!unit.IsZombie && unit.TargetId != 0 && remaining is > 0 and <= 6)
+        {
+            int aim = unit.Definition.Type is UnitType.Sniper or UnitType.Ranger or UnitType.RocketTrooper ? 6 : 4;
+            if (remaining <= aim) return unit.MeleeMode ? 19 : remaining <= aim / 2 ? 6 : 16;
+        }
         return (tick + unit.Id * 7) / 14 & 1;
     }
 }

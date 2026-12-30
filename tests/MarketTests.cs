@@ -64,7 +64,7 @@ internal static class MarketTests
     {
         var map = new TestMap();
         var world = new UnitWorld(map, rules: EconomyMatch.WideGrid);
-        world.StartEconomy(cooperative: true);
+        world.StartEconomy(cooperative: true, difficulty: HordeDifficulty.Trial);
         Vector2I firstSite = new(84, 54);
         Check(world.CheckPlacement(1, BuildingKind.Market, firstSite) == CommandResult.Locked,
             "Building a market without research was allowed");

@@ -3,19 +3,21 @@ using System.Collections.Generic;
 
 internal sealed class MapSites
 {
-    private const int Size = TestMap.Size;
+    private readonly int _size;
     private const int RoadHalfLength = 11;
     // Reserve the three-cell road and its two shoulders.
     private const int RoadHalfWidth = 2;
     private static readonly (int X, int Y) Missing = (-1, -1);
 
-    private readonly bool[,] _reserved = new bool[Size, Size];
-    private readonly bool[,] _blocked = new bool[Size, Size];
+    private readonly bool[,] _reserved;
+    private readonly bool[,] _blocked;
     private readonly List<Area> _footprints = new();
 
     internal static MapSites Empty { get; } = new();
     // Each footprint covers only solid cells. Reservations also include walkable margins.
     internal IReadOnlyList<Area> Footprints { get; }
+    internal readonly record struct Wreck(Area Footprint, bool Container);
+    internal IReadOnlyList<Wreck> Wrecks { get; private set; }
     internal int BlockedCount { get; private set; }
     internal (int X, int Y) RoadStart { get; private set; } = Missing;
     internal (int X, int Y) RoadEnd { get; private set; } = Missing;
@@ -26,7 +28,13 @@ internal sealed class MapSites
     internal (int X, int Y) VergeEnd { get; private set; } = Missing;
     internal bool WaterfrontAlongX { get; private set; }
 
-    private MapSites() => Footprints = _footprints.AsReadOnly();
+    private MapSites(int size = TestMap.Size)
+    {
+        _size = size;
+        _reserved = new bool[size, size];
+        _blocked = new bool[size, size];
+        Footprints = _footprints.AsReadOnly();
+    }
 
     internal bool IsBlocked(int x, int y) => _blocked[x, y];
     internal bool IsReserved(int x, int y) => _reserved[x, y];
@@ -37,7 +45,7 @@ internal sealed class MapSites
         internal int Width => Right - Left + 1;
         internal int Height => Bottom - Top + 1;
         internal (int X, int Y) Center => ((Left + Right) / 2, (Top + Bottom) / 2);
-        internal bool Fits => Left >= 0 && Top >= 0 && Right < Size && Bottom < Size;
+        internal bool Fits(int size) => Left >= 0 && Top >= 0 && Right < size && Bottom < size;
         internal static Area Around(int x, int y, int halfX, int halfY) =>
             new(x - halfX, y - halfY, x + halfX, y + halfY);
         internal Area Grow(int amount) => new(Left - amount, Top - amount, Right + amount, Bottom + amount);
@@ -67,20 +75,21 @@ internal sealed class MapSites
 
     internal void Stamp(Terrain[,] cells)
     {
-        for (int x = 0; x < Size; x++)
-        for (int y = 0; y < Size; y++)
+        for (int x = 0; x < _size; x++)
+        for (int y = 0; y < _size; y++)
             if (_blocked[x, y]) cells[x, y] = Terrain.Rock;
     }
 
-    internal static MapSites Generate(Terrain[,] cells, int seed, int extraRuins)
+    internal static MapSites Generate(Terrain[,] cells, int seed, int extraRuins, int? hubRadius = null)
     {
+        int size = cells.GetLength(0);
         // Summed areas make terrain and cliff checks independent of footprint size.
-        var blocked = new int[Size + 1, Size + 1];
-        var water = new int[Size + 1, Size + 1];
-        var cliff = new int[Size + 1, Size + 1];
-        bool Rock(int x, int y) => x < Size && y < Size && cells[x, y] == Terrain.Rock;
-        for (int x = 0; x < Size; x++)
-        for (int y = 0; y < Size; y++)
+        var blocked = new int[size + 1, size + 1];
+        var water = new int[size + 1, size + 1];
+        var cliff = new int[size + 1, size + 1];
+        bool Rock(int x, int y) => x < size && y < size && cells[x, y] == Terrain.Rock;
+        for (int x = 0; x < size; x++)
+        for (int y = 0; y < size; y++)
         {
             bool dirt = cells[x, y] == Terrain.Dirt;
             Add(blocked, x, y, !dirt);
@@ -89,7 +98,7 @@ internal sealed class MapSites
                 || Rock(x + 1, y + 1) || Rock(x + 2, y + 2)));
         }
 
-        bool Clear(Area area) => area.Fits && Count(blocked, area) == 0;
+        bool Clear(Area area) => area.Fits(size) && Count(blocked, area) == 0;
         int Exposure(Area area) => 6 * Count(cliff, area);
         bool NearWater(Area area, int distance)
         {
@@ -105,8 +114,10 @@ internal sealed class MapSites
 
         var roads = new List<Roadside>();
         var waterfronts = new List<WaterfrontSite>();
-        for (int x = 0; x < Size; x++)
-        for (int y = 0; y < Size; y++)
+        // Limit the road/shore pair search on large maps. Outlying ruins still use the full map.
+        int inset = hubRadius.HasValue ? Math.Max(0, size / 2 - hubRadius.Value) : 0;
+        for (int x = inset; x < size - inset; x++)
+        for (int y = inset; y < size - inset; y++)
         for (int direction = 0; direction < 2; direction++)
         {
             bool alongX = direction == 0;
@@ -136,7 +147,7 @@ internal sealed class MapSites
                 ? Area.Around(x + along, y + across, half, half)
                 : Area.Around(x + across, y + along, half, half);
 
-            int roadScore = Distance((x, y), (Size / 2, Size / 2)) + Exposure(road) + tie;
+            int roadScore = Distance((x, y), (size / 2, size / 2)) + Exposure(road) + tie;
             Roadside? bestRoad = null;
             for (int order = -1; order <= 1; order += 2)
             for (int smallSide = -1; smallSide <= 1; smallSide += 2)
@@ -164,7 +175,7 @@ internal sealed class MapSites
             if (bestRoad.HasValue) roads.Add(bestRoad.Value);
         }
 
-        var result = new MapSites();
+        var result = new MapSites(size);
         roads.Sort((a, b) => a.Score.CompareTo(b.Score));
         Roadside? chosenRoad = roads.Count > 0 ? roads[0] : null;
         WaterfrontSite? chosenWaterfront = null;
@@ -193,7 +204,7 @@ internal sealed class MapSites
             int best = int.MaxValue;
             foreach (var waterfront in waterfronts)
             {
-                int score = waterfront.Score + Distance(waterfront.Lot.Center, (Size / 2, Size / 2));
+                int score = waterfront.Score + Distance(waterfront.Lot.Center, (size / 2, size / 2));
                 if (score >= best) continue;
                 best = score;
                 chosenWaterfront = waterfront;
@@ -213,7 +224,7 @@ internal sealed class MapSites
             int half = random.Next(2) == 0 ? 3 : 2;
             for (int attempt = 0; attempt < 240; attempt++)
             {
-                var area = Area.Around(random.Next(7, Size - 7), random.Next(7, Size - 7), half, half);
+                var area = Area.Around(random.Next(7, size - 7), random.Next(7, size - 7), half, half);
                 // Prefer wider gaps between sites, with a smaller margin after repeated attempts.
                 if (!Clear(area.Grow(1)) || !result.Vacant(area.Grow(attempt < 100 ? 15 : 7))) continue;
                 result.Reserve(area, solid: true);
@@ -223,10 +234,40 @@ internal sealed class MapSites
         return result;
     }
 
+    // Battle debris needs a solid base and a clear path around it. Other maps keep
+    // the original cosmetic scatter so their saved terrain and budgets stay intact.
+    internal void PlaceBattleWrecks(Terrain[,] cells, int seed)
+    {
+        if (VergeStart != Missing)
+        {
+            Block(Area.Around(VergeStart.X, VergeStart.Y, 0, 0));
+            Block(Area.Around(VergeEnd.X, VergeEnd.Y, 1, 1));
+        }
+        var random = new Random(seed ^ 357);
+        var wrecks = new List<Wreck>();
+        for (int attempt = 0; attempt < 300 && wrecks.Count < 55; attempt++)
+        {
+            int x = random.Next(2, _size - 3), y = random.Next(2, _size - 3);
+            bool alongX = random.Next(2) == 0;
+            var area = new Area(x, y, alongX ? x + 1 : x, alongX ? y : y + 1);
+            var margin = area.Grow(1);
+            if (!Vacant(margin)) continue;
+            bool clear = true;
+            for (int j = margin.Top; clear && j <= margin.Bottom; j++)
+            for (int i = margin.Left; i <= margin.Right; i++)
+                if (cells[i, j] != Terrain.Dirt) { clear = false; break; }
+            if (!clear) continue;
+            Reserve(margin);
+            Block(area);
+            wrecks.Add(new Wreck(area, random.Next(2) == 0));
+        }
+        Wrecks = wrecks.AsReadOnly();
+    }
+
     private bool Vacant(Area area)
     {
-        for (int x = Math.Max(0, area.Left); x <= Math.Min(Size - 1, area.Right); x++)
-        for (int y = Math.Max(0, area.Top); y <= Math.Min(Size - 1, area.Bottom); y++)
+        for (int x = Math.Max(0, area.Left); x <= Math.Min(_size - 1, area.Right); x++)
+        for (int y = Math.Max(0, area.Top); y <= Math.Min(_size - 1, area.Bottom); y++)
             if (_reserved[x, y]) return false;
         return true;
     }
@@ -255,12 +296,17 @@ internal sealed class MapSites
             // The one-tile outer margin is reserved and remains walkable.
             Area footprint = area.Grow(-1);
             _footprints.Add(footprint);
-            for (int x = footprint.Left; x <= footprint.Right; x++)
-            for (int y = footprint.Top; y <= footprint.Bottom; y++)
-                _blocked[x, y] = true;
-            BlockedCount += footprint.Width * footprint.Height;
+            Block(footprint);
         }
         return area.Center;
+    }
+
+    private void Block(Area footprint)
+    {
+        for (int x = footprint.Left; x <= footprint.Right; x++)
+        for (int y = footprint.Top; y <= footprint.Bottom; y++)
+            _blocked[x, y] = true;
+        BlockedCount += footprint.Width * footprint.Height;
     }
 
     private static int Distance((int X, int Y) from, (int X, int Y) to) =>
@@ -271,8 +317,9 @@ internal sealed class MapSites
 
     private static int Count(int[,] totals, Area area)
     {
+        int size = totals.GetLength(0) - 1;
         int left = Math.Max(0, area.Left), top = Math.Max(0, area.Top);
-        int right = Math.Min(Size, area.Right + 1), bottom = Math.Min(Size, area.Bottom + 1);
+        int right = Math.Min(size, area.Right + 1), bottom = Math.Min(size, area.Bottom + 1);
         return totals[right, bottom] - totals[left, bottom] - totals[right, top] + totals[left, top];
     }
 }

@@ -11,14 +11,14 @@ public sealed partial class UnitWorld
     internal static bool Operating(Building building) =>
         building.Complete && building.Powered && !building.Infected;
 
-    public static Rect2I MarketBounds(Vector2I origin) =>
-        ServiceBounds(origin, EconomyRules.MarketSize, EconomyRules.MarketRadius);
+    public static Rect2I MarketBounds(Vector2I origin, int extent = TestMap.Size) =>
+        ServiceBounds(origin, EconomyRules.MarketSize, EconomyRules.MarketRadius, extent);
 
-    private static Rect2I ServiceBounds(Vector2I origin, int size, int radius)
+    private static Rect2I ServiceBounds(Vector2I origin, int size, int radius, int extent)
     {
         int width = size + 2 * radius;
         return new Rect2I(origin - Vector2I.One * radius, Vector2I.One * width)
-            .Intersection(new Rect2I(0, 0, TestMap.Size, TestMap.Size));
+            .Intersection(new Rect2I(0, 0, extent, extent));
     }
 
     // Compare doubled centers so dwellings exactly on an edge count on both sides.
@@ -32,7 +32,7 @@ public sealed partial class UnitWorld
 
     public bool HasMarketBonus(int playerId, Vector2I tentOrigin)
     {
-        if (_markets.Count == 0 || !HasEconomyAccount(playerId) || !TestMap.Contains(tentOrigin)) return false;
+        if (_markets.Count == 0 || !HasEconomyAccount(playerId) || !_map.InBounds(tentOrigin)) return false;
         foreach (var market in _markets)
             if (Operating(market) && CoversTent(market.Origin, EconomyRules.MarketSize,
                 EconomyRules.MarketRadius, tentOrigin)) return true;

@@ -42,11 +42,13 @@ public partial class PerformanceTests : Node
     private async Task Measure(BenchmarkScenario scene, int ticks, bool window, UnitView.DetailMode detail)
     {
         var world = scene.World;
+        if (OS.GetCmdlineUserArgs().Contains("--fog")) world.EnableFog();
         var map = scene.Map;
         var camera = window ? new MapCamera() : null;
         var units = window ? new UnitView { Detail = detail } : null;
         var terrain = window ? new MeshInstance2D() : null;
         var buildings = window ? new BuildingView() : null;
+        var fog = window && world.Fog != null ? new FogLayer { ZIndex = 20 } : null;
         using var process = Process.GetCurrentProcess();
         if (window)
         {
@@ -61,6 +63,11 @@ public partial class PerformanceTests : Node
             buildings.Setup(world, camera);
             AddChild(units);
             units.Setup(world, camera, new UnitOrders(world, camera, 1));
+            if (fog != null)
+            {
+                AddChild(fog);
+                fog.Setup(world.Fog, camera);
+            }
             for (int i = 0; i < 6; i++) await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
         }
 
@@ -138,6 +145,7 @@ public partial class PerformanceTests : Node
             $"shots={scene.Shots} deaths={scene.Deaths} buildings={world.Buildings.Count} first={scene.FirstCrossing} crossed={scene.Crossed} " +
             $"acidLaunches={scene.AcidLaunches} acidImpacts={scene.AcidImpacts} " +
             $"giantSwings={scene.GiantSwings} behemothSwings={scene.BehemothSwings} secondaryHits={scene.SecondaryHits} hash={hash}");
+        fog?.Free();
         units?.Free();
         buildings?.Free();
         terrain?.Free();

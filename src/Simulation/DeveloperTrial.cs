@@ -13,7 +13,7 @@ public sealed partial class UnitWorld
     {
         if (_commands.Count != 0 || _edits.Count != 0)
             throw new InvalidOperationException("Developer trial requires a fresh world.");
-        StartEconomy();
+        StartEconomy(difficulty: HordeDifficulty.Trial);
         DeveloperEnabled = true;
     }
 
@@ -42,7 +42,7 @@ public sealed partial class UnitWorld
         if (!CanUseDeveloperTools) return;
         foreach (var product in Enum.GetValues<Product>())
             if (EconomyRules.Item(product) is { Unit: null })
-                _tech[1] |= 1 << (int)product;
+                _tech[1] |= EconomyRules.ResearchFlag(product);
 
         // An unlocked research item cannot also be present in a saved queue.
         // Refund those redundant jobs under the normal cancellation limits.
@@ -51,7 +51,8 @@ public sealed partial class UnitWorld
             if (building.OwnerId != 1) continue;
             for (int i = building.Jobs.Count - 1; i >= 0; i--)
             {
-                if (EconomyRules.Item(building.Jobs[i]) is not { Unit: null } research) continue;
+                if (building.Jobs[i] == Product.Observer ||
+                    EconomyRules.Item(building.Jobs[i]) is not { Unit: null } research) continue;
                 ChangeStock(1, research.Cost);
                 RemoveJob(building, i);
                 if (i == 0) building.WorkTicks = 0;

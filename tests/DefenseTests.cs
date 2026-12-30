@@ -210,11 +210,11 @@ public partial class DefenseTests : Node
             game._PhysicsProcess(0.05);
             Check(first.Holding && first.CurrentOrder == null, "H did not clear movement");
             var size = GetViewport().GetVisibleRect().Size;
-            Click(new Vector2(size.X / 2 - 30, size.Y - 98));
+            Click(HudTests.Cell(size, 1));
             Click(Screen(new Vector2(63.5f, 58.5f)));
             game._PhysicsProcess(0.05);
             Check(first.CurrentOrder == UnitOrderKind.AttackMove && !first.Holding, "Attack-move button");
-            Click(new Vector2(size.X / 2 + 141, size.Y - 98));
+            Click(HudTests.Cell(size, 3));
             game._PhysicsProcess(0.05);
             Check(first.Holding, "Hold button");
             if (mute)
@@ -223,8 +223,9 @@ public partial class DefenseTests : Node
                 camera.PanBy(new Vector2(2000, 0));
             }
             Check(game.Muted == mute, "Audio toggle");
-            var zombie = world.SpawnZombie(new Vector2(85.5f, 82.5f));
-            game.Orders.Place(BuildingKind.Wall, new Vector2I(76, 82));
+            // Keep the construction noise source within headquarters vision.
+            var zombie = world.SpawnZombie(new Vector2(85.5f, 71.5f));
+            game.Orders.Place(BuildingKind.Wall, new Vector2I(76, 71));
             var trace = new System.Text.StringBuilder();
             for (int i = 0; i < 30; i++)
             {

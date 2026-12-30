@@ -10,6 +10,7 @@ public enum UnitOrderKind { Move, ForceMove, AttackMove }
 // Members can start a leg on different ticks. Share its landing slots and flow until the map changes.
 internal sealed class UnitOrder(UnitOrderKind kind, Vector2 target, int[] members)
 {
+    internal DoomBuilding Focus { get; init; }
     public UnitOrderKind Kind { get; } = kind;
     public Vector2 Target { get; } = target;
     public int[] Members { get; } = members;
@@ -61,7 +62,7 @@ public sealed class Unit
 
     public bool CanControl(int playerId) => !IsZombie && playerId > 0 && OwnerId == playerId;
 
-    public bool Assailant { get; }
+    public bool Assailant { get; internal set; }
     public int AssaultBaseId { get; internal set; }
     internal int NextAttackTick;
     internal int AggroSourceId;
@@ -117,6 +118,14 @@ public sealed class Unit
         }
     }
 
+    internal void FinishFocus()
+    {
+        Orders.Dequeue();
+        Route.Clear();
+        RouteVersion = -1;
+        TargetId = 0;
+    }
+
     internal void RestorePosition(Vector2 position, Vector2 previousPosition)
     {
         Position = position;
@@ -147,6 +156,7 @@ public sealed partial class UnitWorld
     internal const float UnitRadius = 0.2f;
 
     private readonly TestMap _map;
+    internal int MapExtent => _map.Extent;
     private readonly SpatialGrid _index;
     private readonly List<Unit> _nearby = new();
     private readonly List<Unit> _landingVaulters = new();
@@ -179,8 +189,10 @@ public sealed partial class UnitWorld
         Rules = rules ?? UnitRules.Default;
         _preferTarget = preferTarget ?? ZombieTarget.PreferNearest;
         _map = map;
-        _index = new SpatialGrid(Rules);
+        _index = new SpatialGrid(Rules, map.Extent);
         _planner = new RoutePlanner(map);
+        int sightBuckets = (map.Extent + Block - 1) / Block;
+        _sight = new List<Building>[sightBuckets, sightBuckets];
         Units = new ReadOnlyDictionary<int, Unit>(_units);
         Buildings = new ReadOnlyDictionary<int, Building>(_buildings);
     }
@@ -206,6 +218,7 @@ public sealed partial class UnitWorld
         var unit = new Unit(checked(++_lastEntityId), ownerId, position, definition, assault);
         _units.Add(unit.Id, unit);
         _index.Add(unit);
+        Fog?.Add(unit);
         if (unit.IsZombie) ZombieCount++;
         else if (EconomyEnabled) ChangeEconomyUnits(unit, 1);
         if (assault)
@@ -221,6 +234,7 @@ public sealed partial class UnitWorld
         if (_units.Remove(id, out var unit))
         {
             _index.Remove(unit, unit.Position);
+            Fog?.Remove(unit);
             _exits.Remove(id);
             unit.Health = 0;
             if (unit.IsZombie) ZombieCount--;
@@ -266,6 +280,7 @@ public sealed partial class UnitWorld
         if (MatchFinished) return;
         Tick++;
         BeginCombatStep();
+        if (_commands.Count > 0) Fog?.Update(publish: false);
         List<(IWorldCommand Command, CommandResult Result)> results = null;
         while (_commands.TryDequeue(out var command))
         {
@@ -314,6 +329,8 @@ public sealed partial class UnitWorld
                 next = MoveOffSite(unit, exit);
             else if (!AttackMovePaused(unit))
             {
+                while (unit.Orders.TryPeek(out var order) && order.Focus is { Health: 0 })
+                    unit.FinishFocus();
                 if (unit.Destination.HasValue && unit.RouteVersion != _map.Version)
                     PlanOrder(unit);
 
@@ -331,8 +348,13 @@ public sealed partial class UnitWorld
             _landingVaulters.Clear();
         }
         _nearby.Clear();
+        // Combat uses the moved units' sight. Only the completed step records
+        // exploration so a snapshot can reconstruct the same history.
+        Fog?.Update(publish: false);
         ResolveCombat();
+        if (_doomBuildings.Count > 0 || _collapsedDoomBuildings.Count > 0) AdvanceDoomTown();
         ResolveDefense();
+        Fog?.Update();
 
         if (results != null)
             foreach (var (command, result) in results)
@@ -395,13 +417,18 @@ public sealed partial class UnitWorld
     private bool ApplyMove(MoveCommand command)
     {
         if (command.Kind is not (UnitOrderKind.Move or UnitOrderKind.ForceMove or UnitOrderKind.AttackMove) ||
-            !InBounds(command.Target))
+            !InBounds(command.Target, _map.Extent))
             return false;
 
         var units = ControlledUnits(command.PlayerId, command.UnitIds);
         if (units.Count == 0)
             return false;
-        var order = new UnitOrder(command.Kind, command.Target, units.Select(u => u.Id).ToArray());
+        var focus = command.Kind == UnitOrderKind.AttackMove ? _map.DoomAt((Vector2I)command.Target) : null;
+        if (focus != null && Fog != null && !Fog.IsVisible(focus)) focus = null;
+        var order = new UnitOrder(command.Kind, command.Target, units.Select(u => u.Id).ToArray())
+        {
+            Focus = focus
+        };
         foreach (var unit in units) unit.MoveTo(order, command.Append);
         return true;
     }
@@ -486,16 +513,16 @@ public sealed partial class UnitWorld
         FormationMs += Stopwatch.GetElapsedTime(start).TotalMilliseconds - (PlanningMs - planning);
     }
 
-    private static bool InBounds(Vector2 position) =>
-        position.X >= 0 && position.X < TestMap.Size && position.Y >= 0 && position.Y < TestMap.Size;
+    private static bool InBounds(Vector2 position, int extent = TestMap.Size) =>
+        position.X >= 0 && position.X < extent && position.Y >= 0 && position.Y < extent;
 
     private bool IsWalkable(Vector2 position, bool friendly) =>
-        InBounds(position) && _map.IsWalkable((Vector2I)position, friendly);
+        InBounds(position, _map.Extent) && _map.IsWalkable((Vector2I)position, friendly);
 
     private List<Vector2> FindDestinations(Vector2 target, int count, int region, HashSet<Vector2> arrived, bool temporary)
     {
         // A waiting formation should stay near the obstacle, even on a narrow shore.
-        int maxRadius = temporary ? Mathf.CeilToInt(Mathf.Sqrt(count) * 2) : Mathf.CeilToInt(TestMap.Size / FormationSpacing);
+        int maxRadius = temporary ? Mathf.CeilToInt(Mathf.Sqrt(count) * 2) : Mathf.CeilToInt(_map.Extent / FormationSpacing);
         int radius = Math.Min(Mathf.CeilToInt(Mathf.Sqrt(count) / 2), maxRadius);
         float spacing = FormationSpacing;
         var destinations = new List<Vector2>();
@@ -509,7 +536,8 @@ public sealed partial class UnitWorld
                 for (int x = -radius; x <= radius; x++)
                 {
                     var point = target + new Vector2(x, y) * spacing;
-                    if (!InBounds(point) || _planner.FriendlyGrid.Region((Vector2I)point) != region || arrived.Contains(point))
+                    if (!InBounds(point, _map.Extent) || _planner.FriendlyGrid.Region((Vector2I)point) != region ||
+                        arrived.Contains(point))
                         continue;
                     if (temporary && spacing == FormationSpacing && point != target && !HasRoomToWait(point)) continue;
                     destinations.Add(point);

@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>ZD · 防守指挥界面　/　交互设计稿 01</title>
+<title>ZD · 防守指挥界面　/　交互设计稿 04</title>
 <style>
 *{box-sizing:border-box}
 :root{--text:#f4f3de;--gold:#ffd572;--mint:#99e6bd;--pale:#b9c9c6;--edge:#607276;--red:#ff9372;--dim:#96adac;--steel:#293b40;--line:#415558;--shadow:0 4px 12px #07110c66;--cut:polygon(0 0,calc(100% - 10px) 0,100% 10px,100% 100%,10px 100%,0 calc(100% - 10px))}
@@ -33,28 +33,26 @@ svg{display:block;flex:none}
 #warning{position:absolute;left:907px;top:502px;border-color:#f49c72;color:#ffb087;background:#371d18ed;gap:8px;z-index:2}
 #warning .ico{width:20px;height:20px}
 .metal{background:linear-gradient(170deg,#2d4145 0%,#1e3034 40%,#15262b 100%);border:1px solid #091312;box-shadow:0 0 0 1px #81918b,0 0 0 3px #132022,inset 0 1px #597171,var(--shadow)}
-header{position:absolute;top:16px;left:19px;right:19px;display:flex;justify-content:space-between;align-items:flex-start;pointer-events:none}
+header{position:absolute;top:16px;left:19px;right:19px;display:flex;justify-content:flex-end;align-items:flex-start;pointer-events:none}
 header>*{pointer-events:auto}
-.resources,.tools{height:64px;padding:0 19px;gap:17px;border-radius:3px}
-.resources{padding:0 14px;gap:11px}.resources:before,.tools:after{content:'';height:35px;width:4px;background:repeating-linear-gradient(0deg,#80918d 0 3px,transparent 3px 6px)}
-.resources>div{gap:7px}
-.resources>.hq{gap:9px}
-.hq>.ico{width:34px;height:34px;color:var(--mint)}
-.hqData{width:184px}.hqData .row{justify-content:space-between;font-size:17px;margin-bottom:6px}
+.tools{border-radius:3px}
+.tools:after{content:'';height:35px;width:4px;background:repeating-linear-gradient(0deg,#80918d 0 3px,transparent 3px 6px)}
 .bar{height:9px;background:#0c191d;position:relative;box-shadow:0 1px #61727277,0 -1px #091414}
 .bar i{display:block;height:100%;background:linear-gradient(#b0f7ba,#66c99e);box-shadow:inset 0 1px #ffffff75}
 .bar:after{content:'';position:absolute;inset:0;background:repeating-linear-gradient(90deg,transparent 0 calc(10% - 2px),#0b181d80 calc(10% - 2px) 10%)}
 .div{width:1px;height:34px;background:#0a181c;box-shadow:1px 0 #4a6060}
-.resources .num{font-size:22px}.resources .hqData .num{font-size:16px}
-.wave{position:absolute;top:-16px;left:50%;transform:translateX(-50%);background:#0a1517;padding:3px;clip-path:polygon(0 0,100% 0,100% 64%,92% 100%,8% 100%,0 64%);width:358px}
-.waveFace{padding:14px 30px 13px;background:linear-gradient(#314043,#19282d);clip-path:inherit;border-bottom:3px solid #d07849}
-.waveFace .row{gap:15px;justify-content:center;font-size:19px;font-weight:600}
-.waveFace .num{font-size:24px}
-.waveFace .ico{width:28px;height:28px}
-.phase{display:flex;gap:6px;margin:9px 16px 0;transform:skewX(-25deg)}
-.phase i{height:5px;flex:1;background:#516064}.phase i:first-child{background:#f4d185}.phase i:nth-child(2){background:#ff9061}
+.wave{position:absolute;top:-16px;left:50%;transform:translateX(-50%);background:#0a1517;padding:0 3px 3px;clip-path:polygon(0 0,100% 0,100% calc(100% - 22px),calc(100% - 22px) 100%,22px 100%,0 calc(100% - 22px));width:608px}
+.waveFace{height:79px;display:flex;align-items:center;justify-content:space-between;padding:0 24px;background:linear-gradient(#34484b,#18282c);clip-path:inherit;border-bottom:3px solid #78bfa2}
+.waveFace.paused{border-color:var(--gold)}
+.waveFace .div{height:42px}
+.readout{text-align:center;line-height:27px;font-size:17px;font-weight:600}
+.readout .row{justify-content:center;gap:6px;font-size:15px;line-height:23px;color:var(--pale)}
+.readout .ico{width:19px;height:19px}
+.readout .num{font-size:23px}
+#nextWave{color:var(--red)}
+#settlement{color:var(--gold)}
 .tools{height:54px;gap:15px;padding:0 15px}.tools button{font-size:17px}.tools .ico{width:23px;height:23px}
-#dock{display:grid;position:absolute;bottom:0;left:0;right:0;height:222px;padding:10px 16px 13px;gap:13px;grid-template-columns:250px 1fr 502px;background:linear-gradient(#43585a,#213338 12px,#132226 100%);border-top:2px solid #a1aea1;box-shadow:0 -3px #0c1b1d,0 -7px 19px #0b141e57}
+#dock{display:grid;position:absolute;bottom:0;left:0;right:0;height:222px;padding:10px 16px 13px;gap:13px;grid-template-columns:250px 1fr 160px 329px;grid-template-rows:1fr;background:linear-gradient(#43585a,#213338 12px,#132226 100%);border-top:2px solid #a1aea1;box-shadow:0 -3px #0c1b1d,0 -7px 19px #0b141e57}
 #dock:after{content:'';position:absolute;bottom:0;left:0;right:0;height:6px;background:repeating-linear-gradient(110deg,#263738 0 7px,#1a292c 7px 14px);border-top:1px solid #0f1b20}
 .panel{position:relative;border:1px solid #0b171a;box-shadow:0 1px #627678,inset 0 1px #546363;background:linear-gradient(155deg,#253a3e,#17292e 80%);border-radius:2px}
 #mini{padding:7px;overflow:hidden;position:relative;cursor:crosshair;background:#142126}
@@ -63,7 +61,8 @@ header>*{pointer-events:auto}
 #mini:before{top:6px;left:6px;border-left:3px solid;border-top:3px solid}
 #mini:after{right:6px;bottom:6px;border-right:3px solid;border-bottom:3px solid}
 #tabs{position:absolute;bottom:225px;left:280px;align-items:flex-end;gap:6px}
-#tabs button{padding:0 16px 0 9px;height:42px;clip-path:polygon(0 0,calc(100% - 10px) 0,100% 10px,100% 100%,0 100%);background:linear-gradient(#314449,#1d3034);border:1px solid #132226;box-shadow:inset 0 2px #829391;font-size:17px;font-weight:600}
+#tabs button{padding:3px 10px 1px 7px;height:50px;clip-path:polygon(0 0,calc(100% - 10px) 0,100% 10px,100% 100%,0 100%);background:linear-gradient(#314449,#1d3034);border:1px solid #132226;box-shadow:inset 0 2px #829391;font-size:17px;font-weight:600}
+#tabs .portrait{width:40px;height:40px;box-shadow:none}
 #tabs .active{color:var(--gold);box-shadow:inset 0 3px var(--gold);background:linear-gradient(#51482e,#272e29)}
 kbd{border:1px solid #53686a;border-bottom:2px solid #677879;padding:2px 5px;min-width:24px;text-align:center;background:#102024;color:#d6dfd8;font:600 15px Menlo,Consolas,monospace;border-radius:3px}
 .active kbd{color:var(--gold);border-color:#9b8755}
@@ -87,17 +86,38 @@ kbd{border:1px solid #53686a;border-bottom:2px solid #677879;padding:2px 5px;min
 .status{gap:9px;border-top:1px solid var(--line);margin-top:8px;padding-top:10px;font-size:16px;color:var(--pale)}
 .status i{height:8px;width:8px;background:var(--mint);box-shadow:0 0 7px #aaf7bf66;transform:rotate(45deg)}
 .status strong{margin-left:auto;color:var(--gold)}
-#commands{padding:8px;display:grid;grid-template-columns:repeat(4,1fr);grid-template-rows:repeat(3,1fr);gap:6px;background:#101e22;border:1px solid #091417;box-shadow:0 1px #576b70}
+#economy{position:absolute;right:18px;top:16px;border:none;width:262px;height:304px;box-shadow:var(--shadow)}
+#tools{margin-right:280px;gap:10px;padding:0 11px}
+#tools button{width:34px;height:38px}
+#timeState{color:var(--mint)}
+#timeState:before{content:'';width:7px;height:7px;border-radius:50%;background:currentColor}
+#playback{gap:5px;height:41px;padding:0 8px;font-size:17px;font-weight:600;border:1px solid #799590;border-radius:3px;background:linear-gradient(#405659,#243a3e);box-shadow:inset 0 1px #adc6bb45,0 2px 4px #091517}
+#playback .ico{width:17px;height:17px;fill:currentColor;stroke:none}
+#playback kbd{font:13px "PingFang SC",sans-serif;padding:0 4px}
+.paused #timeState,.paused #elapsed{color:var(--gold)}
+.paused #playback{color:var(--mint);border-color:#72b797;background:linear-gradient(#30594d,#193d35)}
+#commands,#global{padding:8px;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));grid-template-rows:repeat(3,minmax(0,1fr));gap:6px;background:#101e22;border:1px solid #091417;box-shadow:0 1px #576b70}
+#global{grid-template-columns:1fr 1fr}
+#global .slot:first-child{grid-column:span 2;color:var(--gold);border-color:#af914f;background:linear-gradient(#554c31,#322f21);font-size:19px}
+#global .slot[aria-pressed=true],#global .slot:first-child:hover{border-color:var(--gold);background:linear-gradient(#776237,#4b3e21)}
+#global .slot kbd{color:var(--gold);background:#292617}
+#global [data-do=back]{grid-column:span 2}
+#global [data-do=back] kbd{color:#c9dbd8;background:#16232a}
+#global .slot:first-child:has(.path){font-size:16px;gap:5px}
+#global .slot .path{color:#fff2cc}
+#global .slot .path:before{content:'›';margin-right:5px;color:var(--gold)}
+#commands .slot{flex-direction:column;gap:3px;padding:0;font-size:14px;line-height:16px;white-space:nowrap}
+#commands .slot .ico{width:23px;height:23px}
+#commands .slot kbd{font-size:12px;right:1px;top:2px;min-width:13px}
+#commands .slot:has(kbd)>.ico{margin-right:7px}
 .slot{font-size:17px;font-weight:600;gap:8px;position:relative;background:linear-gradient(#34494d,#23363b);border:1px solid #516569;box-shadow:inset 0 1px 0 #91a4a547,0 2px #080e13;border-radius:2px}
 .slot:hover{border-color:var(--gold)}
 .slot .ico{width:25px;height:25px}
 .slot kbd{position:absolute;right:3px;top:3px;padding:0 2px;min-width:16px;font-size:13px;color:#d1dfda;border:none;background:#19282d}
 .slot:has(kbd){padding-right:10px}
 .slot.empty{background:repeating-linear-gradient(135deg,#15252a,#15252a 5px,#18292d 5px,#18292d 7px);border:1px solid #26383b;box-shadow:inset 1px 1px 2px #0003}
-.slot.priority{grid-column:span 2;font-size:19px;gap:12px}
 .slot.active,.slot[aria-pressed=true]{color:var(--gold);border-color:#ffd579;background:linear-gradient(#544c32,#393521);box-shadow:inset 0 0 0 2px #caa14b50}
-.check{position:absolute;right:12px}.check .ico{width:19px;height:19px}
-.slot.forbid{color:var(--red)}.slot.wide{grid-column:span 2}
+.slot.forbid{color:var(--red)}
 #toast,#tooltip{position:absolute;z-index:7;box-shadow:var(--shadow);background:#102125f7;pointer-events:none;border:1px solid #90a59d;font-size:17px;line-height:1.6;padding:11px 16px}
 #toast{bottom:282px;left:50%;transform:translateX(-50%);border-left:4px solid var(--gold)}
 #tooltip{width:302px;color:#d2dad0}
@@ -111,18 +131,112 @@ kbd{border:1px solid #53686a;border-bottom:2px solid #677879;padding:2px 5px;min
 #manual .row{gap:12px;flex-wrap:wrap}
 #manual button{padding:10px 16px}
 #manual .close{position:absolute;right:12px;top:12px}
-.filter{display:flex;gap:9px;margin-top:14px;flex:1}
-.filter button{flex:1;justify-content:flex-start;font-size:18px;padding:9px 16px 9px 10px;gap:15px}
-.filter button b{margin-left:auto;font-size:23px}
-.filter .portrait{height:75px;width:75px}
+#information.multiple{display:block;padding:9px 13px 11px;min-height:0}
+.roster-head{height:30px;gap:10px;margin-bottom:8px}
+.roster-head .num{color:var(--gold);font-size:20px}
+.roster-head .ico{width:21px;height:21px;color:var(--mint)}
+.roster-head button{height:28px;gap:7px;padding:0 10px;border:1px solid #53676a;background:#1a2c30;font-size:15px}
+.roster-head button b{color:var(--mint)}
+.roster-head .small{margin-left:auto;font-size:15px}
+.roster{display:grid;grid-template-columns:repeat(13,1fr);gap:6px;max-height:138px;overflow-y:auto;scrollbar-color:#668181 #101f23}
+.member{display:block;min-width:0;background:#0b181d;border:1px solid #597277;padding:2px;overflow:hidden}
+.member:hover,.member:focus-visible{border-color:var(--gold);outline-offset:-2px}
+.member .portrait{width:100%;aspect-ratio:1;box-shadow:none}
+[data-type=s] .portrait{background:#445433}
+[data-type=s] .portrait svg{filter:hue-rotate(-54deg) saturate(.85)}
+.life{display:block;background:#d94740;height:4px;margin-top:2px}
+.life i{display:block;height:100%;background:#88ed96}
+.roster:has(:nth-child(27)){grid-template-columns:repeat(19,1fr)}
+.roster:has(:nth-child(58)){grid-template-columns:repeat(25,1fr);gap:3px}
+.roster:has(:nth-child(58)) .member{padding:1px}
+.roster:has(:nth-child(58)) .life{margin-top:1px;height:3px}
 #reticle{position:absolute;pointer-events:none;color:var(--gold);filter:drop-shadow(0 1px 2px #0c1519);transform:translate(-50%,-50%)}
 #reticle .ico{width:42px;height:42px}
+#commands .category .ico{color:var(--accent);width:26px;height:26px}
+#commands .category{font-size:15px;background:linear-gradient(#32474b,#203237)}
+#commands .site{gap:0;font-size:13px;line-height:15px;text-shadow:0 1px 2px #050b0d;background:radial-gradient(ellipse at 50% 42%,#506060,#1c3035 79%)}
+#commands .site.active{background:radial-gradient(ellipse at 50% 42%,#807249,#43391d 79%)}
+#commands .site kbd{background:#0c191cd9;color:#dbebe5}
+#commands .site.long{font-size:12px;letter-spacing:-.5px}
+.model{position:relative;display:inline-block;width:1em;height:1em;flex:none;font-size:37px;filter:drop-shadow(0 2px 1px #071518c9);pointer-events:none}
+.model img{width:100%;height:100%;object-fit:contain;display:block}
+/* These source sheets include a painted backdrop or additional gate directions. */
+.model.wooden-gate-1x3,.model.stone-gate-1x3{overflow:hidden}
+.model.lookout-tower-v2 img{transform:scaleX(1.21);clip-path:polygon(evenodd,27% 86%,35% 34%,33% 30%,44% 25%,43% 21%,37% 24%,32% 23%,30% 18%,31% 13%,35% 9%,47% 9%,66% 4%,69% 5%,69% 9%,54% 16%,54% 24%,67% 30%,65% 34%,71% 86%,50% 96%,27% 86%,42% 46%,47% 41%,47% 49%,42% 52%,42% 46%,27% 86%,52% 61%,63% 58%,58% 70%,52% 65%,52% 61%,27% 86%,52% 69%,56% 72%,52% 80%,52% 69%,27% 86%,60% 72%,64% 65%,65% 77%,60% 72%,27% 86%,57% 75%,64% 79%,53% 84%,57% 75%,27% 86%,39% 65%,47% 61%,47% 82%,39% 78%,39% 65%,27% 86%)}
+.model.radar-tower img{transform:scaleX(1.21);clip-path:polygon(evenodd,27% 86%,35% 39%,33% 35%,42% 30%,43% 27%,36% 21%,31% 14%,30% 8%,34% 4%,40% 2%,49% 3%,58% 6%,66% 12%,69% 18%,69% 24%,65% 28%,59% 31%,65% 35%,63% 39%,71% 86%,50% 96%,27% 86%,37% 42%,42% 47%,37% 53%,37% 42%,27% 86%,39% 53%,43% 49%,47% 55%,39% 53%,27% 86%,44% 47%,48% 44%,48% 53%,44% 47%,27% 86%,39% 41%,46% 43%,43% 46%,39% 41%,27% 86%,52% 62%,61% 59%,56% 67%,52% 64%,52% 62%,27% 86%,52% 67%,55% 70%,52% 76%,52% 67%,27% 86%,59% 69%,63% 61%,64% 74%,59% 69%,27% 86%,58% 72%,64% 78%,52% 82%,58% 72%,27% 86%)}
+.model.solar-power-station img{clip-path:polygon(34% 13%,90% 16%,83% 38%,89% 46%,86% 52%,88% 66%,91% 70%,69% 84%,55% 90%,8% 78%,8% 71%,12% 68%,12% 53%,7% 51%)}
+.model.advanced-solar-power-station img{clip-path:polygon(33% 12%,91% 15%,83% 37%,89% 45%,86% 51%,90% 69%,92% 73%,72% 84%,54% 91%,8% 79%,8% 72%,12% 70%,12% 54%,7% 51%)}
+.model.stone-wall-1x1 img{clip-path:polygon(50% 4%,75% 17%,75% 82%,50% 96%,25% 83%,25% 17%)}
+.model.watchtower img{clip-path:polygon(22% 11%,35% 6%,47% 5%,49% 1%,51% 1%,51% 8%,70% 16%,68% 35%,65% 39%,67% 87%,49% 97%,30% 89%,32% 38%,29% 33%,29% 17%,45% 10%)}
+.model.stone-watchtower img{clip-path:polygon(24% 11%,36% 7%,43% 5%,44% 2%,46% 2%,46% 10%,51% 8%,73% 19%,72% 34%,68% 42%,72% 84%,49% 97%,26% 89%,27% 38%,25% 31%,25% 18%,42% 10%,42% 8%)}
+.model.defense-tower-v2 img{clip-path:polygon(16% 36%,31% 26%,23% 14%,26% 8%,52% 12%,61% 8%,65% 13%,63% 18%,69% 29%,82% 35%,82% 74%,50% 93%,16% 77%)}
+.model.advanced-defense-tower-v2 img{clip-path:polygon(16% 36%,23% 34%,31% 30%,31% 27%,26% 28%,24% 27%,24% 24%,33% 20%,34% 18%,37% 16%,39% 16%,43% 11%,48% 9%,50% 7%,56% 5%,62% 7%,64% 10%,68% 14%,67% 21%,64% 25%,61% 27%,76% 33%,81% 35%,82% 40%,82% 45%,81% 46%,81% 70%,83% 72%,83% 76%,50% 93%,16% 78%,16% 73%,17% 71%)}
+.model.wooden-gate-1x3 img,.model.stone-gate-1x3 img{position:absolute;left:-18%;top:-118%;width:306%;height:230%;clip-path:polygon(12% 70.5%,34% 55.4%,38% 57.5%,38% 80%,15% 95%,12% 93%)}
+.model.relay-tower img,.model.watchtower img,.model.stone-watchtower img,.model.wood-wall img,.model.stone-wall-1x1 img{transform:scaleX(1.24)}
+#tooltip .model{font-size:86px;float:left;margin-right:14px}
+#tooltip .cost{font-size:15px;color:#dceadd;line-height:1.5}
+#tooltip .cost span{display:inline-block;margin-right:8px}
+#reticle .model{font-size:92px;opacity:.87;vertical-align:bottom}
+/* Clickable facilities on the preview map. */
+.facility{position:absolute;z-index:1;width:158px;height:155px;isolation:isolate}
+.facility[data-do=barracks]{left:845px;top:145px}
+.facility[data-do=workshop]{left:1029px;top:229px}
+.facility .model{font-size:150px;filter:drop-shadow(5px 6px 2px #17202065)}
+.facility:before{content:'';position:absolute;bottom:-8px;width:173px;height:87px;clip-path:polygon(50% 0,100% 50%,50% 100%,0 50%);background:#102623}
+.facility:after{content:'';position:absolute;bottom:-5px;width:165px;height:81px;clip-path:polygon(50% 0,100% 50%,50% 100%,0 50%);background:#c3f67c;z-index:-1}
+.facility:before{z-index:-2}
+.facility:not(:hover,[aria-pressed=true]):before,.facility:not(:hover,[aria-pressed=true]):after{display:none}
+.facility:hover:after{background:#ffe097}
+.facility[aria-pressed=true] .model{filter:drop-shadow(0 0 2px #d0ff89)}
+#information.production{padding:14px;gap:16px}
+.structure{display:grid;place-items:center;width:148px;flex:none;position:relative;background:radial-gradient(#4c5b50,#182c31 73%);box-shadow:inset 0 0 0 1px #4c6568,0 0 0 2px #0a191e}
+.structure .model{font-size:138px}
+.structure:after,.structure:before{content:'';position:absolute;width:14px;height:14px;border-color:#a2b8ad;border-style:solid}
+.structure:before{top:5px;left:5px;border-width:2px 0 0 2px}
+.structure:after{bottom:5px;right:5px;border-width:0 2px 2px 0}
+.production .identity{width:192px;justify-content:space-between;padding:3px 0}
+.production .job{color:var(--mint);font-size:14px}
+.production .job .ico{width:16px;height:16px}
+.production .values{font-size:15px}
+.production .values .num{font-size:16px}
+.bar.guard i{background:linear-gradient(#b4deff,#6897bc)}
+.queue{border-left:1px solid var(--line);padding-left:17px;flex:1;min-width:0;display:flex;flex-direction:column;justify-content:space-between}
+.queueTitle{gap:9px;font-weight:600}
+.queueTitle .ico{width:22px;height:22px;color:var(--pale)}
+.queueTitle .num{font-size:16px;color:var(--gold)}
+.queueTitle button{margin-left:auto;font-size:14px;gap:5px;padding:4px 9px;border:1px solid #78594d;color:#ffc1a1;background:#372e2b;border-radius:2px}
+.queueTitle button .ico{width:15px;height:15px;color:inherit}
+.queueTitle button:disabled{opacity:.4;cursor:default}
+.queueList{display:grid;grid-template-columns:repeat(5,1fr);gap:7px;height:65px}
+.queueCell{position:relative;display:grid;place-items:center;border:1px solid #536569;background:radial-gradient(#475952,#12242a);box-shadow:0 2px #091519}
+.queueCell:first-child{border:2px solid var(--gold);box-shadow:0 0 6px #f8c9634a}
+.queueCell .model{font-size:56px}
+.queueCell small{position:absolute;left:0;top:0;background:#0d1b20e8;color:#e1efea;padding:1px 4px;font:600 12px Menlo,monospace}
+.queueCell:first-child small{background:var(--gold);color:#102024}
+.recruit{display:block;background-size:365% auto;background-position:95% 0;background-repeat:no-repeat}
+.recruit.ranger{background-image:url(../concept-art/ranger-v1.png)}
+.recruit.soldier{background-image:url(../concept-art/soldier-v1.png)}
+.recruit.sniper{background-image:url(../concept-art/sniper-v1.png)}
+.queueCell .recruit{position:absolute;inset:2px}
+.progress{gap:8px;font-size:16px;margin-bottom:8px}
+.progress strong{color:var(--gold)}
+.progress .num{margin-left:auto;color:#ffdc88}
+.progress small{font-size:14px;color:#c5d2cc;min-width:62px;text-align:right}
+#commands .product .recruit{width:37px;height:35px;border-radius:2px;box-shadow:0 1px 2px #091416}
+#commands .product[aria-disabled=true]{cursor:default}
+#commands .product[aria-disabled=true]:hover{filter:none;color:inherit;border-color:#718485}
+.product.done .model,.product.done .recruit{filter:grayscale(.7) brightness(.68)}
+.product .badge{text-shadow:none;position:absolute;left:2px;top:2px;padding:2px 3px;border-radius:2px;font-size:11px;line-height:13px;color:#162228;background:var(--gold)}
+.product.waiting .badge{background:#bbd1db}
+.product.done .badge{background:var(--mint)}
+.product.current{border-color:var(--gold)}
 </style>
 <main id="game">
 <div id="field"><div id="world"><div id="hits"></div><div id="markers"></div><div id="warning" class="tag row"></div></div><div id="reticle" hidden></div></div>
-<header><div class="resources metal row" id="resources"></div><div class="wave"><div class="waveFace" id="wave"></div></div><div class="tools row metal" id="tools"></div></header>
+<header><div class="wave"><div class="waveFace" id="wave"></div></div><div class="tools row metal" id="tools"></div></header>
+<iframe id="economy" tabindex="-1" title="资源" src="resources.html#hud"></iframe>
 <nav class="row" id="tabs" aria-label="编队"></nav>
-<section id="dock"><button id="mini" class="panel" aria-label="小地图"></button><section class="panel" id="information"></section><section class="panel" id="commands" aria-label="命令面板"></section></section>
+<section id="dock"><button id="mini" class="panel" aria-label="小地图"></button><section class="panel" id="information"></section><section id="global" class="panel" aria-label="全局操作"></section><section class="panel" id="commands" aria-label="命令面板"></section></section>
 <div id="tooltip" hidden></div><div id="toast" role="status" hidden></div><div id="layer" hidden><article id="manual" role="dialog" aria-modal="true" class="metal"></article></div>
 </main>
 <script>
@@ -132,7 +246,8 @@ hq:'M2 20h20M4 20V9h4V5h8v4h4v11M10 20v-6h4v6M12 5V1m0 0h5v2h-5M7 12h1m8 0h1',
 build:'M3 20l9-10 3 3-10 9zM8 7l5-5h5l4 4-5 1-2 3 2 2-3 3z',
 people:'M8 3a4 4 0 1 1-.01 0M1 21v-2c0-4 3-6 7-6s7 2 7 6v2H1M15 4a4 4 0 0 1 0 7m2 3c4 0 6 3 6 7h-5',
 enemy:'M4 7 8 3h8l4 4v9h-3v4H7v-4H4zM7 10l3 2-3 1zm10 0-3 2 3 1zM10 18v2m4-2v2',
-clock:'M12 2a10 10 0 1 0 .01 0M12 6v6l4 2',
+sun:'M17 12a5 5 0 1 1-10 0 5 5 0 0 1 10 0M12 1v2m0 18v2M1 12h2m18 0h2M4 4l1.5 1.5m13 13L20 20M20 4l-1.5 1.5m-13 13L4 20',
+pause:'M5 3h5v18H5zM14 3h5v18h-5z',play:'M5 2l16 10L5 22z',
 help:'M12 2a10 10 0 1 0 .01 0M9 9a3 3 0 1 1 5 2c-2 1-2 2-2 3m0 3v.3',
 reset:'M4 9a9 9 0 1 1 0 7M4 3v6h6',
 move:'M2 12h20M12 2v20m-4-4 4 4 4-4m0-12-4-4-4 4m10 2 4 4-4 4M6 8l-4 4 4 4',
@@ -151,7 +266,10 @@ armor:'M12 2 3 5v6q0 7 9 11 9-4 9-11V5zM12 6v11',
 noise:'M2 9h5l5-5v16l-5-5H2zm14-1q4 4 0 8m3-11q7 7 0 14',
 rate:'M5 19a9 9 0 1 1 14 0H5zm7-4 5-6m-5-3v2M6 11l2 1',
 warn:'M12 2 1 21h22zM12 9v5m0 3v.5',
-wall:'M2 5h20v14H2zM2 12h20M12 5v7m-5 0v7m10-7v7',
+coins:'M3 7a7 3 0 1 0 14 0A7 3 0 1 0 3 7m0 0v10q0 3 7 3m-7-8q0 3 6 3m8-8v2m-6 7a5.5 5.5 0 1 0 11 0 5.5 5.5 0 1 0-11 0m5.5-2v4',
+pick:'M3 20 15 8l2 2L5 22ZM6 4q10-3 15 13L6 4ZM15 7l3-4 3 3-4 3',
+bolt:'M14 2 3 14h8l-1 8L21 9h-8z',
+flask:'M8 2h8m-6 0v8L3 20l1 2h16l1-2-7-10V2M7 15h10M11 18h1',
 tower:'M4 21h16M7 21l1-10h8l1 10M5 11h14V6H5zM10 6V3h4v3m2 2h7',
 back:'M10 5l-7 7 7 7M3 12h13q5 0 5 5',
 cancel:'M5 5l14 14M5 19 19 5',
@@ -187,9 +305,14 @@ function portrait(type){
 }
 const mapArt='<svg viewBox="0 0 232 180" preserveAspectRatio="none"><defs><pattern id="squares" width="18" height="18" patternUnits="userSpaceOnUse"><path d="M18 0H0V18" fill="none" stroke="#aac0aa" opacity=".19"/></pattern></defs><path fill="#415847" d="M0 0h232v180H0z"/><path fill="#566a50" d="M4 58 66 8 114 35 153 22 214 54 210 120 167 136 119 120 78 162 21 140 43 112Z"/><path fill="#28403b" d="M0 0h59L34 12 22 40 0 48zm152 0h80v49L219 28l-26 3zM0 129l32 16 1 9 26 2 11 24H0zm164 51 22-24 45-19v43Z"/><path fill="#267188" stroke="#5a9a9c" stroke-width="1" d="M0 49 25 54 32 47 58 48 65 59 81 58 94 69 87 86 70 84 59 92 44 88 36 78 18 78 0 68Z M140 180l3-20 20-15 7-14 21-5 21-15 20-3v19l-23 3-9 9-16 2-22 17-9 22Z"/><path stroke="#1c3232" stroke-width="6" fill="none" d="M14 22l20-8 45 19 16-4M140 84l20 12 23-12m-40 14 14 9 27-12M33 125l20-12 17 2m49-68 35-18 39 17M108 149l13 7 20-10"/><path fill="url(#squares)" d="M0 0h232v180H0z"/><path stroke="#c7d6bc" stroke-width="2" d="M109 75l27 13"/><path fill="#fff3bb" d="M120 90h6v6h-6z"/><g fill="#62c6fa" stroke="#21363f" stroke-width=".6">'+Array.from({length:28},(_,i)=>'<rect x="'+(96+(i*13%23))+'" y="'+(79+(i*17%16))+'" width="3" height="3"/>').join('')+'</g><g fill="#ff7d58">'+Array.from({length:19},(_,i)=>'<circle cx="'+(133+i*1.5)+'" cy="'+(99+i*0.8+Math.sin(i*2)*3)+'" r="1.8"/>').join('')+'<circle cx="29" cy="108" r="2"/><circle cx="37" cy="103" r="2"/><circle cx="184" cy="42" r="2"/><circle cx="188" cy="49" r="2"/></g><rect id="scope" x="80" y="62" width="80" height="44" stroke="#fffde0" fill="#e3fdef0a" stroke-width="1.8"/><path d="M16 9l-5 13 5-3 5 3Z" fill="#ebead2"/><text x="16" y="34" fill="#ebead2" text-anchor="middle" font-size="12">N</text></svg>'
 $('mini').innerHTML=mapArt
-$('resources').innerHTML=row(icon('hq')+'<div class="hqData">'+row('<b>指挥中心</b><span class="num mint">1160 / 2000</span>')+bar(58)+'</div>','hq')+sep+row(icon('build','gold')+'<span class="small">建造点</span><span class="num gold">650</span>')+sep+row(icon('people')+'<span class="small">守军</span><span class="num">100</span>')
-$('wave').innerHTML=row(icon('enemy','red')+'<span>第 <b class="num">2</b> / 5 波</span>'+sep+'<span class="red">剩余 <b class="num">86</b></span>')+'<div class="phase"><i></i><i></i><i></i><i></i><i></i></div>'
-$('tools').innerHTML=row(icon('clock')+'<span class="num" style="margin-left:10px">02:18</span>')+sep+'<button data-do="manual">'+icon('help')+' 交互说明</button>'+sep+'<button data-do="reset" aria-label="重置设计稿">'+icon('reset')+'</button>'
+$('wave').innerHTML=[
+ '<button id="playback" data-do="pause" aria-keyshortcuts="Space"></button>',
+ '<div class="readout" title="本局现实用时，暂停期间不计时"><span class="row" id="timeState" role="status"></span><b id="elapsed" class="num"></b></div>',
+ '<div class="readout" title="示例天数">'+row(icon('sun','gold')+'当前天数')+'第 <b class="num">3</b> 天</div>',
+ '<div class="readout" id="nextWave" title="示例尸潮日期">'+row(icon('enemy','red')+'下次尸潮')+'第 <b class="num">5</b> 天</div>',
+ '<div class="readout" title="每 30 秒结算税收与维护费">'+row(icon('coins','gold')+'金钱结算')+'<b class="num" id="settlement"></b></div>'
+].join(sep)
+$('tools').innerHTML='<button data-do="manual" aria-label="交互说明">'+icon('help')+'</button>'+sep+'<button data-do="reset" aria-label="重置设计稿">'+icon('reset')+'</button>'
 $('warning').innerHTML=icon('warn')+'基地遇袭'
 const pos={t:[802,344],u:[535,210],hq:[803,598]}
 const hot=(v,x,y,w,h)=>'<button class="hit" aria-label="'+({s:'狙击手',a:'士兵',t:'东侧防御塔',u:'西侧防御塔',hq:'指挥中心',mix:'混编小队'})[v]+'" data-do="'+v+'" style="left:'+x+'px;top:'+y+'px;width:'+w+'px;height:'+h+'px"></button>'
@@ -204,106 +327,386 @@ const data={
 const lineOfFive=(x,y)=>Array.from({length:5},(_,i)=>[x+34*i,y+17*i])
 const snipers=lineOfFive(98,486).reverse()
 const soldiers=[...lineOfFive(166,453),...lineOfFive(200,436),...lineOfFive(234,419),...lineOfFive(312,380)]
-const all=[...snipers,...soldiers].map(([x,y],i)=>({x,y,type:i<5?'s':'a'}))
+const health=[150,112,150,42,136,120,98,120,81,120,120,63,120,92,38,108,120,83,120,116,120,45,120,102,120]
+const all=[...snipers,...soldiers].map(([x,y],i)=>({x,y,type:i<5?'s':'a',hp:health[i]}))
+const typeOrder=['s','a']
+const groups=[['s','狙击手',[0]],['mix','混编小队',all.map((_,i)=>i)],['a','士兵',[18]]]
+function groupButton([v,name,ids],i){
+ const type=typeOrder.find(t=>ids.some(id=>all[id].type===t))
+ const selected=view===v&&(ids.length>1||ids[0]===single)
+ return '<button data-do="'+v+'" data-type="'+type+'" title="'+name+'" aria-label="编队 '+(i+1)+' '+name+'" class="'+(selected?'active':'')+'"><kbd>'+(i+1)+'</kbd>'+portrait(type)+'</button>'
+}
 $('hits').insertAdjacentHTML('afterbegin',all.map((u,i)=>'<button class="hit" style="width:31px;height:31px;left:'+u.x+'px;top:'+(u.y-14)+'px" data-do="unit-'+i+'" aria-label="'+data[u.type][0]+' '+(i+1)+'"></button>').join(''))
 let view,mode,policy,orders,timer,tipTimer,single=0
-function members(){return view==='mix'?all.map((_,i)=>i):view==='ss'?[0,1,2,3,4]:view==='aa'?all.slice(5).map((_,i)=>i+5):view==='s'||view==='a'?[single]:[view]}
+function members(){
+ if(view==='mix')return groups[1][2]
+ if(view==='ss'||view==='aa')return all.flatMap((u,i)=>u.type===view[0]?[i]:[])
+ return view==='s'||view==='a'?[single]:[view]
+}
+const building=()=>mode==='build'
+const targeting=()=>mode==='move'||mode==='attack'||site!==null
 const isTower=()=>['t','u'].includes(view)
 const army=()=>['s','a','ss','aa','mix'].includes(view)
 const canAim=()=>army()||isTower()
+let paused,seconds,startedAt,elapsedMs,clockTimer
+const twoDigits=n=>String(n).padStart(2,'0')
+function updateClock(){
+ elapsedMs=performance.now()-startedAt
+ const now=Math.floor(elapsedMs/1000)
+ if(now!==seconds){
+  if(seconds!==undefined)advanceQueues(now-seconds)
+  seconds=now
+  $('elapsed').textContent=[Math.floor(now/3600),Math.floor(now/60)%60,now%60].map(twoDigits).join(':')
+  $('settlement').textContent='00:'+twoDigits(30-now%30)
+ }
+ if(!paused)clockTimer=setTimeout(updateClock,Math.ceil(1000-elapsedMs%1000))
+}
+function setPaused(value){
+ clearTimeout(clockTimer)
+ paused=value
+ if(!paused)startedAt=performance.now()-elapsedMs
+ updateClock()
+ $('wave').classList.toggle('paused',paused)
+ $('timeState').textContent=paused?'已暂停':'本局用时'
+ const action=paused?'继续':'暂停'
+ $('playback').innerHTML=icon(paused?'play':'pause')+action+'<kbd>空格</kbd>'
+ act.pause=[action,'空格',action+'战场计时、训练和研究。']
+ jobLabels.current=paused?'已暂停':'研究中'
+}
 function reset(){
+ seconds=undefined
+ elapsedMs=138000
+ setPaused(false)
+ resetFacilities()
  policy=Object.fromEntries(all.map((u,i)=>[i,u.type==='s'?'strong':'near']))
  policy.t=policy.u='near';orders={};select('s')
  $('scope').setAttribute('x',80);$('scope').setAttribute('y',62)
 }
-function select(v,index){view=v;if(v==='s'||v==='a')single=index??(v==='s'?0:18);mode='';$('reticle').hidden=true;$('toast').hidden=true;$('layer').hidden=true;render()}
+function select(v,index){
+ view=v
+ if(facilities[v])facilities[v].started=true
+ if(v==='s'||v==='a')single=index??groups.find(g=>g[0]===v)[2][0]
+ mode='';category=site=null
+ $('reticle').hidden=true;$('toast').hidden=true;$('layer').hidden=true;render()
+}
 function toast(line){$('toast').innerHTML=line;$('toast').hidden=false;clearTimeout(timer);timer=setTimeout(()=>$('toast').hidden=true,2000)}
 function ring(x,y,r=20){
  return '<g transform="translate('+x+','+y+')"><ellipse rx="'+r+'" ry="'+r*.48+'" fill="#b8ef9140" stroke="#163623" stroke-width="5"/><ellipse rx="'+r+'" ry="'+r*.48+'" fill="none" stroke="#c5f878" stroke-width="2.7"/></g>'
 }
-function drawSelection(){
+function drawSelection(ids){
  let marks=''
- if(army())for(let i of members()){
+ if(army())for(let i of ids){
    const u=all[i]
-   marks+=members().length===1?ring(u.x,u.y,23):
+   marks+=ids.length===1?ring(u.x,u.y,23):
    '<g transform="translate('+u.x+','+u.y+')"><path d="M-14 -2a14 7 0 1 0 28 0" fill="none" stroke="#1e3d1f" stroke-width="5"/><path d="M-14 -2a14 7 0 1 0 28 0" fill="none" stroke="#c5f878" stroke-width="2.5"/></g>'
  }
  if(isTower()||view==='hq'){const [x,y]=pos[view],r=view==='hq'?146:92;marks+='<path transform="translate('+x+','+y+')" d="M-'+r+' 0 0 -'+r/2+' '+r+' 0 0 '+r/2+'Z" fill="none" stroke="#c5f878" stroke-width="3"/>'}
- if(view==='s'||view==='a'){let {x,y}=all[single]
- marks+='<path d="M'+(x-20)+' '+(y-43)+'h40" stroke="#10242a" stroke-width="8"/><path d="M'+(x-18)+' '+(y-43)+'h36" stroke="#b5ef90" stroke-width="4"/>'
+ if(view==='s'||view==='a'){let {x,y,hp,type}=all[single]
+ marks+='<path d="M'+(x-20)+' '+(y-43)+'h40" stroke="#10242a" stroke-width="8"/><path d="M'+(x-18)+' '+(y-43)+'h36" stroke="#d94740" stroke-width="4"/><path d="M'+(x-18)+' '+(y-43)+'h'+36*hp/data[type][3]+'" stroke="#b5ef90" stroke-width="4"/>'
  }
  $('markers').innerHTML='<svg width="1600" height="900">'+marks+'</svg>'
 }
-const act={move:['移动','M','强制移动。左键指定落点，途中不主动射击。'],attack:['攻击移动','A','左键指定目的地，途中遇敌停下开火。'],stop:['停止','S','立即停止行动，清除移动队列。'],hold:['坚守','H','原地守卫，自动攻击射程内的敌人。'],build:['建造','B','切换至建造栏，保留当前选择。'],near:['最近优先','','优先攻击可命中范围内距离最近的目标。切换时保留行动与攻击冷却。'],strong:['最强优先','','优先攻击威胁值最高的目标。同级选最近，威胁排序为胖子、高管、跑尸、行尸。'],wall:['围墙','2','1 × 1 格，5 建造点，施工 2 秒。'],tower:['防御塔','3','2 × 2 格，40 建造点，施工 5 秒。'],back:['返回','Esc','返回原来的命令面板。'],cancel:['拆除','Del','拆除己方建筑，不退还建造点。'],manual:['交互说明','','查看可点击的样例与快捷键。'],reset:['重置','','恢复初始选中状态和策略。']}
+const act={move:['移动','M','强制移动。左键指定落点，途中不主动射击。'],attack:['攻击移动','A','左键指定目的地，途中遇敌停下开火。'],stop:['停止','S','立即停止行动，清除移动队列。'],hold:['坚守','H','原地守卫，自动攻击射程内的敌人。'],build:['建造','B','切换至建造栏，保留当前选择。'],near:['最近优先','','优先攻击可命中范围内距离最近的目标。切换时保留行动与攻击冷却。'],strong:['最强优先','','优先攻击威胁值最高的目标。同级选最近，威胁排序为胖子、高管、跑尸、行尸。'],back:['返回','Esc','取消选址或返回上一级菜单。'],cancel:['拆除','Del','拆除己方建筑，不退还建造点。'],manual:['交互说明','','查看可点击的样例与快捷键。'],reset:['重置','','恢复初始选中状态和策略。']}
 function btn(k,active=false,cls=''){
- if(!k)return '<div class="slot empty"></div>'
- let [text,key]=act[k],pri=k==='near'||k==='strong'
- return '<button data-do="'+k+'" class="slot '+(pri?'priority ':'')+(active?'active ':'')+cls+'" '+(pri?'aria-pressed="'+active+'"':'')+'>'+icon(k)+text+(key?'<kbd>'+key+'</kbd>':'')+(active&&pri?'<span class="check">'+icon('check')+'</span>':'')+'</button>'
+ if(!k)return '<div class="slot empty" aria-hidden="true"></div>'
+ const [label,key]=act[k]
+ const text=k==='build'&&category?label+'<span class="path">'+category[0]+'</span>':label
+ const toggle=['near','strong','build'].includes(k)
+ return '<button data-do="'+k+'" class="slot '+(active?'active ':'')+cls+'" '+(toggle?'aria-pressed="'+active+'"':'')+'>'+icon(k)+text+(key?'<kbd>'+key+'</kbd>':'')+'</button>'
+}
+// Each entry uses the in-game sprite, construction cost and build duration.
+const categories=[
+ ['经济','coins','#ffda73',[
+  ['帐篷','tent','30 金 · 4 食物 · 1 电',14],
+  ['木屋','wooden-house','120 金 · 12 木 · 8 食物 · 3 电',24],
+  ['石屋','stone-house','300 金 · 5 木 · 10 石 · 16 食物 · 10 电',32],
+  ['仓库','warehouse','400 金 · 40 木 · 40 石 · 10 工人 · 8 电',50],
+  ['市场','market','400 金 · 30 木 · 40 石 · 8 工人 · 8 电',40],
+  ['银行','bank','1000 金 · 50 木 · 50 石 · 12 工人 · 20 电',40]
+ ]],
+ ['资源','pick','#b6e395',[
+  ['猎人小屋','hunters-hut','80 金 · 1 电',20],
+  ['水泵房','pump-house','80 金 · 1 电',20],
+  ['农场','farm','300 金 · 30 木 · 4 电',30],
+  ['高级农场','advanced-farm','1200 金 · 30 木 · 20 石 · 20 铁 · 30 电 · 20 油',40],
+  ['伐木场','logging-camp','300 金 · 4 工人 · 4 电',26],
+  ['采石场','quarry','300 金 · 30 木 · 4 工人 · 4 电',26],
+  ['高级采石场','advanced-quarry','1200 金 · 30 木 · 20 铁 · 6 工人 · 15 电 · 20 油',30],
+  ['油井','oil-well','1200 金 · 20 石 · 20 铁 · 10 工人 · 30 电',40]
+ ]],
+ ['电力','bolt','#ffcb68',[
+  ['输电塔','relay-tower','200 金 · 10 木 · 1 工人',10],
+  ['太阳能站','solar-power-station','300 金 · 20 木 · 4 工人',26],
+  ['高级太阳能站','advanced-solar-power-station','800 金 · 20 铁 · 6 工人',30],
+  ['发电厂','power-plant','800 金 · 50 木 · 30 石 · 8 工人',40]
+ ]],
+ ['科技','flask','#87d9f5',[
+  ['木工坊','wood-workshop','500 金 · 40 木 · 10 工人 · 10 电',60],
+  ['石工坊','stone-workshop','1000 金 · 40 木 · 40 石 · 20 工人 · 20 电',60],
+  ['铸造厂','steel-foundry','3000 金 · 30 木 · 50 石 · 50 铁 · 40 工人 · 50 电',60]
+ ]],
+ ['进攻','attack','#ff9976',[
+  ['兵营','barracks','450 金 · 20 木 · 20 石 · 8 工人 · 6 电',40],
+  ['工程中心','engineering-center','3000 金 · 40 石 · 40 铁 · 30 工人 · 50 电 · 20 油',40]
+ ]],
+ ['防御','hold','#a5c9ef',[
+  ['木墙','wood-wall','10 金 · 3 木',3],
+  ['木门','wooden-gate-1x3','30 金 · 9 木',15],
+  ['木哨塔','watchtower','50 金 · 10 木',15],
+  ['弩塔','defense-tower-v2','500 金 · 20 木 · 3 工人 · 3 电',30],
+  ['石墙','stone-wall-1x1','20 金 · 3 石',3],
+  ['石门','stone-gate-1x3','60 金 · 9 石',20],
+  ['石哨塔','stone-watchtower','100 金 · 10 石',20],
+  ['机枪塔','advanced-defense-tower-v2'],
+  ['木质陷阱','wooden-trap'],
+  ['铁质陷阱','iron-trap'],
+  ['瞭望塔','lookout-tower-v2'],
+  ['雷达塔','radar-tower']
+ ]]
+]
+let category=null,site=null
+const buildKeys='1234567890EF'
+const conceptArt={
+ 'advanced-defense-tower-v2':'../concept-art/advanced-defense-tower-v2.png',
+ 'wooden-trap':'wooden-trap.svg','iron-trap':'iron-trap.svg',
+ 'lookout-tower-v2':'../concept-art/lookout-tower-v2.png','radar-tower':'../concept-art/radar-tower.png'
+}
+function thumbnail(file){
+ const src=conceptArt[file]??'../../assets/buildings/'+file+'.png'
+ return '<span class="model '+file+'"><img alt="" draggable="false" src="'+src+'"></span>'
+}
+function constructionMenu(){
+ const items=category?category[3]:categories
+ const cells=items.map(([name,art,color],i)=>{
+  const key='<kbd>'+buildKeys[i]+'</kbd>'
+  if(!category)return '<button class="slot category" data-do="pick-'+i+'" style="--accent:'+color+'">'+icon(art)+name+key+'</button>'
+  return '<button class="slot site '+(site===items[i]?'active ':'')+(name.length>4?'long':'')+'" data-do="pick-'+i+'" aria-pressed="'+(site===items[i])+'">'+thumbnail(art)+name+key+'</button>'
+ })
+ return cells.join('')+btn().repeat(12-items.length)
+}
+function menuTip(i){
+ if(!category){
+  const [name,,,items]=categories[i]
+  return [name,buildKeys[i],items.map(b=>b[0]).join('、')]
+ }
+ const [name,art,cost,seconds]=category[3][i]
+ if(!cost)return [name,buildKeys[i],thumbnail(art)+'<div class="cost">概念预览<br>费用和工期待定</div>']
+ const prices=cost.split(' · ').map(price=>'<span>'+price+'</span>').join(' ')
+ return [name,buildKeys[i],thumbnail(art)+'<div class="cost">'+prices+'<br>工期 '+seconds+' 秒</div>']
+}
+// Preview data follows EconomyRules. Orders here only change the local queue.
+const facilities={
+ barracks:{name:'兵营',art:'barracks',hp:800,guard:400,action:'训练',products:[
+  ['游侠','ranger','120 金 · 2 木 · 1 工人',18],
+  ['士兵','soldier','240 金 · 2 铁 · 1 工人 · 1 食物',20],
+  ['狙击手','sniper','300 金 · 2 木 · 2 铁 · 1 工人 · 1 食物',22]
+ ]},
+ workshop:{name:'木工坊',art:'wood-workshop',hp:800,guard:200,action:'研究',products:[
+  ['农场','farm','400 金',50],['狙击手','sniper','700 金',50],
+  ['弩塔','defense-tower-v2','700 金',50],['市场','market','450 金',50],
+  ['石工坊','stone-workshop','500 金',50],['木屋','wooden-house','350 金',50]
+ ]}
+}
+for(const [key,f] of Object.entries(facilities)){
+ $('hits').insertAdjacentHTML('beforeend','<button class="facility" data-do="'+key+'" aria-label="'+f.name+'" title="'+f.name+'">'+thumbnail(f.art)+'</button>')
+}
+function resetFacilities(){
+ Object.assign(facilities.barracks,{started:false,jobs:[1,0,2,1],elapsed:12})
+ Object.assign(facilities.workshop,{started:false,jobs:[0,2],elapsed:18,done:new Set([1])})
+}
+function productArt(art){
+ return ['ranger','soldier','sniper'].includes(art)?'<span class="recruit '+art+'"></span>':thumbnail(art)
+}
+function jobState(f,i){
+ if(!f.done)return ''
+ if(f.done.has(i))return 'done'
+ if(f.jobs[0]===i)return 'current'
+ return f.jobs.includes(i)?'waiting':''
+}
+const jobLabels={done:'完成',current:'研究中',waiting:'排队'}
+const jobKeys='QWERAS'
+function productTip(f,i){
+ const [name,,cost,time]=f.products[i]
+ const state=jobState(f,i)
+ const note=jobLabels[state]||(f.jobs.length===5?'队列已满':'点击加入'+f.action+'队列')
+ return [f.action+' · '+name,jobKeys[i],cost+'<br>'+time+' 秒　·　'+note]
+}
+function productionCommands(f){
+ const buttons=f.products.map(([name,art],i)=>{
+  const state=jobState(f,i)
+  const badge=state?'<span class="badge">'+jobLabels[state]+'</span>':''
+  return '<button class="slot site product '+state+'" data-do="job-'+i+'" aria-disabled="'+!!(state||f.jobs.length===5)+'">'+productArt(art)+name+badge+'<kbd>'+jobKeys[i]+'</kbd></button>'
+ })
+ return buttons.join('')+btn().repeat(12-buttons.length)
+}
+function progress(f){
+ const job=f.products[f.jobs[0]]
+ if(!job)return row('<span class="small">队列空闲</span>','progress')+bar(0,'exp')
+ const pct=Math.floor(100*f.elapsed/job[3])
+ return row('<strong>'+(paused?'已暂停':f.action+'中')+'</strong>'+job[0]+'<span class="num">'+pct+'%</span><small>剩余 '+(job[3]-f.elapsed)+' 秒</small>','progress')+bar(pct,'exp')
+}
+function facilityInfo(f){
+ const meter=(sym,label,n,tint,style)=>'<div>'+row('<span>'+icon(sym,tint)+label+'</span><b class="num">'+n+' / '+n+'</b>','values')+bar(100,style)+'</div>'
+ const heading=row('<div class="title">'+f.name+'</div>'+row(icon('bolt')+'供电正常','job'),'name')
+ const identity='<div class="identity">'+heading+meter('hp','生命',f.hp,'mint','')+meter('armor','防线',f.guard,'','guard')+'</div>'
+ const title=row(icon(f.done?'flask':'people')+f.action+'队列<span class="num">'+f.jobs.length+' / 5</span><button data-do="undo" '+(!f.jobs.length?'disabled':'')+'>'+icon('cancel')+'取消末项</button>','queueTitle')
+ const cells=f.jobs.map((id,i)=>{
+  const [name,art]=f.products[id]
+  return '<div class="queueCell" title="'+name+'">'+productArt(art)+'<small>'+(i+1)+'</small></div>'
+ }).join('')+btn().repeat(5-f.jobs.length)
+ return '<div class="structure">'+thumbnail(f.art)+'</div>'+identity+'<div class="queue">'+title+'<div class="queueList">'+cells+'</div><div id="jobProgress">'+progress(f)+'</div></div>'
+}
+function changeQueue(f,k){
+ if(k==='undo'){
+  if(!f.jobs.length)return
+  f.jobs.pop()
+  if(!f.jobs.length)f.elapsed=0
+ }else{
+  const i=Number(k.slice(4))
+  if(!f.products[i]||jobState(f,i))return
+  if(f.jobs.length===5){toast('队列已满');return}
+  f.jobs.push(i)
+ }
+ render()
+}
+// Each sample starts its clock on first selection, then continues in the background.
+function advanceQueues(delta){
+ for(const f of Object.values(facilities)){
+  if(!f.started||!f.jobs.length)continue
+  f.elapsed+=delta
+  let completed=false
+  while(f.jobs.length&&f.elapsed>=f.products[f.jobs[0]][3]){
+   const job=f.jobs.shift()
+   f.elapsed-=f.products[job][3]
+   f.done?.add(job)
+   completed=true
+  }
+  if(!f.jobs.length)f.elapsed=0
+  if(f!==facilities[view])continue
+  if(completed)render()
+  else $('jobProgress').innerHTML=progress(f)
+ }
+}
+function roster(ids,current,priority){
+ const rank=i=>typeOrder.indexOf(all[i].type)
+ const sorted=ids.slice().sort((i,j)=>rank(i)-rank(j)||i-j)
+ const filters=typeOrder.map(t=>{
+  const count=ids.filter(i=>all[i].type===t).length
+  return count?'<button data-do="'+(view==='mix'?t+t:'mix')+'">'+data[t][0]+' <b>× '+count+'</b></button>':''
+ }).join('')
+ const head=row(icon('people')+'<b>已选 <span class="num">'+ids.length+'</span></b>'+filters+
+   '<span class="small">'+current+'　·　'+(priority?act[priority][0]:'策略混合')+'</span>','roster-head')
+ const cards=sorted.map(i=>{
+  const {type,hp}=all[i],max=data[type][3]
+  const label=data[type][0]+' #'+(i+1)+'　生命 '+hp+' / '+max
+  return '<button class="member" data-type="'+type+'" data-do="unit-'+i+'" title="'+label+'" aria-label="'+label+'">'+portrait(type)+'<span class="life"><i style="width:'+100*hp/max+'%"></i></span></button>'
+ }).join('')
+ return head+'<div class="roster">'+cards+'</div>'
 }
 function render(){
  $('tooltip').hidden=true;clearTimeout(tipTimer)
- $('field').classList.toggle('aim',['move','attack','tower','wall'].includes(mode))
- $('tabs').innerHTML=[['s','狙击手'],['mix','混编小队'],['a','士兵']].map(([v,n],i)=>'<button data-do="'+v+'" class="'+(view===v?'active':'')+'"><kbd>'+(i+1)+'</kbd>'+n+'</button>').join('')
- drawSelection()
- let ids=members(),n=ids.length,strong=ids.filter(i=>policy[i]==='strong').length
+ $('field').classList.toggle('aim',targeting())
+ $('tabs').innerHTML=groups.map(groupButton).join('')
+ const ids=members(),n=ids.length,strong=ids.filter(i=>policy[i]==='strong').length
+ drawSelection(ids)
  let priority=strong===n?'strong':strong===0?'near':''
  let status=ids.map(i=>orders[i]||'待命')
  const current=status.every(v=>v===status[0])?status[0]:'多种命令'
  const line='<div class="row status"><i></i>'+(view==='hq'?'受袭中':current)+'<strong>'+(canAim()?(priority?act[priority][0]:'策略混合'):'')+'</strong></div>'
  const type=isTower()?'t':view
+ const facility=facilities[view]
+ for(const button of document.querySelectorAll('.facility'))button.setAttribute('aria-pressed',button.dataset.do===view)
+ $('information').classList.toggle('production',!!facility)
  let info=''
- if(n>1){
-  const block=(v,type,num)=>'<button class="slot" data-do="'+v+'">'+portrait(type)+data[type][0]+'<b>× '+num+'</b></button>'
-  info='<div style="width:485px;display:flex;flex-direction:column">'+row('<div class="title">已选 '+n+' 名守军</div><div class="small">'+(view==='mix'?'点击兵种筛选':'点击头像查看单兵')+'</div>','name')+'<div class="filter">'+(view==='ss'?'':block(view==='mix'?'aa':'a','a',20))+(view==='aa'?'':block(view==='mix'?'ss':'s','s',5))+'</div></div><div class="attributes"><div class="row name"><b>选敌策略</b><span class="small">'+(priority?'全员一致':'混合')+'</span></div><div class="row name"><span>最近优先</span><b class="num">'+(n-strong)+'</b></div><div class="row name"><span>最强优先</span><b class="num">'+strong+'</b></div>'+line+'</div>'
+ $('information').classList.toggle('multiple',n>1)
+ if(facility){
+  info=facilityInfo(facility)
+ }else if(n>1){
+  info=roster(ids,current,priority)
  }else if(data[type]){
   let [name,job,h,max,x,cap,...stats]=data[type]
+  if(army())h=all[single].hp
   const meter=(label,iconName,a,b,cl,c)=>'<div>'+row('<span>'+icon(iconName,cl)+label+'</span><b class="num">'+a+' / '+b+'</b>','values')+bar(a/b*100,c)+'</div>'
   info=portrait(type)+'<div class="identity">'+row('<div class="title">'+name+'</div>'+row(icon(type==='t'?'tower':type==='hq'?'hq':'target')+job,'job'),'name')+meter('生命','hp',h,max,'mint','')+(cap?meter('经验','xp',x,cap,'gold','exp'):'<div class="small">己方建筑　·　已完工</div>')+'</div><div class="attributes">'+(type==='hq'?'<div class="red">基地遇袭，请尽快支援</div>':'<div class="stats">'+['伤害','射程','攻速','护甲','移速','噪音'].map((v,i)=>'<div class="stat">'+icon(['dmg','target','rate','armor','speed','noise'][i])+v+'<b class="num">'+stats[i]+'</b></div>').join('')+'</div>')+line+'</div>'
  }else info='<div style="display:flex;flex-direction:column;justify-content:center;gap:12px"><div class="title">未选中单位</div><div class="small">点击编队、左侧示例小队或防御塔查看可用命令。</div></div>'
  $('information').innerHTML=info
- let build=['build','tower','wall'].includes(mode)
- let keys=build?['wall','tower',null,null,null,null,null,'back']:[...(army()?['move','attack','stop','hold']:[null,null,null,null]),'build',null,null,isTower()?'cancel':null]
- $('commands').innerHTML=keys.map(k=>btn(k,k===mode,k==='cancel'?'forbid':'')).join('')+(build?'<div class="row small" style="grid-column:span 4;justify-content:center">围墙　5 点　　 防御塔　40 点　　 右键返回</div>':canAim()?btn('near',priority==='near')+btn('strong',priority==='strong'):Array(4).fill(btn(null)).join(''))
+ const build=building()
+ $('global').innerHTML=btn('build',build)+(build?btn('back')+btn().repeat(2):btn().repeat(4))
+ if(build){
+  $('commands').innerHTML=constructionMenu()
+  $('commands').setAttribute('aria-label',category?category[0]:'建造分类')
+  return
+ }
+ if(facility){
+  $('commands').innerHTML=productionCommands(facility)
+  $('commands').setAttribute('aria-label',facility.action+'选项')
+  return
+ }
+ $('commands').setAttribute('aria-label','命令面板')
+ const keys=Array(12).fill(null)
+ if(army())keys.splice(0,4,'move','attack','stop','hold')
+ if(canAim()){keys[8]='near';keys[9]='strong'}
+ if(isTower())keys[11]='cancel'
+ $('commands').innerHTML=keys.map(k=>btn(k,k===mode||k===priority,k==='cancel'?'forbid':'')).join('')
 }
 function showHelp(demo=false){
  clearTimeout(tipTimer);$('toast').hidden=true
  $('tooltip').hidden=true;$('layer').hidden=false
- $('manual').innerHTML='<button class="close" aria-label="关闭" data-do="close">'+icon('cancel')+'</button><h2>'+(demo?'拆除防御塔':'ZD　/　战场操作设计稿 01')+'</h2>'+(demo?'<p>实战中拆除已完工的防御塔不会返还建造点。本稿只预览确认步骤。</p><div class="row"><button class="slot" data-do="close">取消</button><button class="slot forbid" data-do="confirm">预览确认</button></div>':'<p>点选左侧示例小队的士兵、狙击手或围墙旁的防御塔，或用数字键切换示例编队。试试混编小队的两种选敌策略，再切回单兵查看设置是否保留。</p><div class="row"><button class="slot" data-do="s">1　狙击手</button><button class="slot" data-do="mix">2　混编小队</button><button class="slot" data-do="a">3　士兵</button><button class="slot" data-do="t">防御塔</button></div><p>按 M 或 A 后点击战场指定位置，S 停止，H 坚守。按 B 进入建造栏，2 选围墙，3 选防御塔。右键或 Esc 取消。</p><small>这是静态战场上的交互样稿。头像、数据、小地图与编队为示例。仅预览命令反馈和小地图定位框，不执行战斗、镜头移动、实际施工或联机。右上角回转箭头可重置。</small>')
+ $('manual').innerHTML='<button class="close" aria-label="关闭" data-do="close">'+icon('cancel')+'</button><h2>'+(demo?'拆除防御塔':'ZD　/　战场操作设计稿 04')+'</h2>'+(demo?'<p>实战中拆除已完工的防御塔不会返还建造点。本稿只预览确认步骤。</p><div class="row"><button class="slot" data-do="close">取消</button><button class="slot forbid" data-do="confirm">预览确认</button></div>':'<p>点选左侧示例小队的士兵、狙击手或围墙旁的防御塔，或用数字键切换示例编队。点击上方草地的兵营或木工坊可试排队，右侧按钮加入任务，中间取消末项。混编小队按兵种排列，点兵种名筛选，再点一次返回混编。点任意头像查看该成员的生命和命令。</p><div class="row"><button class="slot" data-do="s">1　狙击手</button><button class="slot" data-do="mix">2　混编小队</button><button class="slot" data-do="a">3　士兵</button><button class="slot" data-do="t">防御塔</button><button class="slot" data-do="barracks">兵营</button><button class="slot" data-do="workshop">木工坊</button></div><p>按空格或点击顶部按钮暂停、继续战场计时和生产队列。按 M 或 A 后点击战场指定位置，S 停止，H 坚守。按 B 打开或关闭建造，按键帽提示选择分类和建筑。防御页第三排用 9、0、E、F。例如 B → 5 → 1 选择兵营。点击战场预览，用中间的返回按钮、右键或 Esc 逐级返回。</p><small>这是静态战场上的交互样稿。当前天数和下次尸潮日期为示例，金钱每 30 秒结算一次。头像、数据、小地图与编队为示例。训练和研究使用示例计时，不扣资源、不生成单位。战斗、镜头移动、施工与联机仅作预览。右上角回转箭头可重置。</small>')
 }
 function run(k){
  $('tooltip').hidden=true;clearTimeout(tipTimer)
+ if(k==='pause'){setPaused(!paused);if(facilities[view])render();return}
+ if(facilities[k]){select(k);return}
+ if(facilities[view]&&(k==='undo'||k?.startsWith('job-'))){changeQueue(facilities[view],k);return}
  if(k?.startsWith('unit-')){const i=Number(k.slice(5));select(all[i].type,i);return}
  if(k==='manual'){showHelp();return}
  if(k==='close'||k==='confirm'){$('layer').hidden=true;if(k==='confirm')toast('已预览拆除确认，场景保持原样');return}
  if(k==='reset'){reset();return}
  if(k==='cancel'&&isTower()){showHelp(true);return}
  if(['s','a','mix','ss','aa','t','u','hq','none'].includes(k)){select(k);return}
- if(k==='back'){mode='';$('toast').hidden=true;$('reticle').hidden=true}
- else if(k==='near'||k==='strong'){
+ if(k==='build'||k==='back'||k?.startsWith('pick-')){
+  $('toast').hidden=true;$('reticle').hidden=true
+  if(k==='build'){
+   mode=building()?'':'build'
+   category=site=null
+  }else if(k==='back'){
+   if(site)site=null
+   else if(category)category=null
+   else mode=''
+  }else{
+   const index=Number(k.slice(5))
+   if(category){
+    site=category[3][index]
+    toast(site[0]+'　·　左键预览位置，右键取消')
+   }else category=categories[index]
+  }
+ }else if(k==='near'||k==='strong'){
   if(!canAim())return
   members().forEach(i=>policy[i]=k)
   toast((isTower()?'防御塔':members().length+' 名守军')+'　·　'+act[k][0])
  }else if(['hold','stop'].includes(k)&&army()){
   mode='';members().forEach(i=>orders[i]=k==='hold'?'坚守':'待命')
   $('reticle').hidden=true;toast(k==='hold'?'原地坚守':'已停止行动')
- }else if(['build','wall','tower'].includes(k)||(['move','attack'].includes(k)&&army())){
+ }else if(['move','attack'].includes(k)&&army()){
   mode=k
-  if(mode&&mode!=='build')toast(act[k][0]+'　·　左键指定位置，右键取消')
+  $('reticle').hidden=true;$('toast').hidden=true
+  toast(act[k][0]+'　·　左键指定位置，右键取消')
  }else return
  render()
 }
 function place(e){
  const rect=$('game').getBoundingClientRect(),x=(e.clientX-rect.left)*1600/rect.width,y=(e.clientY-rect.top)*900/rect.height
  const target=$('reticle')
- target.style.left=x+'px';target.style.top=y+'px';target.hidden=false;target.innerHTML=icon(mode==='attack'?'target':mode==='move'?'flag':mode)
- if(['wall','tower'].includes(mode)){toast('预览放置'+act[mode][0]+'　·　右键返回');return}
+ target.style.left=x+'px';target.style.top=y+'px';target.hidden=false;target.innerHTML=site?thumbnail(site[1]):icon(mode==='attack'?'target':'flag')
+ if(site){toast('预览放置'+site[0]+'　·　右键返回');return}
  members().forEach(i=>orders[i]=act[mode][0]);toast('已指定'+act[mode][0]+'目标')
  mode=''
  render()
 }
 document.addEventListener('click',e=>{
  if(e.target===$('layer')){run('close');return}
- if($('field').contains(e.target)&&['move','attack','wall','tower'].includes(mode)){place(e);return}
+ if($('field').contains(e.target)&&targeting()){place(e);return}
  let el=e.target.closest('[data-do]')
  if(el)run(el.dataset.do)
  else if($('field').contains(e.target))run(mode?'back':'none')
@@ -316,22 +719,36 @@ $('mini').onclick=e=>{
 }
 document.addEventListener('contextmenu',e=>{e.preventDefault();if(!$('layer').hidden)run('close');else if(mode)run('back');else if(army()&&$('field').contains(e.target)){mode='move';place(e);toast('已指定移动目标')}})
 document.addEventListener('keydown',e=>{
- if(e.ctrlKey||e.altKey||e.metaKey||e.repeat)return
+ if(e.ctrlKey||e.altKey||e.metaKey)return
  if(!$('layer').hidden){if(e.key==='Escape')run('close');return}
- let k=e.key.toLowerCase(),building=['build','wall','tower'].includes(mode)
+ if(e.code==='Space'||e.key===' '){
+  e.preventDefault()
+  if(!e.repeat)run('pause')
+  return
+ }
+ if(e.repeat)return
+ let k=e.key.toLowerCase()
  if(k==='escape')run(mode?'back':'none')
  else if(k==='?'||k==='/')run('manual')
- else if(k==='b')run(building?'back':'build')
- else if(building){if(k==='2'||k==='3')run(k==='2'?'wall':'tower')}
+ else if(k==='b')run('build')
+ else if(building()){
+  const choice=$('commands').querySelector('[data-do="pick-'+buildKeys.indexOf(k.toUpperCase())+'"]')
+  if(choice)run(choice.dataset.do)
+ }
+ else if(facilities[view]&&jobKeys.includes(k.toUpperCase()))run('job-'+jobKeys.indexOf(k.toUpperCase()))
  else run(({1:'s',2:'mix',3:'a',m:'move',a:'attack',s:'stop',h:'hold',delete:'cancel'})[k])
 })
 document.addEventListener('pointerover',e=>{
  const el=e.target.closest('[data-do]'),tip=$('tooltip')
- if(!el||!act[el.dataset.do]||!$('layer').hidden)return
+ if(!el||!$('layer').hidden)return
+ const action=el.dataset.do
+ const entry=action.startsWith('pick-')?menuTip(Number(action.slice(5))):
+  action.startsWith('job-')?productTip(facilities[view],Number(action.slice(4))):act[action]
+ if(!entry)return
  clearTimeout(tipTimer)
  tipTimer=setTimeout(()=>{
   if(!el.matches(':hover'))return
-  const [name,key,desc]=act[el.dataset.do]
+  const [name,key,desc]=entry
   tip.innerHTML='<b>'+name+(key?'　'+key:'')+'</b>'+desc
   const rect=el.getBoundingClientRect(),g=$('game').getBoundingClientRect(),scale=g.width/1600
   tip.hidden=false;tip.style.left=Math.max(12,Math.min(1280,(rect.left-g.left)/scale))+'px'
@@ -340,5 +757,10 @@ document.addEventListener('pointerover',e=>{
 })
 document.addEventListener('pointerout',e=>{if(e.target.closest('[data-do]')){clearTimeout(tipTimer);$('tooltip').hidden=true}})
 reset()
-if(['t','mix','a','ss','aa','hq'].includes(location.hash.slice(1)))select(location.hash.slice(1))
+function selectExample(){
+ const key=location.hash.slice(1)
+ if(['t','mix','a','ss','aa','hq','barracks','workshop'].includes(key))select(key)
+}
+addEventListener('hashchange',selectExample)
+selectExample()
 </script></html>

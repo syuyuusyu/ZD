@@ -8,7 +8,7 @@ using System.Threading.Tasks;
 // All callbacks run on the main thread. Only the host advances the simulation.
 public sealed partial class LanSession : IDisposable
 {
-    private const int Protocol = 0x5a44090e;
+    private const int Protocol = 0x5a440913;
     private const byte Hello = 1, Frame = 2, Command = 3, Result = 4, Applied = 5, Resync = 6, Roster = 7;
     private readonly List<TerrainChange> _changes = new();
     private TcpListener _listener;
@@ -33,20 +33,22 @@ public sealed partial class LanSession : IDisposable
     public event Action FrameApplied;
     public event Action<int, IWorldCommand, CommandResult> Confirmed;
 
-    private LanSession(bool host, UnitRules rules = null, bool economy = false)
+    private LanSession(bool host, UnitRules rules = null, bool economy = false,
+        HordeDifficulty difficulty = HordeDifficulty.Maximum)
     {
         IsHost = host;
         if (!host) return;
         World = new UnitWorld(Map, rules: rules);
-        if (economy) World.StartEconomy(cooperative: true);
+        if (economy) World.StartEconomy(cooperative: true, difficulty: difficulty);
         else World.StartCooperativeDefense();
         Map.Changed += _changes.Add;
         World.Resolved += OnResult;
     }
 
-    public static LanSession Host(int port, UnitRules rules = null, bool economy = false)
+    public static LanSession Host(int port, UnitRules rules = null, bool economy = false,
+        HordeDifficulty difficulty = HordeDifficulty.Maximum)
     {
-        var session = new LanSession(true, rules, economy);
+        var session = new LanSession(true, rules, economy, difficulty);
         session._listener = new TcpListener(IPAddress.Any, port);
         session._listener.Start(1);
         session.Port = ((IPEndPoint)session._listener.LocalEndpoint).Port;
@@ -190,6 +192,12 @@ public sealed partial class LanSession : IDisposable
             w.Write(World.Tick);
             Map.WriteTerrain(w, full ? null : _changes);
             World.WriteSnapshot(w);
+            // Normal steps reconstruct sight locally. Only full corrections need exploration history.
+            if (full)
+            {
+                w.Write(World.Fog != null);
+                if (World.Fog != null) w.Write(World.Fog.Pixels);
+            }
         });
         _changes.Clear();
     }
@@ -211,7 +219,15 @@ public sealed partial class LanSession : IDisposable
             return;
         }
         if (!Connected && !full) throw new InvalidDataException("缺少初始地图");
+        if (full) World.Fog?.InvalidateOccluders();
         World.ReadSnapshot(reader);
+        if (full && reader.ReadBoolean())
+        {
+            World.EnableFog();
+            var history = reader.ReadBytes(World.Fog.Pixels.Length);
+            if (history.Length != World.Fog.Pixels.Length) throw new InvalidDataException("探索记录不完整");
+            World.Fog.ApplyExploration(history);
+        }
         if (World.Tick != tick) throw new InvalidDataException("快照步号不一致");
         if (_resyncRequested && full) Corrections++;
         _resyncRequested = false;

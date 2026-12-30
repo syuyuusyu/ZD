@@ -4,12 +4,12 @@ using System.Collections.Generic;
 internal sealed class CityTheme : MapTheme
 {
     private const string Art = "res://assets/terrain/city/";
-    private const int Size = TestMap.Size;
     internal override string Title => "末日城市 · 折楼河湾";
     internal override string ViewLabels => "1 全景   2 连廊   3 商铺   4 车站   0 河湾";
 
     internal override TerrainLayer Build(MapLayout layout, MapProjection projection)
     {
+        int extent = layout.Extent;
         var surface = new ShaderMaterial { Shader = GD.Load<Shader>(Art + "terrain.gdshader") };
         var sites = layout.Sites;
         surface.SetShaderParameter("road", new Vector4(sites.RoadStart.X, sites.RoadStart.Y,
@@ -29,11 +29,11 @@ internal sealed class CityTheme : MapTheme
         foreach (var footprint in sites.Footprints) lots.Add(footprint.Center, footprint);
         layer.Details.Draw += () =>
         {
-            for (int row = 0; row < (projection.Isometric ? 2 * Size - 1 : Size); row++)
-            for (int x = 0; x < Size; x++)
+            for (int row = 0; row < (projection.Isometric ? 2 * extent - 1 : extent); row++)
+            for (int x = 0; x < extent; x++)
             {
                 int y = projection.Isometric ? row - x : row;
-                if ((uint)y >= Size) continue;
+                if ((uint)y >= extent) continue;
                 Vector2 feet = projection.ToWorld(new Vector2(x + 0.5f, y + 0.5f));
                 if (!lots.TryGetValue((x, y), out var area))
                 {
@@ -69,7 +69,8 @@ internal sealed class CityTheme : MapTheme
     // and continuous roof UVs. Only outward-facing edges receive a facade.
     private static void AddBlocks(Node2D details, MapLayout layout, MapProjection projection)
     {
-        bool Block(int x, int y) => (uint)x < Size && (uint)y < Size &&
+        int extent = layout.Extent;
+        bool Block(int x, int y) => (uint)x < extent && (uint)y < extent &&
             layout[x, y] == Terrain.Rock && !layout.Sites.IsBlocked(x, y);
         if (layout.ObstacleCount == layout.Sites.BlockedCount) return;
         var vertices = new List<Vector2>();
@@ -77,9 +78,9 @@ internal sealed class CityTheme : MapTheme
         var colors = new List<Color>();
         var indices = new List<int>();
         var random = new System.Random(layout.Seed ^ 0x43B1);
-        var lift = new float[Size + 1, Size + 1];
-        for (int y = 0; y <= Size; y++)
-        for (int x = 0; x <= Size; x++)
+        var lift = new float[extent + 1, extent + 1];
+        for (int y = 0; y <= extent; y++)
+        for (int x = 0; x <= extent; x++)
         {
             // Recede at the rear lip to leave the lane behind the block visible.
             float depth = !Block(x - 1, y - 1) ? 15 : !Block(x - 2, y - 2) ? 31 : 43;
@@ -131,8 +132,8 @@ internal sealed class CityTheme : MapTheme
             Quad();
         }
 
-        for (int row = 0; row < 2 * Size - 1; row++)
-        for (int x = Mathf.Max(0, row - Size + 1); x <= Mathf.Min(row, Size - 1); x++)
+        for (int row = 0; row < 2 * extent - 1; row++)
+        for (int x = Mathf.Max(0, row - extent + 1); x <= Mathf.Min(row, extent - 1); x++)
         {
             int y = row - x;
             if (!Block(x, y)) continue;

@@ -4,23 +4,31 @@ using System.Collections.Generic;
 // Buckets hold live units only. Updating these does not invalidate terrain routes.
 internal sealed class SpatialGrid
 {
-    private readonly List<Unit>[,] _cells = new List<Unit>[TestMap.Size, TestMap.Size];
+    private readonly int _extent;
+    private readonly List<Unit>[,] _cells;
     // Keep the same cell and insertion order for targeting, without inspecting the horde itself.
-    private readonly List<Unit>[,] _soldiers = new List<Unit>[TestMap.Size, TestMap.Size];
-    private readonly int[] _soldiersInRow = new int[TestMap.Size];
+    private readonly List<Unit>[,] _soldiers;
+    private readonly int[] _soldiersInRow;
 
     // Only map zombies with enhanced hearing need a wider search. Use coarse
     // buckets so long-range noise across mostly empty space stays cheap.
     // Each noise is processed in emission order, so listener order is irrelevant.
     private const int HearingBucketSize = 8;
-    private const int HearingBucketCount = (TestMap.Size + HearingBucketSize - 1) / HearingBucketSize;
+    private readonly int _hearingBucketCount;
     private readonly int _maxZombieHearingMultiplier;
     private HashSet<Unit>[,] _enhancedListeners;
     private int _enhancedListenerCount;
     public long Candidates { get; private set; }
 
-    public SpatialGrid(UnitRules rules = null) =>
+    public SpatialGrid(UnitRules rules = null, int extent = TestMap.Size)
+    {
+        _extent = extent;
+        _cells = new List<Unit>[extent, extent];
+        _soldiers = new List<Unit>[extent, extent];
+        _soldiersInRow = new int[extent];
+        _hearingBucketCount = (extent + HearingBucketSize - 1) / HearingBucketSize;
         _maxZombieHearingMultiplier = (rules ?? UnitRules.Default).MaxZombieHearingMultiplier;
+    }
 
     public void Add(Unit unit)
     {
@@ -30,7 +38,7 @@ internal sealed class SpatialGrid
         {
             if (!unit.Assailant && unit.Definition.HearingMultiplier > 1)
             {
-                _enhancedListeners ??= new HashSet<Unit>[HearingBucketCount, HearingBucketCount];
+                _enhancedListeners ??= new HashSet<Unit>[_hearingBucketCount, _hearingBucketCount];
                 (_enhancedListeners[p.X / HearingBucketSize, p.Y / HearingBucketSize] ??= new()).Add(unit);
                 _enhancedListenerCount++;
             }
@@ -57,14 +65,21 @@ internal sealed class SpatialGrid
         _soldiersInRow[p.Y]--;
     }
 
-    public bool Occupied(Vector2I cell) =>
-        TestMap.Contains(cell) && _cells[cell.X, cell.Y] is { Count: > 0 };
+    private bool InBounds(Vector2I cell) => (uint)cell.X < (uint)_extent && (uint)cell.Y < (uint)_extent;
 
-    public bool HasDefenderAt(Vector2I cell) =>
-        TestMap.Contains(cell) && _soldiers[cell.X, cell.Y] is { Count: > 0 };
+    public bool Occupied(Vector2I cell) => InBounds(cell) && _cells[cell.X, cell.Y] is { Count: > 0 };
+
+    public bool HasDefenderAt(Vector2I cell) => InBounds(cell) && _soldiers[cell.X, cell.Y] is { Count: > 0 };
 
     public IReadOnlyList<Unit> At(Vector2I cell) =>
         _cells[cell.X, cell.Y] ?? (IReadOnlyList<Unit>)System.Array.Empty<Unit>();
+
+    // Once the entire map joins the assault, no enhanced listeners remain.
+    internal void ClearEnhancedListeners()
+    {
+        _enhancedListeners = null;
+        _enhancedListenerCount = 0;
+    }
 
     public void QueryHearing(Vector2 position, float radius, List<Unit> results)
     {
@@ -98,15 +113,14 @@ internal sealed class SpatialGrid
         }
     }
 
-    private static (Vector2I Min, Vector2I Max) QueryBounds(Vector2 position, float radius) =>
+    private (Vector2I Min, Vector2I Max) QueryBounds(Vector2 position, float radius) =>
         (((Vector2I)(position - Vector2.One * radius)).Max(Vector2I.Zero),
-            ((Vector2I)(position + Vector2.One * radius)).Min(Vector2I.One * (TestMap.Size - 1)));
+            ((Vector2I)(position + Vector2.One * radius)).Min(Vector2I.One * (_extent - 1)));
 
     public void Query(Vector2 position, float radius, List<Unit> results, bool soldiersOnly = false)
     {
         results.Clear();
-        var min = ((Vector2I)(position - Vector2.One * radius)).Max(Vector2I.Zero);
-        var max = ((Vector2I)(position + Vector2.One * radius)).Min(Vector2I.One * (TestMap.Size - 1));
+        var (min, max) = QueryBounds(position, radius);
         var cells = soldiersOnly ? _soldiers : _cells;
         for (int y = min.Y; y <= max.Y; y++)
         {

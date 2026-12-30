@@ -1,6 +1,6 @@
 using Godot;
 
-internal sealed class WastelandTheme : MapTheme
+internal sealed class WastelandTheme(float cliffScale = 1f) : MapTheme
 {
     private const string Art = "res://assets/terrain/wasteland/";
     private enum Prop { None, Station, Factory, Tower, Fallen, Ship }
@@ -9,9 +9,9 @@ internal sealed class WastelandTheme : MapTheme
     internal override string ViewLabels => "1 全景   2 货轮   3 油站   4 厂房   0 河谷";
 
     // This theme uses a single sprite per footprint. Other themes can assemble several.
-    private static Prop[,] SelectProps(MapSites sites)
+    private static Prop[,] SelectProps(MapSites sites, int size)
     {
-        var props = new Prop[TestMap.Size, TestMap.Size];
+        var props = new Prop[size, size];
         foreach (var area in sites.Footprints)
         {
             var (x, y) = area.Center;
@@ -28,10 +28,10 @@ internal sealed class WastelandTheme : MapTheme
 
     internal override TerrainLayer Build(MapLayout layout, MapProjection projection)
     {
-        const int size = TestMap.Size;
+        int size = layout.Extent;
         int seed = layout.Seed;
         var sites = layout.Sites;
-        var props = SelectProps(sites);
+        var props = SelectProps(sites, size);
         var material = new ShaderMaterial { Shader = GD.Load<Shader>(Art + "terrain.gdshader") };
         material.SetShaderParameter("road", new Vector4(sites.RoadStart.X, sites.RoadStart.Y,
             sites.RoadEnd.X, sites.RoadEnd.Y) + Vector4.One * 0.5f);
@@ -39,6 +39,7 @@ internal sealed class WastelandTheme : MapTheme
             sites.LargeRoadside.X, sites.LargeRoadside.Y) + Vector4.One * 0.5f);
         material.SetShaderParameter("hull", new Vector2(sites.Waterfront.X + 0.5f, sites.Waterfront.Y + 0.5f));
         material.SetShaderParameter("along_x", sites.WaterfrontAlongX);
+        material.SetShaderParameter("cliff_scale", cliffScale);
         foreach (var name in new[] { "salt", "brine", "mesa", "cliff", "asphalt" })
             material.SetShaderParameter(name, GD.Load<Texture2D>(Art + name + ".png"));
 
@@ -53,45 +54,94 @@ internal sealed class WastelandTheme : MapTheme
         var factory = GD.Load<Texture2D>(Art + "factory.png");
         var ship = GD.Load<Texture2D>(Art + "freighter.png");
         var pylons = GD.Load<Texture2D>(Art + "pylons.png");
+        bool roadAlongX = sites.RoadStart.Y == sites.RoadEnd.Y;
+        float scale = projection.Isometric ? 1f : 0.72f;
+        void DrawProp(Node2D canvas, Vector2 feet, Prop prop)
+        {
+            switch (prop)
+            {
+                case Prop.Station:
+                    Landmark(canvas, station, feet, new Vector2(253, 225) * scale, 0.73f, !roadAlongX);
+                    break;
+                case Prop.Factory:
+                    Landmark(canvas, factory, feet, new Vector2(350, 304) * scale, 0.77f, roadAlongX);
+                    break;
+                case Prop.Ship:
+                    if (projection.Isometric)
+                        Landmark(canvas, ship, feet, new Vector2(495, 295), 0.66f, !sites.WaterfrontAlongX);
+                    else
+                    {
+                        // Align the painted keel to the long axis of the footprint.
+                        canvas.DrawSetTransform(feet, sites.WaterfrontAlongX ? -0.39f : Mathf.Pi / 2 - 0.39f);
+                        Landmark(canvas, ship, Vector2.Zero, new Vector2(470, 277), 0.66f, false);
+                        canvas.DrawSetTransform(Vector2.Zero);
+                    }
+                    break;
+                case Prop.Tower:
+                    Landmark(canvas, pylons, feet, new Vector2(144, 144), 0.90f, false, 0);
+                    break;
+                case Prop.Fallen:
+                    Landmark(canvas, pylons, feet, new Vector2(166, 166), 0.82f, !roadAlongX, 1);
+                    break;
+            }
+        }
+
+        bool solidDebris = sites.Wrecks != null;
+        if (solidDebris)
+        {
+            void AddProp((int X, int Y) cell)
+            {
+                var feet = projection.ToWorld(new Vector2(cell.X + 0.5f, cell.Y + 0.5f));
+                var prop = props[cell.X, cell.Y];
+                terrain.Landmarks.Add((feet, canvas => DrawProp(canvas, feet, prop)));
+            }
+            foreach (var area in sites.Footprints) AddProp(area.Center);
+            if (sites.VergeStart.X >= 0)
+            {
+                AddProp(sites.VergeStart);
+                AddProp(sites.VergeEnd);
+            }
+            foreach (var wreck in sites.Wrecks)
+            {
+                var area = wreck.Footprint;
+                var feet = projection.ToWorld(new Vector2(area.Left + area.Width * 0.5f, area.Top + area.Height * 0.5f));
+                bool alongX = area.Width == 2;
+                int sprite = (wreck.Container ? 2 : 0) + (alongX ? 1 : 0);
+                float width = wreck.Container ? 108 : 85;
+                terrain.Landmarks.Add((feet, canvas =>
+                {
+                    if (projection.Isometric) Blit(canvas, wrecks, sprite, feet, width, 0.66f);
+                    else
+                    {
+                        canvas.DrawSetTransform(feet, alongX ? -0.52f : -1.05f);
+                        Blit(canvas, wrecks, sprite, Vector2.Zero, width * 0.85f, 0.66f);
+                        canvas.DrawSetTransform(Vector2.Zero);
+                    }
+                }));
+            }
+            terrain.Landmarks.Sort(static (a, b) => a.Feet.Y.CompareTo(b.Feet.Y));
+        }
+
         details.Draw += () =>
         {
             var random = new System.Random(seed);
-            var ruins = PlaceWrecks(layout, new System.Random(seed ^ 357));
-            bool roadAlongX = sites.RoadStart.Y == sites.RoadEnd.Y;
-            float scale = projection.Isometric ? 1f : 0.72f;
+            var ruins = solidDebris || layout.BuildMargin > 0 ? null : PlaceWrecks(layout, new System.Random(seed ^ 357));
             // Back to front by projected foot Y, including overlaps across grid rows.
             for (int row = 0; row < 2 * size - 1; row++)
             for (int x = Mathf.Max(0, row - size + 1); x <= Mathf.Min(row, size - 1); x++)
             {
                 int y = row - x;
                 Vector2 feet = projection.ToWorld(new Vector2(x + 0.5f, y + 0.5f));
-                switch (props[x, y])
+                var prop = props[x, y];
+                if (prop != Prop.None)
                 {
-                    case Prop.Station:
-                        Landmark(details, station, feet, new Vector2(253, 225) * scale, 0.73f, !roadAlongX);
-                        continue;
-                    case Prop.Factory:
-                        Landmark(details, factory, feet, new Vector2(350, 304) * scale, 0.77f, roadAlongX);
-                        continue;
-                    case Prop.Ship:
-                        if (projection.Isometric)
-                            Landmark(details, ship, feet, new Vector2(495, 295), 0.66f, !sites.WaterfrontAlongX);
-                        else
-                        {
-                            // Align the hull's painted diagonal to the horizontal trial footprint.
-                            details.DrawSetTransform(feet, -0.39f);
-                            Landmark(details, ship, Vector2.Zero, new Vector2(470, 277), 0.66f, false);
-                            details.DrawSetTransform(Vector2.Zero);
-                        }
-                        continue;
-                    case Prop.Tower:
-                        Landmark(details, pylons, feet, new Vector2(144, 144), 0.90f, false, 0);
+                    if (!solidDebris) DrawProp(details, feet, prop);
+                    if (prop == Prop.Tower)
+                    {
                         var end = new Vector2(sites.VergeEnd.X + 0.5f, sites.VergeEnd.Y + 0.5f);
                         DrawCables(details, feet, projection.ToWorld(end), roadAlongX);
-                        continue;
-                    case Prop.Fallen:
-                        Landmark(details, pylons, feet, new Vector2(166, 166), 0.82f, !roadAlongX, 1);
-                        continue;
+                    }
+                    continue;
                 }
                 Terrain cell = layout[x, y];
                 if (cell == Terrain.Forest)
@@ -129,7 +179,7 @@ internal sealed class WastelandTheme : MapTheme
                     continue;
                 }
                 if (cell != Terrain.Grass && cell != Terrain.Dirt) continue;
-                if (ruins[x, y] != 0)
+                if (ruins != null && ruins[x, y] != 0)
                 {
                     int wreck = ruins[x, y] - 1;
                     Blit(details, wrecks, wreck, feet, wreck < 2 ? 85 : 108, 0.66f);
@@ -156,7 +206,7 @@ internal sealed class WastelandTheme : MapTheme
     // Place the first abandoned cargo stop in the preview area, then scatter more across the map.
     private static byte[,] PlaceWrecks(MapLayout layout, System.Random random)
     {
-        const int size = TestMap.Size;
+        int size = layout.Extent;
         var sites = layout.Sites;
         int count = layout.IsBuildingTrial ? 26 : 55;
         var ruins = new byte[size, size];

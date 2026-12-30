@@ -9,12 +9,16 @@ public sealed partial class UnitWorld
         if (!balance.Unlocked(tech)) return CommandResult.Locked;
         return tech switch
         {
-            Product.Cottages when !HasOperatingFacility(player, BuildingKind.Workshop) =>
+            Product.Cottages or Product.CrystalPalace or Product.LookoutTowers
+                when !HasOperatingFacility(player, BuildingKind.Workshop) =>
                 CommandResult.NeedWorkshop,
-            Product.StoneHouses or Product.PowerPlants when !HasOperatingFacility(player, BuildingKind.StoneWorkshop) =>
+            Product.StoneHouses or Product.PowerPlants or Product.ImmortalsAcademy or Product.VictoryMemorial
+                when !HasOperatingFacility(player, BuildingKind.StoneWorkshop) =>
                 CommandResult.NeedStoneWorkshop,
             Product.AdvancedMills or Product.AdvancedFarms or Product.AdvancedQuarries or Product.OilPlatforms
-                or Product.EngineeringCenters when !HasOperatingFacility(player, BuildingKind.Foundry) =>
+                or Product.EngineeringCenters or Product.SolarAirship or Product.AtlasConverter
+                or Product.RadarTowers
+                when !HasOperatingFacility(player, BuildingKind.Foundry) =>
                 CommandResult.NeedFoundry,
             _ => CommandResult.Success
         };
@@ -115,9 +119,14 @@ public sealed partial class UnitWorld
 
     // Charge upkeep against output, never against stock. Assign each operating
     // producer a share in ID order, independent of its local delivery tick.
-    public Harvest NetDelivery(Building source)
+    public Harvest NetDelivery(Building source) => NetDelivery(source, AtlasReady);
+
+    private Harvest NetDelivery(Building source, bool atlasReady)
     {
-        var batch = EffectiveHarvest(source);
+        Harvest Delivery(Building building) => building.Definition.Kind == BuildingKind.AtlasConverter
+            ? new Harvest(Oil: atlasReady ? EconomyRules.AtlasOil : 0) : EffectiveHarvest(building);
+
+        var batch = Delivery(source);
         if (batch.Wood == 0 && batch.Oil == 0) return batch;
         int player = source.OwnerId;
         bool wood = batch.Wood > 0;
@@ -128,9 +137,13 @@ public sealed partial class UnitWorld
         foreach (var building in _buildings.Values)
         {
             if (building.OwnerId != player || !Operating(building)) continue;
-            if (wood && building.Definition.Kind == BuildingKind.PowerPlant) demand += EconomyRules.PowerPlantWood;
-            if (building.Id >= source.Id || building.Definition.Kind != source.Definition.Kind) continue;
-            var earlier = EffectiveHarvest(building);
+            var kind = building.Definition.Kind;
+            if (wood && kind == BuildingKind.PowerPlant) demand += EconomyRules.PowerPlantWood;
+            if (!wood && kind == BuildingKind.VictoryMemorial) demand += EconomyRules.VictoryOilUpkeep;
+            if (building.Id >= source.Id) continue;
+            if (wood ? kind != BuildingKind.Sawmill : kind is not (BuildingKind.OilPlatform or BuildingKind.AtlasConverter))
+                continue;
+            var earlier = Delivery(building);
             demand -= wood ? earlier.Wood : earlier.Oil;
         }
         if (demand <= 0) return batch;

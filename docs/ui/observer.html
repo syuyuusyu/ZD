@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>观察者 · 指挥中心屋顶加装设计稿</title>
+<style>
+*{box-sizing:border-box}
+:root{--gold:#ffd578;--mint:#95e5c4;--line:#435c60;--dim:#adc1be;--ink:#0b161a}
+body{margin:0;color:#f5f2dd;background:#091417;font:16px/1.5 "PingFang SC","Microsoft YaHei",sans-serif;font-variant-numeric:tabular-nums}
+main{max-width:1520px;margin:auto;padding:0 4%}
+header,footer,.row,.actions{display:flex;align-items:center;justify-content:space-between;gap:14px}
+header{padding:25px 0 20px}
+header svg{width:68px;color:var(--gold)}
+h1,h2,p{margin:0}
+h1{font-size:36px;letter-spacing:4px;line-height:1.25}
+h2{font-size:21px}
+small,footer{font-size:14px;color:var(--dim)}
+small{letter-spacing:2px}
+header .row{gap:20px}
+header b{color:var(--gold);letter-spacing:2px}
+header p{text-align:right;color:var(--dim)}
+button{color:inherit;font:inherit;cursor:pointer;border:0;padding:0;background:none}
+button:focus-visible{outline:3px solid white;outline-offset:-4px}
+button:hover{filter:brightness(1.18)}
+section{display:grid;grid-template-columns:repeat(3,1fr);position:relative;border:1px solid var(--line);background:radial-gradient(ellipse at 50% 55%,#294346,#102026 83%);isolation:isolate}
+section:before{content:"";position:absolute;inset:0;z-index:-1;background:repeating-linear-gradient(26.565deg,#9fc8bf13 0 1px,transparent 1px 32px),repeating-linear-gradient(-26.565deg,#9fc8bf13 0 1px,transparent 1px 32px);mask-image:linear-gradient(transparent,#000 65%,transparent)}
+.stage{position:relative;padding:22px 0 20px;border-bottom:3px solid transparent}
+.stage+.stage{border-left:1px solid #98b9b429}
+.stage[aria-pressed=true]{background:linear-gradient(#ffc66209,#ffc66218);border-bottom-color:var(--gold)}
+.stage[aria-pressed=true] strong{color:var(--gold)}
+.stage:nth-child(3){background-color:#11afbf0b}
+.stage:nth-child(3)[aria-pressed=true]{border-bottom-color:var(--mint)}
+.stage:nth-child(3)[aria-pressed=true] strong{color:var(--mint)}
+.stage i{display:block;position:absolute;top:15px;left:18px;color:#96aba7;font:14px Menlo,monospace}
+.art{display:flex;align-items:end;justify-content:center;width:min(84%,43vh);aspect-ratio:0.88;margin:0 auto 14px;position:relative}
+.art:before{content:"";position:absolute;bottom:1%;width:103%;height:43%;background:#071114ad;clip-path:polygon(0 50%,50% 0,100% 50%,50% 100%)}
+img{width:100%;position:relative;filter:drop-shadow(0 7px 5px #040a0c80)}
+.stage:first-child img{width:98%;margin-bottom:1.45%}
+.stage:last-child img{width:98%}
+strong{font-size:20px;display:block;letter-spacing:1px}
+.stage span{color:var(--dim);font-size:14px}
+aside{display:grid;grid-template-columns:1fr 1.5fr 220px;margin-top:12px;padding:22px 24px;background:linear-gradient(120deg,#25393d,#15262a);border:1px solid var(--line);gap:28px;align-items:center;box-shadow:inset 0 2px #ffffff0f}
+.status{color:var(--mint);font-size:14px}
+#hp{margin:10px 0 7px;font-size:15px}
+.health{height:8px;background:repeating-linear-gradient(90deg,transparent 0 calc(10% - 2px),#142327a1 calc(10% - 2px) 10%),linear-gradient(#b0f7ba,#66c99e);box-shadow:0 0 0 2px var(--ink)}
+.info{padding-left:28px;border-left:1px solid var(--line)}
+.info p{margin-top:5px;color:var(--dim);font-size:15px}
+.info b{color:var(--gold)}
+.actions{flex-direction:column;gap:6px;text-align:center}
+.actions button{font-size:17px;font-weight:bold;padding:12px;width:100%;color:var(--gold);background:linear-gradient(#56492a,#302c20);border:1px solid #d2a452;box-shadow:inset 0 0 0 2px #1d211e}
+.actions #cancel{background:none;border:none;box-shadow:none;padding:0;font-size:14px;color:#ffd2b2}
+[hidden]{display:none}
+footer{padding:16px 0 24px;flex-wrap:wrap}
+a{color:var(--mint);text-underline-offset:4px}
+@media(min-width:961px) and (max-height:820px){
+ header{padding:12px 0}.stage{padding:14px 0 12px}
+ aside{padding:15px 20px}footer{padding:10px 0}
+}
+@media(max-width:960px){
+ aside{grid-template-columns:1fr 1.5fr;gap:18px}
+ .actions{grid-column:1/-1}.actions button{max-width:340px}
+ .stage span{font-size:13px}.stage i{font-size:11px;top:7px;left:8px}
+}
+@media(max-width:680px){
+ header{padding:16px 0}header svg{width:40px}header .row{gap:9px}h1{font-size:25px}header small,header p{font-size:11px;letter-spacing:0}
+ header b{letter-spacing:0}.stage{padding:22px 0 10px}.art{width:94%;margin-bottom:8px}
+ .stage strong{font-size:14px}.stage span{display:none}
+ aside{display:block;padding:16px}.info{border:0;border-top:1px solid var(--line);margin:18px 0 14px;padding:14px 0 0}
+ .info p,footer{font-size:13px}footer{gap:8px}
+}
+</style>
+<main>
+<header>
+ <div class="row">
+  <svg viewBox="0 0 72 72" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+   <path d="M19 39v12h34V39M30 51l-5 10h22l-5-10M15 62h42" stroke-width="3"/>
+   <path d="M6 11q30 9 60 0v27q-30 9-60 0Z" fill="#2c3931" stroke-width="3"/>
+   <path d="M16 14v26m10-24v26m10-26v26m10-26v26m10-28v26M6 24q30 9 60 0"/>
+   <circle cx="62" cy="7" r="3" stroke="none" fill="#ff7257"/>
+  </svg>
+  <div><small>ZD　/　奇观设计稿　02</small><h1>观察者</h1></div>
+ </div>
+ <p><b>指挥中心 · 屋顶加装</b><br>原址 4 × 4　无需另选地块</p>
+</header>
+<section aria-label="点击切换加装阶段">
+ <button class="stage"><i>01</i><div class="art"><img src="../../assets/buildings/headquarters.png" alt="原有红旗位于屋脊中央"></div><strong>指挥中心</strong><span>选中己方基地</span></button>
+ <button class="stage"><i>02</i><div class="art"><img src="../concept-art/observer-install-v1.png" alt="旗杆左移，屋顶装上支架与警示栏"></div><strong>安装中</strong><span>基座就位，指挥中心照常运作</span></button>
+ <button class="stage"><i>03</i><div class="art"><img src="../concept-art/observer-v2.png" alt="屋顶转台架起军绿色钢网雷达，右上角亮起红灯"></div><strong>观察者启用</strong><span>预警雷达上线，全队共享全图视野</span></button>
+</section>
+<aside aria-live="polite">
+ <div>
+  <div class="row"><h2>指挥中心</h2><span class="status" id="state"></span></div>
+  <div id="hp"></div><div class="health"></div>
+ </div>
+ <div class="info"><b id="label"></b><p id="detail"></p><p id="effect"></p></div>
+ <div class="actions"><button id="action"></button><button id="cancel" hidden>取消加装并退款</button></div>
+</aside>
+<footer><span>交互预览　·　点击上图切换阶段，或用下方按钮演示建造流程。</span><a href="../concept-art/observer-v1.md">查看建造规则与数值 ↗</a></footer>
+</main>
+<script>
+const stages = document.querySelectorAll('.stage');
+const byId = id => document.getElementById(id);
+const preview = [
+  ['运作中','奇观 · 观察者　/　预计 90 秒','7,000 金　100 木　100 石　150 铁','完工后生命增加 2,500，全队获得全图视野。','加装观察者'],
+  ['安装中','观察者　/　50%　剩余 45 秒','正在安装雷达天线。供电、税收与人口供给照常。','取消后退还建材，受当前库存上限限制。','预览完工'],
+  ['观测中','观察者　/　全图视野已开启','全队可实时查看地形、资源和感染者位置。','指挥中心生命上限增加 2,500，无额外维护费。','重新演示']
+];
+function show(index){
+  stages.forEach((button, i) => button.setAttribute('aria-pressed', i === index));
+  ['state','label','detail','effect','action'].forEach((id,i) => byId(id).textContent = preview[index][i]);
+  byId('hp').textContent = index === 2 ? '生命　7,500 / 7,500' : '生命　5,000 / 5,000';
+  byId('cancel').hidden = index !== 1;
+  byId('action').onclick = () => show((index + 1) % stages.length);
+}
+stages.forEach((button, i) => button.onclick = () => show(i));
+byId('cancel').onclick = () => show(0);
+show(0);
+</script>
+</html>

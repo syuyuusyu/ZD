@@ -54,7 +54,7 @@ public partial class DeveloperPanel : CanvasLayer
         AddChild(root);
         _panel = new PanelContainer
         {
-            Name = "DeveloperPanel", AnchorLeft = 1, AnchorRight = 1, AnchorTop = 0,
+            Name = "DeveloperPanel", AnchorLeft = 0.825f, AnchorRight = 0.825f, AnchorTop = 0,
             OffsetLeft = -322, OffsetRight = -14, OffsetTop = 108, OffsetBottom = 414,
             MouseFilter = Control.MouseFilterEnum.Stop
         };
@@ -78,7 +78,7 @@ public partial class DeveloperPanel : CanvasLayer
         _speedLabel.AddThemeColorOverride("font_color", White);
         _speedLabel.AddThemeFontSizeOverride("font_size", 12);
         header.AddChild(_speedLabel);
-        var collapse = Button("Fold", "收起 F1", () => SetExpanded(false));
+        var collapse = Button("Fold", "收起 Shift+F1", () => SetExpanded(false));
         collapse.CustomMinimumSize = new Vector2(56, 26); header.AddChild(collapse);
 
         var speeds = new HBoxContainer { Name = "SpeedControls" };
@@ -148,8 +148,8 @@ public partial class DeveloperPanel : CanvasLayer
         _notice.AddThemeColorOverride("font_color", Lime); _notice.AddThemeFontSizeOverride("font_size", 12); _body.AddChild(_notice);
 
         _toggle = Button("DeveloperToggle", "开发者面板", () => SetExpanded(true));
-        _toggle.AnchorLeft = 1; _toggle.AnchorRight = 1; _toggle.AnchorTop = 0;
-        _toggle.OffsetLeft = -322; _toggle.OffsetRight = -14; _toggle.OffsetTop = 108; _toggle.OffsetBottom = 144;
+        _toggle.AnchorLeft = 0.825f; _toggle.AnchorRight = 0.825f; _toggle.AnchorTop = 0;
+        _toggle.OffsetLeft = -322; _toggle.OffsetRight = -14; _toggle.OffsetTop = 86; _toggle.OffsetBottom = 122;
         _toggle.Visible = false; root.AddChild(_toggle);
         Sync(_speed, false, false, false);
     }
@@ -182,7 +182,7 @@ public partial class DeveloperPanel : CanvasLayer
     {
         string speed = _speed == 0 ? "暂停" : $"{_speed}×";
         string summary = _noticeSeconds > 0 ? _noticeMessage : _spawning ? "放置感染者 · 右键退出" : _summary;
-        _toggle.Text = $"{summary}    {speed}   ·   F1 展开";
+        _toggle.Text = $"{summary}    {speed}   ·   Shift+F1 展开";
     }
 
     public override void _Process(double delta)
@@ -220,8 +220,8 @@ public partial class DeveloperPanel : CanvasLayer
         RefreshFold();
     }
 
-    internal bool Contains(Vector2 screen) => (_panel.Visible && _panel.GetGlobalRect().HasPoint(screen)) ||
-        (_toggle.Visible && _toggle.GetGlobalRect().HasPoint(screen));
+    internal bool Contains(Vector2 screen) => Visible && ((_panel.Visible && _panel.GetGlobalRect().HasPoint(screen)) ||
+        (_toggle.Visible && _toggle.GetGlobalRect().HasPoint(screen)));
 
     private void SetExpanded(bool expanded)
     {

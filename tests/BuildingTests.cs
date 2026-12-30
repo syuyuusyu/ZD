@@ -291,7 +291,7 @@ public partial class BuildingTests : Node
         var soldier = game.World.Units.Values.First();
         Click(Screen(soldier.Position));
         Press(Key.B);
-        Click(new Vector2(size.X / 2 - 80, size.Y - 98));
+        Click(HudTests.Cell(size, 0));
         Click(Screen(new Vector2(68.5f, 60.5f)));
         Click(Screen(new Vector2(65.5f, 65.5f)), MouseButton.Right);
         game.World.Step();
@@ -309,7 +309,7 @@ public partial class BuildingTests : Node
             "Tower did not permit friendly passage during construction");
         Step(game.World, 30);
         Check(reserved.ProgressTicks > 0, "Tower construction stopped while friendly units occupied its footprint");
-        Press(Key.Tab);
+        Press(Key.F1);
         Press(Key.B);
         Press(Key.Key3);
         Click(Screen(new Vector2(62.5f, 68.5f)));
@@ -318,7 +318,7 @@ public partial class BuildingTests : Node
         game.World.Step();
         Check(game.World.Buildings.Values.Any(b => b.Definition.Kind == BuildingKind.Tower &&
             b.Origin == new Vector2I(62, 68)) && soldier.Destination.HasValue, "Top-down build or return to move");
-        Press(Key.Tab);
+        Press(Key.F1);
         camera.PanBy(new Vector2(0, 10000));
         var last = Screen(new Vector2(127.5f, 127.5f));
         Press(Key.B);

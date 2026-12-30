@@ -140,8 +140,8 @@ public sealed partial class UnitWorld
         // Include cells whose far edge touches the splash bounds exactly.
         int minX = Math.Max(0, Mathf.CeilToInt(center.X - radius) - 1);
         int minY = Math.Max(0, Mathf.CeilToInt(center.Y - radius) - 1);
-        int maxX = Math.Min(TestMap.Size - 1, Mathf.FloorToInt(center.X + radius));
-        int maxY = Math.Min(TestMap.Size - 1, Mathf.FloorToInt(center.Y + radius));
+        int maxX = Math.Min(_map.Extent - 1, Mathf.FloorToInt(center.X + radius));
+        int maxY = Math.Min(_map.Extent - 1, Mathf.FloorToInt(center.Y + radius));
         float rangeSquared = radius * radius;
         for (int y = minY; y <= maxY; y++)
         for (int x = minX; x <= maxX; x++)

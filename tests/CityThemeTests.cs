@@ -69,9 +69,24 @@ public partial class CityThemeTests : Node
             Check(Cells(city).SequenceEqual(wastelandCells), "Theme switching changed the uploaded terrain mask");
 
         preview._Input(new InputEventKey { Keycode = Key.T, Pressed = true });
-        Check(preview.GetChildren().OfType<TerrainLayer>().Single().Name == "Wasteland",
-            "A second T must return to wasteland");
+        var lastLights = preview.GetChildren().OfType<TerrainLayer>().Single();
+        Check(lastLights.Name == "LastLights" && ReferenceEquals(layout, preview.Layout),
+            "The second theme switch must keep the layout");
+        var nightMaterial = (ShaderMaterial)lastLights.Material;
+        Check(nightMaterial.GetShaderParameter("show_grid").AsBool() &&
+            nightMaterial.GetShaderParameter("motion_time").AsSingle() == 1.25f,
+            "Last Lights must retain grid visibility and animation time");
+        Check(camera.Projection.Isometric == false && camera.Zoom == Vector2.One * 0.83f &&
+            camera.GlobalPosition == position, "The last-lights theme changed the projection or camera");
+        if (wastelandCells != null)
+            Check(Cells(lastLights).SequenceEqual(wastelandCells),
+                "The last-lights theme changed the uploaded terrain mask");
         preview._Input(new InputEventKey { Keycode = Key.T, Pressed = true });
+        Check(preview.GetChildren().OfType<TerrainLayer>().Single().Name == "Wasteland",
+            "The third theme switch must return to wasteland");
+        preview._Input(new InputEventKey { Keycode = Key.T, Pressed = true });
+        Check(preview.GetChildren().OfType<TerrainLayer>().Single().Name == "City",
+            "The fourth theme switch must return to city");
         preview._Input(new InputEventKey { Keycode = Key.P, Pressed = true });
         Check(preview.GetChildren().OfType<TerrainLayer>().Single().Name == "City" && preview.Layout.Seed == seed,
             "P must return to the previous seed in the selected theme");
@@ -100,13 +115,29 @@ public partial class CityThemeTests : Node
         game._Input(new InputEventKey { Keycode = Key.T, Pressed = true });
         Check(ReferenceEquals(world, game.World) && terrain.GetChildren().OfType<TerrainLayer>().Single().Name == "City",
             $"T changed world or failed to select city theme for {choice}");
-        game._UnhandledInput(new InputEventKey { Keycode = Key.Tab, Pressed = true });
+        game._UnhandledInput(new InputEventKey { Keycode = Key.F1, Pressed = true });
         Check(ReferenceEquals(world, game.World) && terrain.GetChildren().OfType<TerrainLayer>().Single().Name == "City",
-            $"Tab changed world or removed city theme for {choice}");
+            $"F1 changed world or removed city theme for {choice}");
+        game._Input(new InputEventKey { Keycode = Key.T, Pressed = true });
+        Check(ReferenceEquals(world, game.World) &&
+            terrain.GetChildren().OfType<TerrainLayer>().Single().Name == "LastLights",
+            $"T failed to select the last-lights theme for {choice}");
+        game._UnhandledInput(new InputEventKey { Keycode = Key.F1, Pressed = true });
+        Check(terrain.GetChildren().OfType<TerrainLayer>().Single().Name == "LastLights",
+            $"F1 removed the last-lights theme for {choice}");
+        game._Input(new InputEventKey { Keycode = Key.T, Pressed = true });
+        Check(ReferenceEquals(world, game.World) &&
+            terrain.GetChildren().OfType<TerrainLayer>().Single().Name == "Wasteland",
+            $"T failed to cycle back to wasteland for {choice}");
         Check(state.SequenceEqual(world.SaveDeveloperState()), "Theme or projection changed trial state");
-        game._UnhandledInput(new InputEventKey { Keycode = Key.Tab, Pressed = true });
         var shots = OS.GetCmdlineUserArgs().FirstOrDefault(s => s.StartsWith("--trial-shots="));
-        if (shots != null) await CaptureTrial(game, economy, shots[14..]);
+        if (shots != null)
+        {
+            game._Input(new InputEventKey { Keycode = Key.T, Pressed = true });
+            if (OS.GetCmdlineUserArgs().Contains("--trial-theme=last-lights"))
+                game._Input(new InputEventKey { Keycode = Key.T, Pressed = true });
+            await CaptureTrial(game, economy, shots[14..]);
+        }
         game.Free();
     }
 
@@ -129,7 +160,7 @@ public partial class CityThemeTests : Node
             }
             for (int i = 0; i < 16; i++) game._Input(new InputEventKey { Keycode = Key.Period, Pressed = true });
             await Shot("patrol", new Vector2(51, 26), 1.45f);
-            game._UnhandledInput(new InputEventKey { Keycode = Key.Tab, Pressed = true });
+            game._UnhandledInput(new InputEventKey { Keycode = Key.F1, Pressed = true });
             await Shot("topdown", new Vector2(51, 21), 0.72f);
         }
         else

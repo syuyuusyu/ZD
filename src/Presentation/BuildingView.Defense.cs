@@ -165,6 +165,19 @@ public partial class BuildingView
         Glow(lamp + ray * 45, 11, new Color("ffc55864"));
     }
 
+    private void DrawReconTower(BuildingKind kind, Vector2[] c, int clock, bool active)
+    {
+        Vector2 center = At(c, 0.5f, 0.5f);
+        var sprite = SpriteFor(kind);
+        float side = _isometric ? 108 : 72;
+        var rect = new Rect2(center - new Vector2(side * 0.5f, side * 0.945f), Vector2.One * side);
+        DrawTextureRect(sprite, rect, false, active ? Colors.White : new Color("879292"));
+        if (!active || !AnimationsEnabled) return;
+        float pulse = 0.5f + 0.5f * Mathf.Sin(clock * 0.12f);
+        var lamp = rect.Position + new Vector2(side * (kind == BuildingKind.RadarTower ? 0.72f : 0.61f), side * 0.3f);
+        Glow(lamp, 4 + pulse * 5, new Color("73e5d8") with { A = 0.18f + pulse * 0.68f });
+    }
+
     private void DrawPennant(Vector2 pole, float phase)
     {
         Vector2 prev = pole + Vector2.Down;

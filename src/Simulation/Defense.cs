@@ -7,28 +7,9 @@ public readonly record struct ReadyCommand(int PlayerId, int Sequence, int Wave)
 
 public sealed partial class UnitWorld
 {
-    // Each front is made of complete 50-unit groups. Interleave the types across
-    // rows so every front gets the same mix, even when a blocked front resumes.
-    private readonly record struct WavePlan(int Size, int Executives, int Chubbies)
-    {
-        public UnitType TypeAt(int index)
-        {
-            // 17 and 50 are coprime, so every slot occurs exactly once per group.
-            int slot = index * 17 % 50;
-            if (slot < Executives) return UnitType.Executive;
-            if (slot < Executives + Chubbies) return UnitType.Chubby;
-            return UnitType.Runner;
-        }
-    }
-
-    private static readonly WavePlan[] Waves =
-    [
-        new(50, 0, 0), new(100, 5, 0), new(200, 5, 1),
-        new(500, 6, 1), new(1000, 8, 1)
-    ];
     private static readonly Vector2I[][] Fronts =
     [
-        [Vector2I.Up], [Vector2I.Right], [Vector2I.Down],
+        [Vector2I.Up], [Vector2I.Right], [Vector2I.Down], [Vector2I.Left],
         [Vector2I.Up, Vector2I.Down],
         [Vector2I.Up, Vector2I.Right, Vector2I.Down, Vector2I.Left]
     ];
@@ -48,15 +29,15 @@ public sealed partial class UnitWorld
     public int SecondBaseHealth => _buildings.TryGetValue(SecondBaseId, out var b) ? b.Health : 0;
     public int ReadyMask { get; private set; }
     public int Wave { get; private set; }
-    public int WaveSize => Wave == 0 ? 0 : Waves[Wave - 1].Size;
-    public int SecondsLeft => Phase == DefensePhase.Preparing && _waveTick > 0
-        ? (_waveTick - Tick + TicksPerSecond - 1) / TicksPerSecond : 0;
+    public int WaveTicksLeft => Phase == DefensePhase.Preparing && _waveTick > 0 ? _waveTick - Tick : 0;
+    public int SecondsLeft => (WaveTicksLeft + TicksPerSecond - 1) / TicksPerSecond;
     public int TotalSpawned { get; private set; }
+    internal int MobilizedCount { get; private set; }
 
     // Scenario setup is separate from the empty world used for tools and simulation tests.
     public void StartDefense(bool cooperative = false)
     {
-        var origin = new Vector2I(68, 60);
+        var origin = _map.RandomEconomy ? Vector2I.One * (_map.Extent / 2 - 2) : new Vector2I(68, 60);
         var second = new Vector2I(60, 60);
         bool Empty(Vector2I cell) =>
             CheckPlacement(1, BuildingKind.Headquarters, cell, out var occupants, out _, out _) == CommandResult.Success && occupants == null;
@@ -66,7 +47,7 @@ public sealed partial class UnitWorld
         if (cooperative) SecondBaseId = AddBase(2, second);
         _points[1] = _points[2] = 800;
         PrepareWave(40);
-        if (EconomyEnabled) _waveTick = 0; // Both players can finish their opening before wave one.
+        if (EconomyEnabled && !Survival) _waveTick = 0;
     }
 
     // Ten rows allow the same 2:6:2 formation for either army size.
@@ -131,7 +112,7 @@ public sealed partial class UnitWorld
         Wave++;
         ReadyMask = 0;
         Phase = DefensePhase.Preparing;
-        _waveTick = Tick + seconds * TicksPerSecond;
+        _waveTick = Survival ? ArrivalTick(Wave) : Tick + seconds * TicksPerSecond;
     }
 
     public void RequestWave()
@@ -151,25 +132,73 @@ public sealed partial class UnitWorld
     private void AdvanceWaves()
     {
         AssaultBlocked = false;
+        // Survivors keep attacking when the next scheduled wave arrives. Never
+        // overwrite a front whose previous quota is still waiting for free cells.
+        if (Survival && Phase == DefensePhase.Fighting && PendingSpawns == 0 &&
+            Wave < WaveCount && Tick >= ArrivalTick(Wave + 1)) PrepareWave(0);
         if (Phase == DefensePhase.Preparing && ((_waveTick > 0 && Tick >= _waveTick) || _startRequested))
         {
             _startRequested = false;
             ReadyMask = 0;
             Phase = DefensePhase.Fighting;
+            if (Survival && Wave == WaveCount) MobilizeSurvivors();
+            if (DoomAssault)
+                foreach (var site in _doomBuildings) site.NextRelease = site.Pending = 0;
             PendingSpawns = WaveSize;
-            Array.Fill(_pendingFronts, WaveSize / Fronts[Wave - 1].Length);
+            Array.Fill(_pendingFronts, WaveSize / Fronts[WaveDirection].Length);
         }
         if (PendingSpawns == 0) return;
-        var fronts = Fronts[Wave - 1];
+        var fronts = Fronts[WaveDirection];
+        var plan = CurrentPlan;
         for (int i = 0; i < fronts.Length; i++)
-            if (_pendingFronts[i] > 0) SpawnFront(fronts[i], ref _pendingFronts[i]);
-        AssaultBlocked = PendingSpawns > 0;
+        {
+            if (_pendingFronts[i] == 0) continue;
+            int before = _pendingFronts[i];
+            int batch = Survival ? Math.Min(50, before) : before;
+            SpawnFront(fronts[i], plan, plan.Size / fronts.Length, batch, ref _pendingFronts[i]);
+            if (before == _pendingFronts[i] || (!Survival && _pendingFronts[i] > 0)) AssaultBlocked = true;
+        }
     }
 
-    private void SpawnFront(Vector2I front, ref int count)
+    private void MobilizeSurvivors()
+    {
+        if (AssaultCount == ZombieCount) return;
+        _index.ClearEnhancedListeners();
+        foreach (var unit in _units.Values)
+        {
+            if (!unit.IsZombie || unit.Assailant) continue;
+            unit.Assailant = true;
+            // A random map has one HQ. Avoid scanning every building for each survivor.
+            unit.AssaultBaseId = SecondBaseId == 0 ? BaseId : unit.Definition.NeedsWidePath
+                ? NearestWideBase(unit.Position) : NearestBase((Vector2I)unit.Position);
+            unit.Investigation = unit.InvestigatedPoint = null;
+            unit.NextWanderTick = 0;
+            // Keep active attacks, vaults and retaliation intact. They resume the march on disengagement.
+            if (unit.State is ZombieState.Idle or ZombieState.Wander or ZombieState.Investigate)
+                unit.State = ZombieState.Assault;
+            MobilizedCount++;
+            AssaultCount++;
+        }
+    }
+
+    private void SpawnFront(Vector2I front, WavePlan plan, int quota, int batch, ref int count)
     {
         var start = new Vector2I(64, 64) + front * 26;
-        if (_map.BuildingTrial && front == Vector2I.Up)
+        int rows = 32, width = 20;
+        if (_map.RandomEconomy || Survival)
+        {
+            var area = _map.RandomEconomy ? _map.BuildArea : _map.BuildArea.Grow(-RandomMapGenerator.Margin);
+            var center = area.GetCenter();
+            bool horizontal = front.X != 0;
+            bool positive = front.X + front.Y > 0;
+            int edge = horizontal
+                ? (positive ? area.End.X : area.Position.X - 1)
+                : (positive ? area.End.Y : area.Position.Y - 1);
+            start = horizontal ? new Vector2I(edge, center.Y) : new Vector2I(center.X, edge);
+            rows = positive ? _map.Extent - edge : edge + 1;
+            width = Survival ? Math.Min(area.Size.X * 3 / 4, Math.Max(40, quota / 8)) : 40;
+        }
+        else if (_map.BuildingTrial && front == Vector2I.Up)
         {
             // The normal north front starts inside the trial's rear passage.
             var area = BuildingTestMap.DefenseArea;
@@ -177,16 +206,18 @@ public sealed partial class UnitWorld
         }
         var across = new Vector2I(-front.Y, front.X);
         // Spread arrivals over several rows. Skip blocked cells and sealed pockets of rock.
-        for (int depth = 0; depth < 32; depth++)
-        for (int offset = -10; offset < 10; offset++)
+        for (int depth = 0; depth < rows; depth++)
+        for (int column = 0; column < width; column++)
         {
+            int offset = _map.RandomEconomy || Survival ? (column % 2 == 0 ? column / 2 : -(column + 1) / 2) : column - width / 2;
             var cell = start + front * depth + across * offset;
-            if (!_map.IsWalkable(cell) || NearestBase(cell) == 0 || _index.Occupied(cell)) continue;
-            int index = WaveSize / Fronts[Wave - 1].Length - count;
-            SpawnZombie((Vector2)cell + Vector2.One / 2, true, Waves[Wave - 1].TypeAt(index));
+            if (!_map.IsWalkable(cell) || _index.Occupied(cell) || NearestBase(cell) == 0) continue;
+            int index = quota - count;
+            SpawnZombie((Vector2)cell + Vector2.One / 2, true, plan.TypeAt(index));
             TotalSpawned++;
             PendingSpawns--;
-            if (--count == 0) return;
+            count--;
+            if (--batch == 0) return;
         }
     }
 
@@ -194,9 +225,11 @@ public sealed partial class UnitWorld
     {
         if (BaseId == 0) return;
         if (BaseHealth <= 0 && SecondBaseHealth <= 0) Phase = DefensePhase.Defeat;
-        else if (Phase == DefensePhase.Fighting && PendingSpawns == 0 && AssaultCount == 0 && _acidShots.Count == 0)
+        else if (Survival && Tick >= SurvivalDays * DayTicks) Phase = DefensePhase.Victory;
+        else if (Phase == DefensePhase.Fighting && PendingSpawns == 0 && AssaultCount == 0 &&
+            _acidShots.Count == 0 && PendingDoomSpawns == 0)
         {
-            if (Wave == Waves.Length) Phase = DefensePhase.Victory;
+            if (Wave == WaveCount) Phase = DefensePhase.Victory;
             else PrepareWave(EconomyEnabled ? 60 : 15);
         }
     }
@@ -234,17 +267,16 @@ public sealed partial class UnitWorld
     private Vector2 AssaultStep(Unit unit)
     {
         var cell = (Vector2I)unit.Position;
-        if (!_buildings.TryGetValue(unit.AssaultBaseId, out var hq) || !AssaultField(hq).Reachable(cell))
+        if (_buildings.TryGetValue(unit.AssaultBaseId, out var hq) && AssaultField(hq).Next(cell) is Vector2I next)
+            return (Vector2)next + Vector2.One / 2;
+
+        unit.AssaultBaseId = NearestBase(cell);
+        if (!_buildings.TryGetValue(unit.AssaultBaseId, out hq))
         {
-            unit.AssaultBaseId = NearestBase(cell);
-            if (!_buildings.TryGetValue(unit.AssaultBaseId, out hq))
-            {
-                AssaultBlocked = true;
-                return unit.Position;
-            }
+            AssaultBlocked = true;
+            return unit.Position;
         }
-        var next = AssaultField(hq).Next(cell).Value;
-        return (Vector2)next + Vector2.One / 2;
+        return (Vector2)AssaultField(hq).Next(cell).Value + Vector2.One / 2;
     }
 
     private int NearestWideBase(Vector2 from)

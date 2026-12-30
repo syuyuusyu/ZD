@@ -6,7 +6,6 @@ public readonly record struct Harvest(int Wood = 0, int Stone = 0, int Iron = 0,
 
 public static class ResourceCollection
 {
-    private static readonly Rect2I MapBounds = new(0, 0, TestMap.Size, TestMap.Size);
     private sealed record Area(BuildingKind Kind, int Radius)
     {
         public int Size { get; } = EconomyRules.Building(Kind).Definition.Size;
@@ -56,17 +55,18 @@ public static class ResourceCollection
     }
 
     // Expand the footprint by the same number of cells on each side, including corners.
-    public static Rect2I Bounds(BuildingKind kind, Vector2I origin)
+    public static Rect2I Bounds(BuildingKind kind, Vector2I origin, int extent = TestMap.Size)
     {
         int slot = Slot(kind);
-        if (slot < 0 || !TestMap.Contains(origin)) return default;
+        var mapBounds = new Rect2I(0, 0, extent, extent);
+        if (slot < 0 || !mapBounds.HasPoint(origin)) return default;
         var area = Areas[slot];
         var square = new Rect2I(origin - Vector2I.One * area.Radius, Vector2I.One * area.Width);
-        return square.Intersection(MapBounds);
+        return square.Intersection(mapBounds);
     }
 
-    public static bool Contains(BuildingKind kind, Vector2I origin, Vector2I cell) =>
-        Bounds(kind, origin).HasPoint(cell);
+    public static bool Contains(BuildingKind kind, Vector2I origin, Vector2I cell, int extent = TestMap.Size) =>
+        Bounds(kind, origin, extent).HasPoint(cell);
 }
 
 public sealed partial class UnitWorld
@@ -76,7 +76,7 @@ public sealed partial class UnitWorld
     public int CollectorAt(BuildingKind kind, Vector2I cell)
     {
         int slot = ResourceCollection.Slot(kind);
-        return EconomyEnabled && _collectionClaims != null && slot >= 0 && TestMap.Contains(cell)
+        return EconomyEnabled && _collectionClaims != null && slot >= 0 && _map.InBounds(cell)
             ? _collectionClaims[slot, cell.X, cell.Y] : 0;
     }
 
@@ -84,7 +84,7 @@ public sealed partial class UnitWorld
     {
         // Exclude the farmhouse even in the preview, before it occupies the map.
         int size = EconomyRules.Building(BuildingKind.Farm).Definition.Size;
-        return ResourceCollection.Contains(BuildingKind.Farm, origin, cell) &&
+        return ResourceCollection.Contains(BuildingKind.Farm, origin, cell, _map.Extent) &&
             !new Rect2I(origin, Vector2I.One * size).HasPoint(cell) &&
             _map[cell] == Terrain.Grass && _map.BuildingAt(cell) == 0;
     }
@@ -104,11 +104,11 @@ public sealed partial class UnitWorld
     }
 
     public bool IsHunterSource(Vector2I origin, Vector2I cell) =>
-        cell != origin && ResourceCollection.Contains(BuildingKind.Hunter, origin, cell) && HunterFoodAt(cell) != 0;
+        cell != origin && ResourceCollection.Contains(BuildingKind.Hunter, origin, cell, _map.Extent) && HunterFoodAt(cell) != 0;
 
     private int HunterHarvest(Vector2I origin, ReadOnlySpan<Vector2I> covered = default)
     {
-        var bounds = ResourceCollection.Bounds(BuildingKind.Hunter, origin);
+        var bounds = ResourceCollection.Bounds(BuildingKind.Hunter, origin, _map.Extent);
         int food = 0;
         for (int y = bounds.Position.Y; y < bounds.End.Y; y++)
         for (int x = bounds.Position.X; x < bounds.End.X; x++)
@@ -125,7 +125,7 @@ public sealed partial class UnitWorld
     {
         if (!EconomyEnabled || _collectionClaims == null || size <= 0) return 0;
         var square = new Rect2I(origin, Vector2I.One * size)
-            .Intersection(new Rect2I(0, 0, TestMap.Size, TestMap.Size));
+            .Intersection(new Rect2I(0, 0, _map.Extent, _map.Extent));
         int count = site?.CellCount ?? square.Area;
         if (count <= 0) return 0;
         Span<Vector2I> cells = count <= 16 ? stackalloc Vector2I[count] : new Vector2I[count];
@@ -139,7 +139,7 @@ public sealed partial class UnitWorld
             if (id == 0) continue;
             var source = _buildings[id];
             // Round once per affected collector, including gates that cover multiple cells.
-            var bounds = ResourceCollection.Bounds(kind, source.Origin);
+            var bounds = ResourceCollection.Bounds(kind, source.Origin, _map.Extent);
             bool seen = false;
             for (int j = 0; j < i; j++)
                 if (bounds.HasPoint(cells[j])) { seen = true; break; }
@@ -189,7 +189,7 @@ public sealed partial class UnitWorld
     {
         if (kind == BuildingKind.Hunter) return new Harvest(Food: HunterHarvest(origin));
         if (kind == BuildingKind.OilPlatform) return OilHarvest(origin);
-        var bounds = ResourceCollection.Bounds(kind, origin);
+        var bounds = ResourceCollection.Bounds(kind, origin, _map.Extent);
         if (!bounds.HasArea()) return default;
         var footprint = new Rect2I(origin, Vector2I.One * EconomyRules.Building(kind).Definition.Size);
         int wood = 0, stone = 0, iron = 0, food = 0, gold = 0;
@@ -224,7 +224,7 @@ public sealed partial class UnitWorld
     {
         // The deposit is the footprint. It has no separate collection claim.
         int size = EconomyRules.Building(BuildingKind.OilPlatform).Definition.Size;
-        if (!TestMap.Contains(origin) || !TestMap.Contains(origin + Vector2I.One * (size - 1)))
+        if (!_map.InBounds(origin) || !_map.InBounds(origin + Vector2I.One * (size - 1)))
             return default;
         for (int y = origin.Y; y < origin.Y + size; y++)
         for (int x = origin.X; x < origin.X + size; x++)
@@ -254,7 +254,7 @@ public sealed partial class UnitWorld
 
         if (_collectionClaims != null)
         {
-            var bounds = ResourceCollection.Bounds(kind, origin);
+            var bounds = ResourceCollection.Bounds(kind, origin, _map.Extent);
             for (int y = bounds.Position.Y; y < bounds.End.Y; y++)
             for (int x = bounds.Position.X; x < bounds.End.X; x++)
                 if (_collectionClaims[slot, x, y] != 0) return CommandResult.CollectionOverlap;
@@ -269,7 +269,7 @@ public sealed partial class UnitWorld
     {
         bool IsResource(Vector2I cell)
         {
-            if (!TestMap.Contains(cell)) return false;
+            if (!_map.InBounds(cell)) return false;
             return kind switch
             {
                 BuildingKind.Fisher => _map[cell] == Terrain.Water,
@@ -290,10 +290,10 @@ public sealed partial class UnitWorld
     {
         int slot = ResourceCollection.Slot(building.Definition.Kind);
         if (slot < 0) return;
-        if (reserve) _collectionClaims ??= new int[ResourceCollection.Count, TestMap.Size, TestMap.Size];
+        if (reserve) _collectionClaims ??= new int[ResourceCollection.Count, _map.Extent, _map.Extent];
         if (_collectionClaims == null) return;
 
-        var bounds = ResourceCollection.Bounds(building.Definition.Kind, building.Origin);
+        var bounds = ResourceCollection.Bounds(building.Definition.Kind, building.Origin, _map.Extent);
         for (int y = bounds.Position.Y; y < bounds.End.Y; y++)
         for (int x = bounds.Position.X; x < bounds.End.X; x++)
         {

@@ -22,6 +22,7 @@ public partial class BuildingMapTests : Node
             ChooseMap(game, "满资源试摆");
             CheckTerrainLayer(game);
             var world = game.World;
+            Check(world.Fog == null, "A test map started with fog");
             var buildingView = game.GetNode<BuildingView>("Buildings");
             foreach (var kind in Enum.GetValues<BuildingKind>())
             {
@@ -137,6 +138,7 @@ public partial class BuildingMapTests : Node
             ChooseMap(game, "建筑测试地图");
             CheckTerrainLayer(game);
             var world = game.World;
+            Check(world.Fog == null, "A test map started with fog");
             var opening = world.Economy(1);
             GD.Print($"ZD_CAMP_START gold={opening.Gold} wood={opening.Wood} free={world.FreeBuild} instant={world.InstantProduction}");
             _ = UnitWorld.LoadDeveloperState(world.SaveDeveloperState(), out var map, buildingTrial: true);
@@ -228,11 +230,11 @@ public partial class BuildingMapTests : Node
               material.GetShaderParameter("isometric").AsBool(),
             "Building trials must use the 128-square terrain mask in isometric view");
 
-        game._UnhandledInput(new InputEventKey { Keycode = Key.Tab, Pressed = true });
+        game._UnhandledInput(new InputEventKey { Keycode = Key.F1, Pressed = true });
         layer = terrain.GetChildren().OfType<TerrainLayer>().Single();
         Check(layer.Material is ShaderMaterial topDown && !topDown.GetShaderParameter("isometric").AsBool(),
             "Terrain must switch to top-down projection with the map");
-        game._UnhandledInput(new InputEventKey { Keycode = Key.Tab, Pressed = true });
+        game._UnhandledInput(new InputEventKey { Keycode = Key.F1, Pressed = true });
         layer = terrain.GetChildren().OfType<TerrainLayer>().Single();
         Check(layer.Material is ShaderMaterial restored && restored.GetShaderParameter("isometric").AsBool() &&
               terrain.GetChildren().OfType<Polygon2D>().Count() == 1,
@@ -255,10 +257,10 @@ public partial class BuildingMapTests : Node
         game._Input(new InputEventKey { Keycode = Key.Period, Pressed = true });
         Check(world.Tick == tick + 1 && AtTick(Water()) && AtTick(Foliage()),
             "A single simulation step should advance water and tree animation once");
-        game._UnhandledInput(new InputEventKey { Keycode = Key.Tab, Pressed = true });
+        game._UnhandledInput(new InputEventKey { Keycode = Key.F1, Pressed = true });
         Check(!Water().GetShaderParameter("isometric").AsBool() && AtTick(Water()) && AtTick(Foliage()),
             "Water and tree animation phase should be preserved in top-down projection");
-        game._UnhandledInput(new InputEventKey { Keycode = Key.Tab, Pressed = true });
+        game._UnhandledInput(new InputEventKey { Keycode = Key.F1, Pressed = true });
     }
 
     private static void Advance(UnitWorld world, int ticks)

@@ -7,6 +7,8 @@ public partial class TerrainLayer : Polygon2D
     private ShaderMaterial _surface;
     private ShaderMaterial _detailMaterial;
     internal Node2D Details { get; private set; }
+    // Built once per projection. UnitView interleaves these with sorted actor feet.
+    internal readonly System.Collections.Generic.List<(Vector2 Feet, System.Action<Node2D> Draw)> Landmarks = new();
 
     internal void SetTime(float seconds)
     {
@@ -23,7 +25,7 @@ public partial class TerrainLayer : Polygon2D
     internal static TerrainLayer Create(MapLayout layout, MapProjection projection, string name,
         ShaderMaterial material, ShaderMaterial detailMaterial = null)
     {
-        const int size = TestMap.Size;
+        int size = layout.Extent;
         var data = new byte[size * size * 4];
         bool hasGrass = false;
         bool hasRock = false;
@@ -49,6 +51,12 @@ public partial class TerrainLayer : Polygon2D
         material.SetShaderParameter("isometric", projection.Isometric);
         material.SetShaderParameter("has_grass", hasGrass);
         material.SetShaderParameter("has_rock", hasRock);
+        if (layout.DoomTown is { } town)
+        {
+            var center = town.Area.GetCenter();
+            material.SetShaderParameter("town_bounds", new Vector4(center.X, center.Y, town.Area.Size.X / 2f, town.Area.Size.Y / 2f));
+            material.SetShaderParameter("town_paving", GD.Load<Texture2D>("res://assets/terrain/city/asphalt.png"));
+        }
 
         Vector2 right = projection.ToWorld(Vector2.Right * size);
         Vector2 left = projection.ToWorld(Vector2.Down * size);
@@ -66,6 +74,28 @@ public partial class TerrainLayer : Polygon2D
                 TextureFilter = CanvasItem.TextureFilterEnum.LinearWithMipmaps
             }
         };
+        if (layout.BuildMargin > 0)
+        {
+            float near = layout.BuildMargin, far = size - near;
+            var a = projection.ToWorld(new(near, near));
+            var b = projection.ToWorld(new(far, near));
+            var c = projection.ToWorld(new(far, far));
+            var d = projection.ToWorld(new(near, far));
+            var edge = new Node2D();
+            edge.Draw += () =>
+            {
+                void Strip(Vector2 start, Vector2 end, Vector2 outerStart, Vector2 outerEnd)
+                {
+                    edge.DrawColoredPolygon([start, end, outerEnd, outerStart], new Color("180e0a55"));
+                    edge.DrawDashedLine(start, end, new Color("ffca7fca"), 3, 18);
+                }
+                Strip(a, b, Vector2.Zero, right);
+                Strip(b, c, right, right + left);
+                Strip(c, d, right + left, left);
+                Strip(d, a, left, Vector2.Zero);
+            };
+            terrain.AddChild(edge);
+        }
         terrain.AddChild(terrain.Details);
         return terrain;
     }

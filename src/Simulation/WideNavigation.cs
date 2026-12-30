@@ -38,8 +38,8 @@ public sealed partial class UnitWorld
     private static Vector2I WideMax(Vector2 point) =>
         new(Mathf.CeilToInt(point.X), Mathf.CeilToInt(point.Y));
 
-    private static bool WideInBounds(Vector2 p) =>
-        p.X >= 1 && p.Y >= 1 && p.X <= TestMap.Size - 1 && p.Y <= TestMap.Size - 1;
+    private bool WideInBounds(Vector2 p) =>
+        p.X >= 1 && p.Y >= 1 && p.X <= _map.Extent - 1 && p.Y <= _map.Extent - 1;
 
     internal bool CanStandWide(Vector2 position)
     {
@@ -54,9 +54,9 @@ public sealed partial class UnitWorld
 
     private bool WideUnitOverlaps(Vector2I cell)
     {
-        if (!TestMap.Contains(cell)) return false;
+        if (!_map.InBounds(cell)) return false;
         var min = (cell - Vector2I.One).Max(Vector2I.Zero);
-        var max = (cell + Vector2I.One).Min(Vector2I.One * (TestMap.Size - 1));
+        var max = (cell + Vector2I.One).Min(Vector2I.One * (_map.Extent - 1));
         for (int y = min.Y; y <= max.Y; y++)
         for (int x = min.X; x <= max.X; x++)
         {
@@ -256,15 +256,14 @@ public sealed partial class UnitWorld
 
     private sealed class WideNavigation(TestMap map, GridNavigation grid, bool terrainOnly)
     {
-        private const int Count = TestMap.Size * TestMap.Size;
         private const int Capacity = 16;
         private static readonly Vector2I[] Directions =
         [
             Vector2I.Up, Vector2I.Right, Vector2I.Down, Vector2I.Left,
             new(1, -1), new(1, 1), new(-1, 1), new(-1, -1)
         ];
-        private readonly int[] _costs = new int[Count];
-        private readonly int[] _regions = new int[Count];
+        private readonly int[] _costs = new int[map.Extent * map.Extent];
+        private readonly int[] _regions = new int[map.Extent * map.Extent];
         private readonly Queue<int> _flood = new();
         private readonly WideFlow[] _slots = new WideFlow[Capacity];
         private readonly Dictionary<(WideGoal Goal, int Region), WideFlow> _fields = new();
@@ -280,13 +279,14 @@ public sealed partial class UnitWorld
             Refresh();
             var min = (Vector2I)from;
             var max = WideMax(from);
-            int region = Region(GridNavigation.CellIndex(min));
+            int extent = map.Extent;
+            int region = Region(GridNavigation.CellIndex(min, extent));
             if (region == 0) return false;
             var field = Field(goal, region);
             int entry = 0;
             for (int y = min.Y; y <= max.Y; y++)
             for (int x = min.X; x <= max.X; x++)
-                entry = Math.Max(entry, _costs[y * TestMap.Size + x]);
+                entry = Math.Max(entry, _costs[y * extent + x]);
             float best = float.PositiveInfinity;
             // A valid center can reach every corner of its current fractional
             // cell. Include the partial leg so units finish crossing each edge.
@@ -294,7 +294,7 @@ public sealed partial class UnitWorld
             for (int x = min.X; x <= max.X; x++)
             {
                 var vertex = new Vector2I(x, y);
-                int index = GridNavigation.CellIndex(vertex);
+                int index = GridNavigation.CellIndex(vertex, extent);
                 int cost = field.CostTo(index);
                 if (cost == int.MaxValue) continue;
                 float dx = Math.Abs(from.X - x);
@@ -302,7 +302,7 @@ public sealed partial class UnitWorld
                 float total = cost + Math.Abs(dx - dy) * entry + Math.Min(dx, dy) * DiagonalCost(entry);
                 if (total >= best) continue;
                 best = total;
-                next = (Vector2)(from == (Vector2)vertex ? GridNavigation.IndexCell(field.Next[index]) : vertex);
+                next = (Vector2)(from == (Vector2)vertex ? GridNavigation.IndexCell(field.Next[index], extent) : vertex);
             }
             if (float.IsPositiveInfinity(best)) return false;
             distance = Mathf.CeilToInt(best);
@@ -320,8 +320,9 @@ public sealed partial class UnitWorld
             _slot = 0;
             Array.Clear(_regions);
             Array.Fill(_costs, int.MaxValue);
-            for (int y = 1; y < TestMap.Size; y++)
-            for (int x = 1; x < TestMap.Size; x++)
+            int extent = map.Extent;
+            for (int y = 1; y < extent; y++)
+            for (int x = 1; x < extent; x++)
             {
                 int cost = 0;
                 for (int dy = -1; dy <= 0; dy++)
@@ -330,7 +331,7 @@ public sealed partial class UnitWorld
                     var cell = new Vector2I(x + dx, y + dy);
                     cost = Math.Max(cost, terrainOnly ? map.TerrainCost(cell) : map.Cost(cell));
                 }
-                _costs[y * TestMap.Size + x] = cost;
+                _costs[y * extent + x] = cost;
             }
         }
 
@@ -341,14 +342,15 @@ public sealed partial class UnitWorld
             int region = start + 1;
             _regions[start] = region;
             _flood.Enqueue(start);
+            int extent = map.Extent;
             while (_flood.TryDequeue(out int current))
             {
-                var vertex = GridNavigation.IndexCell(current);
+                var vertex = GridNavigation.IndexCell(current, extent);
                 for (int i = 0; i < 4; i++)
                 {
                     var next = vertex + Directions[i];
-                    if (!TestMap.Contains(next)) continue;
-                    int index = GridNavigation.CellIndex(next);
+                    if (!map.InBounds(next)) continue;
+                    int index = GridNavigation.CellIndex(next, extent);
                     if (_costs[index] == int.MaxValue || _regions[index] != 0) continue;
                     _regions[index] = region;
                     _flood.Enqueue(index);
@@ -361,26 +363,27 @@ public sealed partial class UnitWorld
         {
             var key = (goal, region);
             if (_fields.TryGetValue(key, out var flow)) return flow;
-            flow = _slots[_slot] ??= new(_costs);
+            flow = _slots[_slot] ??= new(map, _costs);
             if (_fields.Count == Capacity) _fields.Remove(flow.Key);
             _slot = (_slot + 1) % Capacity;
             flow.Reset(key);
             _fields.Add(key, flow);
+            int extent = map.Extent;
             if (!goal.Attack)
             {
                 if (terrainOnly)
                 {
-                    int index = GridNavigation.CellIndex((Vector2I)goal.Origin);
+                    int index = GridNavigation.CellIndex((Vector2I)goal.Origin, extent);
                     if (_regions[index] == region) flow.Seed(index);
                 }
                 else
                 {
                     int nearest = -1;
                     float distance = float.PositiveInfinity;
-                    for (int i = 0; i < Count; i++)
+                    for (int i = 0; i < _regions.Length; i++)
                     {
                         if (_regions[i] != region) continue;
-                        float candidate = ((Vector2)GridNavigation.IndexCell(i)).DistanceSquaredTo(goal.Origin);
+                        float candidate = ((Vector2)GridNavigation.IndexCell(i, extent)).DistanceSquaredTo(goal.Origin);
                         if (candidate >= distance) continue;
                         (nearest, distance) = (i, candidate);
                     }
@@ -389,15 +392,15 @@ public sealed partial class UnitWorld
                 return flow;
             }
 
-            var extent = goal.GateAxis.Abs();
-            int minX = Math.Max(1, Mathf.CeilToInt(goal.Origin.X - extent.X - goal.Reach));
-            int minY = Math.Max(1, Mathf.CeilToInt(goal.Origin.Y - extent.Y - goal.Reach));
-            int maxX = Math.Min(TestMap.Size - 1, Mathf.FloorToInt(goal.Origin.X + extent.X + goal.Size + goal.Reach));
-            int maxY = Math.Min(TestMap.Size - 1, Mathf.FloorToInt(goal.Origin.Y + extent.Y + goal.Size + goal.Reach));
+            var gateExtent = goal.GateAxis.Abs();
+            int minX = Math.Max(1, Mathf.CeilToInt(goal.Origin.X - gateExtent.X - goal.Reach));
+            int minY = Math.Max(1, Mathf.CeilToInt(goal.Origin.Y - gateExtent.Y - goal.Reach));
+            int maxX = Math.Min(extent - 1, Mathf.FloorToInt(goal.Origin.X + gateExtent.X + goal.Size + goal.Reach));
+            int maxY = Math.Min(extent - 1, Mathf.FloorToInt(goal.Origin.Y + gateExtent.Y + goal.Size + goal.Reach));
             for (int y = minY; y <= maxY; y++)
             for (int x = minX; x <= maxX; x++)
             {
-                int index = y * TestMap.Size + x;
+                int index = y * extent + x;
                 if (_regions[index] != region) continue;
                 var from = new Vector2(x, y);
                 var point = goal.ClosestPoint(from);
@@ -409,12 +412,12 @@ public sealed partial class UnitWorld
             return flow;
         }
 
-        private sealed class WideFlow(int[] entryCosts)
+        private sealed class WideFlow(TestMap map, int[] entryCosts)
         {
-            private readonly int[] _distance = new int[Count];
-            private readonly bool[] _settled = new bool[Count];
+            private readonly int[] _distance = new int[entryCosts.Length];
+            private readonly bool[] _settled = new bool[entryCosts.Length];
             private readonly PriorityQueue<int, long> _frontier = new();
-            public readonly int[] Next = new int[Count];
+            public readonly int[] Next = new int[entryCosts.Length];
             public (WideGoal Goal, int Region) Key { get; private set; }
 
             public void Reset((WideGoal Goal, int Region) key)
@@ -436,23 +439,25 @@ public sealed partial class UnitWorld
             // Heap priority fixes equal-cost ordering independently of lookup order.
             public int CostTo(int goal)
             {
+                int count = _distance.Length;
+                int extent = map.Extent;
                 while (!_settled[goal] && _frontier.TryDequeue(out int index, out long priority))
                 {
-                    if (priority / Count != _distance[index]) continue;
+                    if (priority != (long)_distance[index] * count + index) continue;
                     _settled[index] = true;
-                    var from = GridNavigation.IndexCell(index);
+                    var from = GridNavigation.IndexCell(index, extent);
                     foreach (var direction in Directions)
                     {
                         var end = from + direction;
-                        if (!TestMap.Contains(end)) continue;
-                        int next = GridNavigation.CellIndex(end);
+                        if (!map.InBounds(end)) continue;
+                        int next = GridNavigation.CellIndex(end, extent);
                         if (entryCosts[next] == int.MaxValue || _settled[next]) continue;
                         int edge = Math.Max(entryCosts[index], entryCosts[next]);
                         bool diagonal = direction.X != 0 && direction.Y != 0;
                         if (diagonal)
                         {
                             edge = Math.Max(edge, Math.Max(entryCosts[index + direction.X],
-                                entryCosts[index + direction.Y * TestMap.Size]));
+                                entryCosts[index + direction.Y * extent]));
                             if (edge == int.MaxValue) continue;
                             edge = DiagonalCost(edge);
                         }
@@ -460,7 +465,7 @@ public sealed partial class UnitWorld
                         if (cost >= _distance[next]) continue;
                         _distance[next] = cost;
                         Next[next] = index;
-                        _frontier.Enqueue(next, (long)cost * Count + next);
+                        _frontier.Enqueue(next, (long)cost * count + next);
                     }
                 }
                 return _distance[goal];

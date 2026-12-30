@@ -48,6 +48,11 @@ public partial class BuildingView
     private void DrawAnimatedSprite(Building b, Texture2D sprite, Rect2 rect, bool detail, int clock)
     {
         var kind = b.Definition.Kind;
+        if (kind == BuildingKind.Headquarters && (b.HasObserver || b.Jobs.Contains(Product.Observer)))
+        {
+            DrawObserverRoof(b, sprite, rect, detail, clock);
+            return;
+        }
         if (kind is BuildingKind.Mill or BuildingKind.AdvancedMill)
         {
             int period = Motions[kind].Period;
@@ -125,7 +130,8 @@ public partial class BuildingView
         float angle = phase * Mathf.Tau;
         if (motion.Flag != null && kind != BuildingKind.Barracks)
         {
-            Vector2 mast = At(corners, 0.5f, 0.33f);
+            bool observer = kind == BuildingKind.Headquarters && (b.HasObserver || b.Jobs.Contains(Product.Observer));
+            Vector2 mast = At(corners, observer ? 0.3f : 0.5f, 0.33f);
             float width = 8 + 4 * b.Definition.Size;
             _quad[0] = mast;
             _quad[3] = mast + Vector2.Down * 7;
@@ -189,6 +195,13 @@ public partial class BuildingView
         else Region(sprite, new Rect2(0, bottom, size.X, size.Y - bottom), tint);
         Region(sprite, new Rect2(0, 0, left, bottom), tint);
         Region(sprite, new Rect2(pole, 0, size.X - pole, bottom), tint);
+        DrawPennant(sprite, left, pole, bottom, angle, tint, detail);
+        DrawSetTransform(Vector2.Zero);
+    }
+
+    private void DrawPennant(Texture2D sprite, float left, float pole, float bottom, float angle, Color tint, bool detail)
+    {
+        Vector2 size = sprite.GetSize();
         int bands = detail ? 8 : 4;
         Vector2 previous = new(pole, 0);
         for (int i = 1; i <= bands; i++)
@@ -204,7 +217,6 @@ public partial class BuildingView
             DrawColoredPolygon(_quad, tint, _uv, sprite);
             previous = next;
         }
-        DrawSetTransform(Vector2.Zero);
     }
 
     private void Region(Texture2D texture, Rect2 source, Color tint) =>

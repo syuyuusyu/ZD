@@ -6,13 +6,15 @@ public partial class UnitView : Node2D
     internal enum DetailMode { Normal, Placeholder, Animated }
     internal DetailMode Detail { get; set; } = DetailMode.Normal;
     internal bool InterpolateMovement { get; set; } = true;
+    internal bool ShowAllHealth { get; set; }
+    internal TerrainLayer TerrainLayer { get; set; }
     internal int VisibleCount { get; private set; }
     internal double DrawMs { get; private set; }
 
     private readonly Color _outline = new("112f41");
     private readonly Color _helmet = new("4ca3eb"), _highlight = new("aadfff");
     private readonly Color _selected = new("d2ff66");
-    private readonly Color _ambientShadow = new(1, 1, 1, 0.48f), _footShadow = new(0, 0, 0, 0.62f);
+    private readonly Color _ambientShadow = new(1, 1, 1, 0.76f), _footShadow = new(0, 0, 0, 0.72f);
     private readonly GradientTexture2D _shadow = new()
     {
         Width = 64, Height = 64, Fill = GradientTexture2D.FillEnum.Radial,
@@ -24,71 +26,85 @@ public partial class UnitView : Node2D
     private UnitOrders _orders;
     private Vector2 _target;
     private float _pulse;
+    private Node2D _orderMarker;
     private bool _accepted;
     private UnitOrderKind _targetKind;
     private readonly List<Effect> _effects = new();
-    // A burst of damage rings must not use up all slots for death animations.
-    private const int FallTicks = 24;
-    private readonly Queue<(int Tick, int Id, Vector2 Position, Pose Pose)> _fallen = new();
     private readonly Color _zCoat = new("746749"), _zDark = new("454b35");
     private readonly Color _flash = new("ffe7a0"), _hurt = new("ff7054");
     private readonly Color _flame = new("ff8b35"), _rocket = new("d2b36b");
     private readonly Color _burning = new("ff552b"), _veteran = new("f4d46a");
     private readonly Color _acid = new("b6ec55"), _acidDark = new("385d43"), _acidGlow = new("e0ff83");
-    private readonly Color _behemothMark = new("ffd08a"), _giantMark = new("69e0c4");
+    private readonly Color _behemothMark = new("ffc385"), _giantMark = new("ff9666");
     private readonly Vector2[] _acidRadiusPolygon = new Vector2[24];
     private readonly Vector2[] _acidRadiusOutline = new Vector2[25];
-    private readonly Vector2[] _sweepPolygon = new Vector2[20];
     private readonly Texture2D _atlas = GD.Load<Texture2D>("res://assets/units/combat-eight.png");
     private readonly Texture2D _motion = GD.Load<Texture2D>("res://assets/units/combat-motion.png");
     private readonly Texture2D _stride = GD.Load<Texture2D>("res://assets/units/combat-stride.png");
     private readonly List<(Unit Unit, Vector2 Feet)> _actors = new();
     private readonly Dictionary<int, Pose> _poses = new();
+    internal UnitType KnownType(int id) => _poses.TryGetValue(id, out var pose) ? pose.Type : default;
+    private int _lastObservedId;
     private struct Pose
     {
         public UnitType Type;
         public Vector2 Direction;
         public UnitArt.Facing Facing;
         public UnitArt.Gait Gait;
-        public int FireTick, HurtUntil;
+        public int FireTick, HurtTick;
+        public Vector2 Impact;
         public bool Punch, FastFire;
     }
 
     public int LocalPlayer { get; set; }
     private ulong _snapshotFrame;
 
-    private sealed class Effect(CombatEvent data, WeaponDefinition weapon, float duration)
-    {
-        public readonly CombatEvent Data = data;
-        public readonly WeaponDefinition Weapon = weapon;
-        public readonly float Duration = duration;
-        public UnitType Shooter;
-    }
+    private readonly record struct Effect(CombatEvent Data, WeaponDefinition Weapon, float Duration, UnitType Shooter, float Height);
 
     // Called after each simulation step, including when several steps occur in one frame.
-    public void CaptureEvents(BuildingView buildings = null)
+    public void CaptureEvents(BuildingView buildings = null, BattleAudio audio = null)
     {
         _snapshotFrame = Engine.GetPhysicsFrames();
         // Accumulate even when fast-forward or catch-up skips a draw. Only
         // track actors in the previous view, using the current snapshot.
+        if (audio?.Muted == true) audio = null;
+        audio?.BeginSteps(_camera);
         foreach (var (actor, _) in _actors)
         {
             if (!_world.Units.TryGetValue(actor.Id, out var unit) || !_poses.TryGetValue(actor.Id, out var pose)) continue;
-            pose.Gait.Sample(unit, _world.Tick, 1);
+            if (unit.IsZombie && _world.Fog?.IsVisible((Vector2I)unit.Position) == false) continue;
+            if (audio == null) pose.Gait.Sample(unit, _world.Tick, 1);
+            else
+            {
+                int foot = pose.Gait.Advance(unit, _world.Tick);
+                if (foot != 0) audio.OfferStep(pose.Type, _camera.Projection.ToWorld(unit.Position), foot);
+            }
             _poses[actor.Id] = pose;
         }
-        while (_fallen.TryPeek(out var body) && _world.Tick - body.Tick >= FallTicks)
-            _fallen.Dequeue();
-        for (int i = _effects.Count - 1; i >= 0; i--)
-            if (_world.Tick - _effects[i].Data.Tick >= _effects[i].Duration * UnitWorld.TicksPerSecond)
-                _effects.RemoveAt(i);
+        audio?.PlaySteps(_world.Tick);
+        ExpireBodies(_infectedBodies, InfectedBodyTicks);
+        ExpireBodies(_guardBodies, GuardBodyTicks);
+        int kept = 0;
+        for (int i = 0; i < _effects.Count; i++)
+        {
+            var effect = _effects[i];
+            if (_world.Tick - effect.Data.Tick >= effect.Duration * UnitWorld.TicksPerSecond) continue;
+            if (kept != i) _effects[kept] = effect;
+            kept++;
+        }
+        _effects.RemoveRange(kept, _effects.Count - kept);
         foreach (var e in _world.Events)
         {
+            if (_world.Fog is { } fog && (!fog.IsVisible((Vector2I)e.From) || !fog.IsVisible((Vector2I)e.To)))
+            {
+                if (e.Kind == CombatEventKind.Death) _poses.Remove(e.TargetId);
+                continue;
+            }
             if (e.Kind == CombatEventKind.Noise && (e.Sequence & 7) != 0) continue;
             float duration = e.Kind switch
             {
-                CombatEventKind.Shot => 0.18f,
-                CombatEventKind.Damage => 0.28f,
+                CombatEventKind.Shot => 0.20f,
+                CombatEventKind.Damage => 0.20f,
                 CombatEventKind.Death => 0.75f,
                 CombatEventKind.Noise => 0.45f,
                 CombatEventKind.AcidLaunch => 0.22f,
@@ -99,15 +115,18 @@ public partial class UnitView : Node2D
             // Bound presentation work during simultaneous combat.
             WeaponDefinition weapon = null;
             UnitType shooter = default;
-            // A killing shot can clear TargetId before the frame is drawn.
-            if (e.Kind == CombatEventKind.Shot && _world.Units.TryGetValue(e.SourceId, out var source))
+            // Ordinary infected emit only Damage. Splash and burn ticks must not
+            // restart a swing or turn the attacker toward a secondary victim.
+            if (e.Kind is CombatEventKind.Shot or CombatEventKind.Sweep or CombatEventKind.AcidLaunch or CombatEventKind.Damage &&
+                _world.Units.TryGetValue(e.SourceId, out var source) &&
+                (e.Kind != CombatEventKind.Damage || source.IsZombie && source.Weapon.Shape == AttackShape.Single))
             {
                 weapon = source.Weapon;
                 shooter = source.Definition.Type;
                 _poses.TryGetValue(e.SourceId, out var pose);
                 pose.Type = source.Definition.Type;
                 pose.Direction = e.To - e.From;
-                pose.FastFire = weapon.AttackTicks < 8;
+                pose.FastFire = weapon.AttackTicks - weapon.WindupTicks < 6 || weapon.AttackTicks < 8;
                 pose.FireTick = e.Tick;
                 pose.Punch = source.MeleeMode;
                 _poses[e.SourceId] = pose;
@@ -116,19 +135,22 @@ public partial class UnitView : Node2D
                 buildings?.CaptureTowerShot(e);
             else if (e.Kind == CombatEventKind.Sweep)
                 weapon = _world.Rules.For((UnitType)e.Amount).Weapon;
-            else if (e.Kind == CombatEventKind.Damage && _poses.TryGetValue(e.TargetId, out var hurt))
+            if (e.Kind == CombatEventKind.Damage && _poses.TryGetValue(e.TargetId, out var hurt))
             {
-                hurt.HurtUntil = e.Tick + 2;
+                hurt.HurtTick = e.Tick;
+                hurt.Impact = e.To - e.From;
                 _poses[e.TargetId] = hurt;
             }
             else if (e.Kind == CombatEventKind.Death && _poses.Remove(e.TargetId, out var fallen))
             {
-                if (_fallen.Count == 512) _fallen.Dequeue();
-                _fallen.Enqueue((e.Tick, e.TargetId, e.From, fallen));
+                Fall(e, fallen);
                 continue;
             }
             if (duration > 0 && _effects.Count < 512)
-                _effects.Add(new Effect(e, weapon, duration) { Shooter = shooter });
+            {
+                float height = _poses.TryGetValue(e.TargetId, out var victim) ? 11 * UnitArt.Scale(victim.Type) : 11;
+                _effects.Add(new Effect(e, weapon, duration, shooter, height));
+            }
         }
         // Developer removals can bypass combat events.
         if (_poses.Count > _world.Units.Count + 64)
@@ -141,15 +163,48 @@ public partial class UnitView : Node2D
     {
         if (_world != null) _world.CommandResolved -= OnMove;
         _effects.Clear();
-        _fallen.Clear();
+        _infectedBodies.Clear();
+        _guardBodies.Clear();
         _poses.Clear();
+        // Death events carry a position but no unit type. Retain the skin even
+        // for actors that die outside the camera or before the first draw.
+        _lastObservedId = 0;
+        _poses.EnsureCapacity(world.Units.Count);
+        foreach (var unit in world.Units.Values)
+        {
+            _poses[unit.Id] = new Pose { Type = unit.Definition.Type };
+            _lastObservedId = Mathf.Max(_lastObservedId, unit.Id);
+        }
         _actors.Clear();
         TextureFilter = TextureFilterEnum.LinearWithMipmaps;
         _pulse = 0;
+        _orderMarker?.QueueRedraw();
         _world = world;
         _camera = camera;
         _orders = orders;
         world.CommandResolved += OnMove;
+    }
+
+    public override void _Ready()
+    {
+        // An order into the unknown still needs feedback above the fog.
+        _orderMarker = new Node2D { ZIndex = 21 };
+        AddChild(_orderMarker);
+        _orderMarker.Draw += DrawOrderMarker;
+    }
+
+    private void DrawOrderMarker()
+    {
+        if (_pulse <= 0) return;
+        var pos = _camera.Projection.ToWorld(_target);
+        Color color = !_accepted ? new Color("ff784d") : OrderColor(_targetKind);
+        _orderMarker.DrawArc(pos, 9 + _pulse * 26, 0, Mathf.Tau, 32, color, 2.5f, true);
+        if (_accepted) _orderMarker.DrawCircle(pos, 4, color);
+        else
+        {
+            _orderMarker.DrawLine(pos - Vector2.One * 6, pos + Vector2.One * 6, color, 3);
+            _orderMarker.DrawLine(pos - new Vector2(6, -6), pos + new Vector2(6, -6), color, 3);
+        }
     }
 
     private void OnMove(MoveCommand command, bool accepted)
@@ -167,14 +222,18 @@ public partial class UnitView : Node2D
         return Feet(unit, projection, fraction);
     }
 
-    private static Vector2 Feet(Unit unit, MapProjection projection, float fraction)
+    internal static Vector2 Feet(Unit unit, MapProjection projection, float fraction)
     {
         return projection.ToWorld(unit.PreviousPosition.Lerp(unit.Position, fraction));
     }
 
     public override void _Process(double delta)
     {
-        _pulse -= (float)delta;
+        if (_pulse > 0)
+        {
+            _pulse -= (float)delta;
+            _orderMarker?.QueueRedraw();
+        }
         QueueRedraw();
     }
 
@@ -197,22 +256,10 @@ public partial class UnitView : Node2D
         // Hold both the feet and the gait while paused or waiting for a snapshot.
         float fraction = !InterpolateMovement || _snapshotFrame != Engine.GetPhysicsFrames()
             ? 1 : (float)Engine.GetPhysicsInterpolationFraction();
+        _orders.DisplayFraction = fraction;
         var viewport = VisibleArea();
         var visible = viewport.Grow(80);
         bool dense = Detail == DetailMode.Normal && _world.Units.Count > 600 && _camera.Zoom.X < 1.1f;
-        if (_pulse > 0)
-        {
-            var pos = projection.ToWorld(_target);
-            Color color = !_accepted ? new Color("ff784d") : OrderColor(_targetKind);
-            DrawArc(pos, 9 + _pulse * 26, 0, Mathf.Tau, 32, color, 2.5f, true);
-            if (_accepted) DrawCircle(pos, 4, color);
-            else
-            {
-                DrawLine(pos - Vector2.One * 6, pos + Vector2.One * 6, color, 3);
-                DrawLine(pos - new Vector2(6, -6), pos + new Vector2(6, -6), color, 3);
-            }
-        }
-
         int paths = 0;
         Unit itinerary = null;
         foreach (int id in _orders.Selected)
@@ -236,9 +283,19 @@ public partial class UnitView : Node2D
 
         if (itinerary != null) DrawItinerary(itinerary, projection);
 
+        float substep = InterpolateMovement ? fraction : 0;
+        DrawBodies(_infectedBodies, InfectedBodyTicks, InfectedFadeTicks, projection, visible, substep);
+        DrawBodies(_guardBodies, GuardBodyTicks, 8, projection, visible, substep);
         _actors.Clear();
+        int lastId = _lastObservedId;
         foreach (var unit in _world.Units.Values)
         {
+            if (unit.Id > _lastObservedId)
+            {
+                _poses.TryAdd(unit.Id, new Pose { Type = unit.Definition.Type });
+                lastId = Mathf.Max(lastId, unit.Id);
+            }
+            if (unit.IsZombie && _world.Fog?.IsVisible((Vector2I)unit.Position) == false) continue;
             var feet = Feet(unit, projection, fraction);
             if (viewport.HasPoint(feet)) VisibleCount++;
             if (!visible.HasPoint(feet)) continue;
@@ -248,31 +305,61 @@ public partial class UnitView : Node2D
                 continue;
             }
             _actors.Add((unit, feet));
-            if (dense && unit.IsZombie) continue;
             float scale = UnitArt.Scale(unit.Definition.Type);
+            // Keep distant shadows in one texture batch, including the dense horde.
+            if (unit.IsZombie)
+            {
+                var size = new Vector2(26, 10) * scale;
+                DrawTextureRect(_shadow, new Rect2(feet - size / 2, size), false, _ambientShadow);
+                continue;
+            }
             DrawSetTransform(feet, 0, new Vector2(1, 0.52f) * scale);
-            if (unit.IsZombie && unit.State != ZombieState.Vaulting)
-                DrawTextureRect(_shadow, new Rect2(-13, -9, 26, 13), false, _ambientShadow);
-            else
-                DrawTextureRect(_shadow, new Rect2(-10, -10, 20, 20), false);
+            DrawTextureRect(_shadow, new Rect2(-10, -10, 20, 20), false);
             if (_orders.Selected.Contains(unit.Id))
                 DrawArc(Vector2.Zero, 10, 0, Mathf.Tau, 24, _selected, 2.5f, true);
-            else if (!unit.IsZombie)
+            else
                 DrawArc(Vector2.Zero, 9, 0.4f, 2.74f, 12, SoldierColor(unit), 2, true);
+            DrawSetTransform(Vector2.Zero, 0, Vector2.One);
         }
-        DrawSetTransform(Vector2.Zero, 0, Vector2.One);
-        DrawFallen(projection, visible);
+        _lastObservedId = lastId;
+        var inspected = _orders.InspectedEnemy;
+        if (inspected != null)
+        {
+            var feet = Feet(inspected, projection, fraction);
+            DrawSetTransform(feet, 0, new Vector2(1, 0.52f) * UnitArt.Scale(inspected.Definition.Type));
+            DrawArc(Vector2.Zero, 12, 0, Mathf.Tau, 32, _outline, 5, true);
+            DrawArc(Vector2.Zero, 12, 0, Mathf.Tau, 32, _hurt, 3, true);
+            DrawSetTransform(Vector2.Zero, 0, Vector2.One);
+        }
         // Stable painter order, with only the on-screen population in the scratch list.
         _actors.Sort(static (a, b) =>
         {
             int order = a.Feet.Y.CompareTo(b.Feet.Y);
             return order != 0 ? order : a.Unit.Id.CompareTo(b.Unit.Id);
         });
-        foreach (var (unit, feet) in _actors)
-            DrawActor(unit, feet, projection, fraction, dense);
+        var landmarks = TerrainLayer?.Landmarks;
+        int next = 0;
+        var surroundings = viewport.Grow(320);
+        void DrawLandmarksThrough(float y)
+        {
+            while (next < landmarks.Count && landmarks[next].Feet.Y <= y)
+            {
+                var item = landmarks[next++];
+                if (surroundings.HasPoint(item.Feet)) item.Draw(this);
+            }
+        }
+        bool omitSoles = dense && _actors.Count > 600;
         foreach (var (unit, feet) in _actors)
         {
-            bool selected = _orders.Selected.Contains(unit.Id);
+            if (landmarks != null) DrawLandmarksThrough(feet.Y);
+            DrawActor(unit, feet, projection, fraction, omitSoles);
+        }
+        if (landmarks != null) DrawLandmarksThrough(float.PositiveInfinity);
+        // Keep the fill visible even at the battle map's minimum zoom.
+        float barPixel = ShowAllHealth ? Mathf.Max(1f, 0.75f / _camera.Zoom.X) : 1f;
+        foreach (var (unit, feet) in _actors)
+        {
+            bool selected = unit.IsZombie ? unit == inspected : _orders.Selected.Contains(unit.Id);
             float scale = UnitArt.Scale(unit.Definition.Type);
             if (unit.Burning)
             {
@@ -286,24 +373,26 @@ public partial class UnitView : Node2D
                 DrawCircle(star, 2.2f, _veteran);
                 DrawLine(star, star + Vector2.Right * 3, _outline, 1);
             }
-            if ((!dense && unit.Health < unit.Definition.MaxHealth) || selected)
+            if (ShowAllHealth || selected || (!dense && unit.Health < unit.Definition.MaxHealth))
             {
                 float ratio = Mathf.Clamp((float)unit.Health / unit.Definition.MaxHealth, 0, 1);
-                var bar = feet - new Vector2(10, 32) * scale;
-                DrawRect(new Rect2(bar, new Vector2(20 * scale, 4)), _outline);
-                DrawRect(new Rect2(bar + Vector2.One, new Vector2((20 * scale - 2) * ratio, 2)),
+                float width = Mathf.Max(20 * scale, 8 * barPixel);
+                var bar = feet - new Vector2(width / 2, 32 * scale + 4 * (barPixel - 1));
+                if (unit.State == ZombieState.Vaulting) bar.Y -= VaultLift(unit, _world.Tick);
+                DrawRect(new Rect2(bar, new Vector2(width, 4 * barPixel)), _outline);
+                DrawRect(new Rect2(bar + Vector2.One * barPixel, new Vector2((width - 2 * barPixel) * ratio, 2 * barPixel)),
                     unit.IsZombie ? _hurt : _selected);
             }
         }
-        DrawEffects(projection, visible);
-        DrawAcidFlights(projection, visible, InterpolateMovement ? fraction : 0);
+        DrawEffects(projection, visible, substep);
+        DrawAcidFlights(projection, visible, substep);
         DrawMs = System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalMilliseconds;
     }
 
     private Color SoldierColor(Unit unit) => LocalPlayer == 0 || unit.OwnerId == LocalPlayer
         ? _helmet : new Color("f0a45e");
 
-    private void DrawActor(Unit unit, Vector2 feet, MapProjection projection, float fraction, bool dense)
+    private void DrawActor(Unit unit, Vector2 feet, MapProjection projection, float fraction, bool omitSoles)
     {
         _poses.TryGetValue(unit.Id, out var pose);
         pose.Type = unit.Definition.Type;
@@ -311,7 +400,8 @@ public partial class UnitView : Node2D
         int frame = UnitArt.Frame(unit, tick, pose.Gait.Sample(unit, tick, fraction));
         // A vaulter can already be winding up again one tick after landing a hit.
         // Let the last swing settle during the first part of that windup.
-        if (frame == 7 && unit.State == ZombieState.Attack && unit.Weapon.AttackTicks - unit.Weapon.WindupTicks < 3)
+        if (frame == 7 && pose.FireTick != tick && unit.State == ZombieState.Attack &&
+            unit.Weapon.AttackTicks - unit.Weapon.WindupTicks < 3)
         {
             pose.FireTick = unit.NextAttackTick - unit.Weapon.AttackTicks + unit.Weapon.WindupTicks;
             pose.FastFire = true;
@@ -339,11 +429,25 @@ public partial class UnitView : Node2D
         pose.Facing = UnitArt.FacingFor(screenDirection, pose.Facing, locomotion && unit.State != ZombieState.Attack);
         _poses[unit.Id] = pose;
         Color tint = unit.IsZombie && !unit.Assailant ? new Color(1, 0.93f, 0.96f) : Colors.White;
-        if (tick < pose.HurtUntil && locomotion) frame = 8;
-        DrawPose(feet, unit.Id, pose, frame, tint, !dense && unit.IsZombie && unit.State != ZombieState.Vaulting);
+        float substep = InterpolateMovement ? fraction : 0;
+        float pitch = unit.State == ZombieState.Vaulting ? 0 :
+            UnitArt.AttackPitch(pose.Type, frame, (tick - pose.FireTick + substep) / (pose.FastFire ? 3f : 6f));
+        var lean = pitch == 0 ? Vector2.Zero : screenDirection.Normalized() * pitch;
+        if (pose.HurtTick > 0 && tick - pose.HurtTick < 5)
+        {
+            float age = tick - pose.HurtTick + substep;
+            float force = 1 - age / 5;
+            tint = HitTint(tint, age);
+            // Keep the release pose readable even on a simultaneous hit.
+            if (locomotion && age < 2) frame = 8;
+            var away = projection.ToWorld(pose.Impact).Normalized();
+            lean += away * (force * force * (locomotion ? 0.21f : 0.08f) / UnitArt.Scale(pose.Type));
+        }
+        DrawPose(feet, unit.Id, pose, frame, tint, !omitSoles && unit.IsZombie && unit.State != ZombieState.Vaulting, lean);
     }
 
-    private void DrawPose(Vector2 feet, int id, Pose pose, int frame, Color tint, bool contact = false)
+    private void DrawPose(Vector2 feet, int id, Pose pose, int frame, Color tint, bool contact = false,
+        Vector2 lean = default)
     {
         float size = 34 * UnitArt.Scale(pose.Type);
         bool left = UnitArt.Mirror(pose.Facing);
@@ -362,41 +466,34 @@ public partial class UnitView : Node2D
             var shadow = new Rect2(origin.X, feet.Y - depth / 2, width, depth);
             DrawTextureRectRegion(texture, shadow, soles, _footShadow);
         }
-        DrawTextureRectRegion(texture, new Rect2(origin, new Vector2(width, size)), region, tint);
-    }
-
-    private void DrawFallen(MapProjection projection, Rect2 visible)
-    {
-        foreach (var body in _fallen)
+        // Pivot the attack around the planted foot, leaving its contact shadow in place.
+        if (lean != Vector2.Zero)
         {
-            var feet = projection.ToWorld(body.Position);
-            if (!visible.HasPoint(feet)) continue;
-            int age = _world.Tick - body.Tick;
-            var pose = body.Pose;
-            var direction = projection.ToWorld(pose.Direction);
-            pose.Facing = UnitArt.FacingFor(direction, pose.Facing);
-            int frame = age < 2 ? 8 : age < 5 ? 9 : 10;
-            feet -= direction.Normalized() * (Mathf.Min(age, 5) * UnitArt.Scale(pose.Type));
-            DrawPose(feet, body.Id, pose, frame, Colors.White with { A = Mathf.Min(1, (FallTicks - age) / 8f) });
+            DrawSetTransform(feet, lean.X, new Vector2(1, 1 - lean.Y * 0.45f));
+            origin -= feet;
         }
+        DrawTextureRectRegion(texture, new Rect2(origin, new Vector2(width, size)), region, tint);
+        if (lean != Vector2.Zero) DrawSetTransform(Vector2.Zero, 0, Vector2.One);
     }
 
-    private static float VaultLift(Unit unit, int tick)
+    internal static float VaultLift(Unit unit, int tick)
     {
         float progress = Mathf.Clamp(1f - (unit.VaultEndTick - tick) / (float)UnitWorld.VaultTicks,
             0f, 1f);
         return Mathf.Sin(progress * Mathf.Pi) * 17f;
     }
 
-    private void DrawEffects(MapProjection projection, Rect2 visible)
+    private void DrawEffects(MapProjection projection, Rect2 visible, float fraction)
     {
         foreach (var effect in _effects)
         {
             var e = effect.Data;
+            if (_world.Fog is { } fog && (!fog.IsVisible((Vector2I)e.From) || !fog.IsVisible((Vector2I)e.To))) continue;
             Vector2 from = projection.ToWorld(e.From);
             Vector2 to = projection.ToWorld(e.To);
             if (!visible.HasPoint(from) && !visible.HasPoint(to)) continue;
-            float life = 1 - (_world.Tick - e.Tick) / (effect.Duration * UnitWorld.TicksPerSecond);
+            float life = 1 - (_world.Tick - e.Tick + fraction) / (effect.Duration * UnitWorld.TicksPerSecond);
+            if (life <= 0) continue;
             switch (e.Kind)
             {
                 case CombatEventKind.Shot:
@@ -404,28 +501,28 @@ public partial class UnitView : Node2D
                     var facing = UnitArt.FacingFor(to - from, UnitArt.Facing.Right, false);
                     var offset = UnitArt.Muzzle(effect.Shooter, facing);
                     var shotFrom = from + offset;
-                    var shotTo = to + Vector2.Up * 9;
-                    if (weapon?.Shape == AttackShape.Cone)
+                    var shotTo = to + Vector2.Up * effect.Height;
+                    if (weapon == null)
                     {
-                        DrawAttackArc(projection, e.From, e.To, weapon.Radius, weapon.ArcDegrees, life, _flame,
-                            effect.Shooter == UnitType.Flamer ? shotFrom : from + Vector2.Up * 12);
+                        DrawLine(shotFrom, shotTo, _flash with { A = life }, 1, true);
+                        DrawCircle(shotFrom, 1.5f * life, _flash with { A = life });
                     }
-                    else if (weapon?.Shape == AttackShape.Circle)
-                    {
-                        DrawAttackCircle(projection, e.To, weapon.Radius, life, _rocket);
-                        DrawLine(shotFrom, shotTo, _flash with { A = life * 0.55f }, 1, true);
-                        DrawCircle(shotTo, 3 * life, _flash with { A = life });
-                    }
+                    else if (weapon.Shape == AttackShape.Cone && effect.Shooter != UnitType.Flamer)
+                        DrawSweep(projection, e.From, e.To, weapon.Radius, weapon.ArcDegrees, life, _flash);
                     else
-                    {
-                        var color = weapon?.DamageType == DamageType.Fire ? _flame : _flash;
-                        DrawLine(shotFrom, shotTo, color with { A = life }, weapon?.DamageType == DamageType.Fire ? 2 : 1, true);
-                        DrawCircle(shotFrom, 1.5f * life, color with { A = life });
-                    }
+                        DrawRangedAttack(effect, shotFrom, shotTo, life);
                     break;
                 case CombatEventKind.Damage:
-                    DrawArc(to + Vector2.Up * 9, 3 + (1 - life) * 6, 0, Mathf.Tau, 16,
-                        _hurt with { A = life * 0.85f }, 1, true);
+                    var hit = to + Vector2.Up * effect.Height;
+                    if (effect.Weapon != null)
+                    {
+                        // A short claw trail crosses the contact point, then tapers away.
+                        var aim = from.DirectionTo(to);
+                        float angle = aim.Angle() + (1 - life) * 1.1f;
+                        DrawArc(hit - aim * 10, 10, angle - 1.2f * life, angle + 0.3f, 9,
+                            _behemothMark with { A = life }, 2.5f * life, true);
+                    }
+                    Glow(hit, 6 * life, _hurt with { A = life });
                     break;
                 case CombatEventKind.Death:
                     DrawCircle(from, 3 + (1 - life) * 5, _zDark with { A = life * 0.8f });
@@ -458,6 +555,7 @@ public partial class UnitView : Node2D
         for (int i = 0; i < shots.Count; i++)
         {
             var shot = shots[i];
+            if (_world.Fog is { } fog && (!fog.IsVisible((Vector2I)shot.From) || !fog.IsVisible((Vector2I)shot.To))) continue;
             float progress = 1 - (shot.ImpactTick - _world.Tick - fraction) / UnitWorld.AcidFlightTicks;
             var origin = projection.ToWorld(shot.From) + Vector2.Up * 13;
             var landing = projection.ToWorld(shot.To);
@@ -507,62 +605,26 @@ public partial class UnitView : Node2D
         }
     }
 
-    private void DrawAttackArc(MapProjection projection, Vector2 from, Vector2 to,
-        float radius, float arcDegrees, float life, Color color, Vector2 origin)
-    {
-        Vector2 direction = to - from;
-        float angle = direction.Angle();
-        float halfArc = Mathf.DegToRad(arcDegrees * 0.5f);
-        var left = projection.ToWorld(from + Vector2.FromAngle(angle - halfArc) * radius) + Vector2.Up * 12;
-        var right = projection.ToWorld(from + Vector2.FromAngle(angle + halfArc) * radius) + Vector2.Up * 12;
-        DrawLine(origin, left, color with { A = life * 0.75f }, 2, true);
-        DrawLine(origin, right, color with { A = life * 0.75f }, 2, true);
-        const int segments = 16;
-        Vector2 previous = left;
-        for (int i = 1; i <= segments; i++)
-        {
-            float currentAngle = angle - halfArc + 2 * halfArc * i / segments;
-            Vector2 current = projection.ToWorld(from + Vector2.FromAngle(currentAngle) * radius) + Vector2.Up * 12;
-            DrawLine(previous, current, color with { A = life * 0.6f }, 2, true);
-            previous = current;
-        }
-        DrawLine(origin, projection.ToWorld(to) + Vector2.Up * 9, color with { A = life * 0.35f }, 3, true);
-    }
-
-    private void DrawAttackCircle(MapProjection projection, Vector2 center, float radius, float life, Color color)
-    {
-        const int segments = 24;
-        Vector2 previous = projection.ToWorld(center + Vector2.Right * radius) + Vector2.Up * 9;
-        for (int i = 1; i <= segments; i++)
-        {
-            float angle = Mathf.Tau * i / segments;
-            Vector2 current = projection.ToWorld(center + Vector2.FromAngle(angle) * radius) + Vector2.Up * 9;
-            DrawLine(previous, current, color with { A = life }, 2, true);
-            previous = current;
-        }
-    }
-
     private void DrawSweep(MapProjection projection, Vector2 from, Vector2 to,
         float radius, float arcDegrees, float life, Color color)
     {
-        Vector2 origin = projection.ToWorld(from) + Vector2.Up * 10;
-        Vector2 direction = to - from;
-        float angle = direction.Angle();
-        float halfArc = Mathf.DegToRad(arcDegrees * 0.5f);
-        const int segments = 18;
-        _sweepPolygon[0] = origin;
-        for (int i = 0; i <= segments; i++)
+        // The leading edge crosses the victim at contact. The trail follows
+        // the same projected cone as the strike, with a thin, fading tail.
+        float angle = (to - from).Angle();
+        float arc = Mathf.DegToRad(arcDegrees);
+        float head = angle + arc * (0.5f - 0.45f * life * life);
+        float start = Mathf.Max(angle - arc * 0.5f, head - arc * 0.65f * life);
+        float reach = Mathf.Min(radius, from.DistanceTo(to) + 0.18f);
+        Vector2 Point(float a) => projection.ToWorld(from + Vector2.FromAngle(a) * reach) + Vector2.Up * 10;
+        var previous = Point(start);
+        for (int i = 1; i <= 10; ++i)
         {
-            float edgeAngle = angle - halfArc + 2 * halfArc * i / segments;
-            _sweepPolygon[i + 1] = projection.ToWorld(from + Vector2.FromAngle(edgeAngle) * radius) + Vector2.Up * 10;
+            float t = i * 0.1f;
+            var point = Point(Mathf.Lerp(start, head, t));
+            DrawLine(previous, point, color with { A = life * t }, 1 + t * life * 3, true);
+            previous = point;
         }
-        var fill = new Color(color.R, color.G, color.B, life * 0.2f);
-        DrawColoredPolygon(_sweepPolygon, fill);
-        DrawAttackArc(projection, from, to, radius, arcDegrees, life, color, origin);
-        Vector2 impact = projection.ToWorld(to) + Vector2.Up * 8;
-        DrawArc(impact, 7 + (1 - life) * 11, -Mathf.Pi * 0.7f, Mathf.Pi * 0.7f,
-            16, color with { A = life }, 3 * life, true);
-        DrawCircle(impact, 2.5f * life, _flash with { A = life });
+        Glow(previous, 5 * life, _flash with { A = life });
     }
 
     // Show one remaining sequence for a selection, separate from the navigable path.

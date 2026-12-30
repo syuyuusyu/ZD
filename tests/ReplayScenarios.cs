@@ -56,7 +56,8 @@ internal static class ReplayScenarios
             case "bank":
             case "industry":
             case "farm":
-                world.StartEconomy(cooperative: true);
+                world.StartEconomy(cooperative: true, difficulty: name is "market" or "bank" or "industry"
+                    ? HordeDifficulty.Trial : HordeDifficulty.Maximum);
                 break;
             case "orders":
                 for (int i = 0; i < 100; i++)

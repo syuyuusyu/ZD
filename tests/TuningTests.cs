@@ -113,18 +113,48 @@ public partial class TuningTests : Node
             Edit("HeadquartersRadius", "15");
             Edit("RelayRadius", "6");
             Click("Economy");
-            Check(game.World.EconomyEnabled && game.World.Units.Count == 5 &&
-                game.World.IsPowered(new(84, 61)) && !game.World.IsPowered(new(85, 61)) &&
+            Check(Find<LineEdit>("MapSide").Text == "200", "Wrong default map size");
+            Edit("MapSide", "301");
+            Click("StartRandom");
+            Check(game.World == null, "Oversized random map accepted");
+            Edit("MapSide", "300");
+            Edit("MapSeed", "2147483648");
+            Click("StartRandom");
+            Check(game.World == null, "Invalid map seed accepted");
+            Edit("MapSeed", "731");
+            var themes = Find<OptionButton>("MapTheme");
+            var menu = game.GetChildren().OfType<UnitTuningMenu>().Single();
+            Check(menu.SelectedTheme == MapTheme.Default, "Random maps must default to wasteland");
+            Check(menu.SelectedDifficulty == HordeDifficulty.Maximum, "Maximum density should be the default");
+            ((OptionButton)menu.FindChild("HordeDifficulty", true, false)).Select(1);
+            themes.Select(1);
+            Check(menu.SelectedTheme == MapTheme.City, "City option changed");
+            themes.Select(2);
+            var expectedRandomLayout = RandomMapGenerator.GenerateEconomy(731, 300);
+            Click("StartRandom");
+            Check(game.World.Difficulty == HordeDifficulty.Standard && game.GetNode<MapCamera>("Camera").Projection.Extent == 316 &&
+                game.GetNodeOrNull<TerrainLayer>("Terrain/LastLights") != null,
+                "Map settings or last-lights theme selection were ignored");
+            var relay = new Vector2I(172, 157);
+            Check(game.World.EconomyEnabled && game.World.Units.Values.Count(u => u.CanControl(1)) == 5 &&
+                game.World.ZombieCount == expectedRandomLayout.WildZombies.Count(spawn => spawn.InStandard) +
+                    expectedRandomLayout.DoomTown.Streets.Length &&
+                game.World.IsPowered(relay) && !game.World.IsPowered(relay + Vector2I.Right) &&
                 game.World.Units.Values.Single(u => u.Definition.Type == UnitType.Soldier).Health == 201,
                 "Economy startup ignored the user's roster or starting army");
             for (int i = 0; i < EconomyRules.Period; i++) game.World.Step();
-            game.Orders.Place(BuildingKind.Relay, new(84, 61));
+            Check(game.World.CheckPlacement(1, BuildingKind.Relay, relay) == CommandResult.NotVisible,
+                "Grid coverage alone should not reveal the remote relay cell");
+            var scout = game.World.Spawn(1, (Vector2)relay + Vector2.One / 2);
+            game.World.Step();
+            game.Orders.Place(BuildingKind.Relay, relay);
             for (int i = 0; i < EconomyRules.Period; i++) game.World.Step();
-            Check(game.World.IsPowered(new(90, 61)) && !game.World.IsPowered(new(91, 61)),
+            game.World.Destroy(scout.Id);
+            Check(game.World.IsPowered(relay + Vector2I.Right * 6) && !game.World.IsPowered(relay + Vector2I.Right * 7),
                 "The relay ignored the saved custom radius");
             game._UnhandledInput(new InputEventKey { Keycode = Key.T, ShiftPressed = true, Pressed = true });
             Check(game.World.EconomyEnabled, "The trial shortcut discarded the economy match");
-            for (int i = 0; i < 100; i++) game.World.Spawn(1, new(90.5f + i % 10, 50.5f + i / 10));
+            for (int i = 0; i < 100; i++) game.World.Spawn(1, new(0.5f + i % 20, 0.5f + i / 20));
             game.Orders.Handle(new InputEventMouseButton { ButtonIndex = MouseButton.Left, Position = new(-20000, -20000), Pressed = true });
             game.Orders.Handle(new InputEventMouseButton { ButtonIndex = MouseButton.Left, Position = new(20000, 20000) });
             int batches = 0;
@@ -136,7 +166,45 @@ public partial class TuningTests : Node
             };
             game.Orders.Hold();
             game.World.Step();
-            Check(batches == 2 && game.World.Units.Values.All(u => u.Holding), "Large selection lost units");
+            Check(batches == 2 && game.World.Units.Values.All(u => u.Holding == u.CanControl(1)),
+                "Large selection lost units or affected the town's infected");
+            game.QueueFree();
+            await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+
+            game = Open();
+            string priorProfile = File.ReadAllText(path);
+            Edit("MaxHealth", "0");
+            Click("FormalGame");
+            Check(game.World == null && Find<Control>("RandomSetup").Visible && Find<LineEdit>("MapSide").Text == "200",
+                "Formal game did not open the default random setup");
+            Click("RandomBack");
+            Check(game.World == null && !Find<Control>("RandomSetup").Visible,
+                "Returning from formal map setup did not restore the prior menu");
+            Click("FormalGame");
+            Check(Find<Control>("RandomSetup").Visible, "Formal game did not reopen random setup");
+            Edit("MapSeed", "731");
+            var formalLayout = RandomMapGenerator.GenerateEconomy(731, 200);
+            Click("StartRandom");
+            var formal = game.World;
+            Check(formal != null && formal.Tick == 0 && formal.EconomyEnabled &&
+                formal.Difficulty == HordeDifficulty.Maximum && formal.WaveCount == 10 && formal.Fog != null,
+                "Formal game did not start a hundred-day survival match with fog");
+            Check(formal.Rules == UnitRules.Default && File.ReadAllText(path) == priorProfile,
+                "Formal game used or overwrote the test profile");
+            var stock = formal.Economy(1);
+            Check(stock.Gold == EconomyRules.Initial.Gold && stock.Wood == EconomyRules.Initial.Wood &&
+                formal.Units.Values.Count(u => u.CanControl(1)) == 5 &&
+                formal.Units.Values.Count(u => u.Definition.Type == UnitType.Ranger) == 4 &&
+                formal.Units.Values.Single(u => u.Definition.Type == UnitType.Soldier).Health ==
+                    UnitRules.Default.For(UnitType.Soldier).MaxHealth, "Wrong formal starting stock or defenders");
+            Check(formal.ZombieCount == formalLayout.WildZombies.Length + formalLayout.DoomTown.Streets.Length +
+                formalLayout.DoomTown.Outskirts.Length, "Formal game did not spawn the full map population");
+            game._Input(new InputEventKey { Keycode = Key.F2, Pressed = true });
+            Check(!formal.DeveloperEnabled && !formal.FreeBuild && !formal.InstantProduction &&
+                !game.GetChildren().OfType<DeveloperPanel>().Any() &&
+                !game.GetChildren().OfType<LanMenu>().Any(m => m.Opened), "Formal game exposed developer or LAN controls with F2");
+            game._PhysicsProcess(0.05);
+            Check(formal.Tick == 1, "Formal game did not start at normal speed");
             game.QueueFree();
             await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
 
@@ -157,7 +225,7 @@ public partial class TuningTests : Node
             using var host = LanSession.Host(0, UnitRules.Default.WithPowerGrid(new(15, 11)), economy: true);
             Click("Lan");
             var room = game.GetChildren().OfType<LanMenu>().Single();
-            room.FindChildren("*", "LineEdit", true, false).OfType<LineEdit>().Last().Text = host.Port.ToString();
+            ((LineEdit)room.FindChild("LanPort", true, false)).Text = host.Port.ToString();
             room.FindChildren("*", "Button", true, false).OfType<Button>().Single(b => b.Text.Contains("加入"))
                 .EmitSignal(Button.SignalName.Pressed);
             for (int i = 0; game.World == null && i < 120; i++)

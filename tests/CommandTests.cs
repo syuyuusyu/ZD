@@ -17,6 +17,7 @@ public partial class CommandTests : Node
             TestOrders();
             TestStopWaiting();
             TestControls();
+            TestEnemyInspection();
             TestBuildingSelection();
             GD.Print("ZD_COMMANDS_OK");
             GetTree().Quit(0);
@@ -93,6 +94,8 @@ public partial class CommandTests : Node
         var camera = game.GetNode<MapCamera>("Camera");
         var viewport = GetViewport();
         var units = game.World.Units.Values.Where(u => !u.IsZombie).ToArray();
+        // Keep both waypoints above the command deck in the 1152×648 window.
+        camera.Zoom = Vector2.One * 0.75f;
         Vector2 Screen(Unit unit) => viewport.CanvasTransform * camera.Projection.ToWorld(unit.Position);
         Vector2 ScreenPoint(Vector2 point) => viewport.CanvasTransform * camera.Projection.ToWorld(point);
         void KeyPress(Key key, bool ctrl = false) => viewport.PushInput(
@@ -171,19 +174,18 @@ public partial class CommandTests : Node
         Check(game.Orders.Selected.SetEquals([units[0].Id, units[1].Id]), "Building mode lost group");
 
         var size = viewport.GetVisibleRect().Size;
-        var stopButton = new Vector2(size.X / 2 + 60, size.Y - 98);
-        Click(stopButton - new Vector2(144, 0));
+        Click(HudTests.Cell(size, 0));
         Click(ScreenPoint(target));
         game.World.Step();
         Check(units[1].CurrentOrder == UnitOrderKind.ForceMove, "Move button did not enter targeting");
-        Click(stopButton);
+        Click(HudTests.Cell(size, 2));
         game.World.Step();
         Check(units[1].CurrentOrder == null && game.Orders.Selected.Count == 2, "Stop button changed selection");
         if (size.X >= 1100)
         {
             game._Process(0);
             KeyPress(Key.Escape);
-            Click(new Vector2(size.X - 219, size.Y - 98));
+            Click(HudTests.DeckPoint(size, 322, -28));
             Check(game.Orders.Selected.SetEquals([units[0].Id, units[1].Id]), "Click to recall group");
         }
 
@@ -216,6 +218,27 @@ public partial class CommandTests : Node
         KeyPress(Key.Delete);
         game._PhysicsProcess(0.05);
         Check(game.World.Buildings.ContainsKey(theirs.Id), "Delete removed another player's building");
+
+        var unitsView = game.GetNode<UnitView>("Units");
+        var buildingsView = game.GetNode<BuildingView>("Buildings");
+        KeyPress(Key.Key1);
+        int tickBeforeHealth = game.World.Tick;
+        Check(game.Orders.Selected.SetEquals([units[1].Id]), "Expected the surviving group member");
+        viewport.PushInput(new InputEventKey { Keycode = Key.Alt, Pressed = true }, true);
+        Check(unitsView.ShowAllHealth && buildingsView.ShowAllHealth,
+            "Holding Alt did not show all unit and completed-building health bars");
+        viewport.PushInput(new InputEventKey { Keycode = Key.Alt, Pressed = true, Echo = true }, true);
+        Check(unitsView.ShowAllHealth && buildingsView.ShowAllHealth, "Alt echo hid health bars");
+        viewport.PushInput(new InputEventKey { Keycode = Key.Alt, Pressed = false }, true);
+        Check(!unitsView.ShowAllHealth && !buildingsView.ShowAllHealth,
+            "Releasing Alt did not restore normal health-bar visibility");
+        viewport.PushInput(new InputEventKey { Keycode = Key.Alt, Pressed = true }, true);
+        Check(unitsView.ShowAllHealth && buildingsView.ShowAllHealth, "Alt could not be held again");
+        game.GetWindow().EmitSignal(Window.SignalName.FocusExited);
+        Check(!unitsView.ShowAllHealth && !buildingsView.ShowAllHealth,
+            "Losing window focus left all health bars visible");
+        Check(game.World.Tick == tickBeforeHealth && game.Orders.Selected.SetEquals([units[1].Id]),
+            "Alt changed the simulation tick or unit selection");
         RemoveChild(game);
         game.QueueFree();
     }
@@ -251,7 +274,6 @@ public partial class CommandTests : Node
 
         void PressDelete() => game._UnhandledInput(new InputEventKey { Keycode = Key.Delete, Pressed = true });
         void Escape() => game._UnhandledInput(new InputEventKey { Keycode = Key.Escape, Pressed = true });
-        var barButton = new Vector2(viewport.GetVisibleRect().Size.X / 2, viewport.GetVisibleRect().Size.Y - 98);
 
         Building Place(BuildingKind kind, Vector2I origin, GateDirection direction = default)
         {
@@ -262,18 +284,7 @@ public partial class CommandTests : Node
             return world.Buildings.Values.Single(building => building.Origin == origin);
         }
 
-        var hud = game.GetNode<MapHud>("Overlay/Hud");
-        Vector2 BarPoint(int wanted)
-        {
-            var size = viewport.GetVisibleRect().Size;
-            for (int x = 0; x < (int)size.X; x += 2)
-            {
-                var candidate = new Vector2(x, size.Y - 98);
-                if (hud.BarSlot(candidate, CommandMode.Normal) == wanted) return candidate;
-            }
-            throw new Exception($"Building-selection bar did not expose slot {wanted}");
-        }
-
+        var size = viewport.GetVisibleRect().Size;
         var firstWall = Place(BuildingKind.Wall, new Vector2I(65, 26));
         var secondWall = Place(BuildingKind.Wall, new Vector2I(65, 29));
         var thirdWall = Place(BuildingKind.Wall, new Vector2I(65, 34));
@@ -296,7 +307,7 @@ public partial class CommandTests : Node
         Check(!worksite.Complete, "Worksite fixture unexpectedly completed");
         Click(Screen(worksite));
         Check(game.SelectedBuildings.SetEquals([worksite.Id]), "Click did not select an unfinished building");
-        Click(barButton);
+        Click(HudTests.Cell(size, 11));
         world.Step();
         Check(!world.Buildings.ContainsKey(worksite.Id), "The remove button should cancel an unfinished selected building");
 
@@ -337,7 +348,7 @@ public partial class CommandTests : Node
             "Top-down double click did not select same-kind gates with different directions");
         Click(Screen(thirdWall), twice: true);
         Check(game.SelectedBuildings.SetEquals(visibleWalls), "Top-down double click missed a visible same-kind worksite");
-        Click(BarPoint(100));
+        Click(HudTests.Cell(size, 11));
         world.Step();
         Check(visibleWalls.All(world.Buildings.ContainsKey), "A new selection reused an earlier confirmation");
         PressDelete();
@@ -359,7 +370,7 @@ public partial class CommandTests : Node
         Check(game.SelectedBuildings.SetEquals([firstTent.Id, secondTent.Id, unpoweredTent.Id, unfinishedTent.Id]) &&
               !game.SelectedBuildings.Contains(cottage.Id) && !game.SelectedBuildings.Contains(stoneHouse.Id),
             "Double click should select same-kind tents and worksite, excluding other housing levels");
-        Click(BarPoint(101));
+        Click(HudTests.Cell(size, 0));
         world.Step();
         Check(firstTent.Upgrading && secondTent.Upgrading,
             "Batch upgrade did not upgrade all eligible selected tents");
@@ -378,13 +389,13 @@ public partial class CommandTests : Node
         Check(selectedWalls.SetEquals([firstTimberWall.Id, secondTimberWall.Id]) &&
               game.SelectedBuildings.SetEquals(selectedWalls),
             "Double click should select visible same-kind defensive walls");
-        Click(BarPoint(101));
+        Click(HudTests.Cell(size, 0));
         world.Step();
         Check(firstTimberWall.Definition.Kind == BuildingKind.StoneWall &&
               secondTimberWall.Definition.Kind == BuildingKind.StoneWall,
             "Batch upgrade did not convert eligible timber walls to stone walls");
         Click(Screen(gate), twice: true);
-        Click(BarPoint(101));
+        Click(HudTests.Cell(size, 0));
         world.Step();
         Check(gate.Definition.Kind == BuildingKind.StoneGate && gate.Definition.Direction == GateDirection.AlongX &&
               crosswiseGate.Definition.Kind == BuildingKind.StoneGate &&
@@ -393,6 +404,200 @@ public partial class CommandTests : Node
         Click(Screen(headquarters));
         Escape();
         Check(game.SelectedBuildings.Count == 0, "Escape should clear the building selection");
+
+        foreach (int id in world.Units.Keys.ToArray()) world.Destroy(id);
+        world.Step();
+        void DragBox(Vector2 from, Vector2 to, bool shift = false)
+        {
+            game._UnhandledInput(new InputEventMouseButton
+                { Position = from, ButtonIndex = MouseButton.Left, Pressed = true, ShiftPressed = shift });
+            game._UnhandledInput(new InputEventMouseMotion { Position = to });
+            game._UnhandledInput(new InputEventMouseButton
+                { Position = to, ButtonIndex = MouseButton.Left, Pressed = false, ShiftPressed = shift });
+        }
+        void Press(Key key, bool shift = false) => viewport.PushInput(
+            new InputEventKey { Keycode = key, Pressed = true, ShiftPressed = shift }, true);
+
+        var padding = Vector2.One * 6;
+        var from = new Vector2(Screen(firstTent).X, Screen(tower).Y) - padding;
+        var to = new Vector2(Screen(tower).X, Screen(firstTent).Y) + padding;
+        int[] defenses = [tower.Id, firstTimberWall.Id, secondTimberWall.Id];
+        DragBox(from, to);
+        Check(game.SelectedBuildings.SetEquals(defenses) && game.Orders.Selected.Count == 0,
+            "Defense buildings alone should exclude the homes in the same box");
+        DragBox(Screen(firstTent), Screen(firstTent) + padding, shift: true);
+        Check(game.SelectedBuildings.SetEquals(defenses.Append(firstTent.Id)),
+            "Shift-drag should apply priority only to the added area");
+
+        var ranger = world.Spawn(1, new Vector2(65.5f, 29.5f), UnitType.Ranger);
+        var soldier = world.Spawn(1, new Vector2(65.5f, 34.5f), UnitType.Soldier);
+        bool FullSelection() => game.Orders.Selected.SetEquals([ranger.Id, soldier.Id]) &&
+            game.SelectedBuildings.SetEquals(defenses);
+        var hud = game.GetNode<MapHud>("Overlay/Hud");
+        int FirstSlot() => hud.BarSlot(HudTests.Cell(size, 0), CommandMode.Normal);
+        DragBox(from, to);
+        Check(FullSelection() && game.ActiveUnitType == UnitType.Soldier && FirstSlot() == 1,
+            "Mixed selection should show movement for the leading unit type and exclude homes");
+        Press(Key.Tab);
+        Check(FullSelection() && game.ActiveUnitType == UnitType.Ranger && !camera.Projection.Isometric,
+            "Tab should switch unit types without changing selection or projection");
+        Press(Key.Tab);
+        Check(FullSelection() && game.ActiveBuildingKind == BuildingKind.WoodWatchtower &&
+            FirstSlot() == 0 && hud.ProductionKey(8, out _) == ProductionAction.Upgrade,
+            "Tab should replace movement with the selected watchtower's upgrade");
+        Press(Key.F1);
+        Check(camera.Projection.Isometric && FullSelection() && game.ActiveBuildingKind == BuildingKind.WoodWatchtower,
+            "F1 should change projection while retaining the mixed selection");
+        var tools = game.GetNode<Control>("TrialTools/DeveloperRoot/DeveloperPanel");
+        Press(Key.F1, shift: true);
+        Check(tools.Visible && camera.Projection.Isometric, "Shift+F1 should only expand the developer panel");
+        Press(Key.F1, shift: true);
+        Check(!tools.Visible && FullSelection(), "Closing developer tools lost the selection");
+        Press(Key.F1);
+        Press(Key.H);
+        world.Step();
+        Check(ranger.Holding && soldier.Holding, "Hold must reach all guards from a building panel");
+        game._UnhandledInput(new InputEventMouseButton { ButtonIndex = MouseButton.Right, Pressed = true,
+            Position = game.GetCanvasTransform() * camera.Projection.ToWorld(new Vector2(74.5f, 47.5f)) });
+        world.Step();
+        Check(ranger.CurrentOrder == UnitOrderKind.Move && soldier.CurrentOrder == UnitOrderKind.Move &&
+              game.ActiveBuildingKind == BuildingKind.WoodWatchtower && FullSelection(),
+            "Right-click should move all guards without losing the active building type");
+        Press(Key.Tab);
+        Check(game.ActiveBuildingKind == BuildingKind.StoneWall, "Tab missed the walls");
+        PressDelete();
+        Press(Key.Tab);
+        Check(game.ActiveUnitType == UnitType.Soldier && FullSelection(), "Tab did not wrap to the first unit type");
+        Press(Key.Tab);
+        Press(Key.Tab);
+        Press(Key.Tab);
+        PressDelete();
+        world.Step();
+        Check(defenses.All(world.Buildings.ContainsKey), "Changing types retained a pending demolition confirmation");
+        PressDelete();
+        world.Step();
+        Check(!world.Buildings.ContainsKey(firstTimberWall.Id) && !world.Buildings.ContainsKey(secondTimberWall.Id) &&
+            world.Buildings.ContainsKey(tower.Id) && game.SelectedBuildings.SetEquals([tower.Id]) &&
+            game.Orders.Selected.SetEquals([ranger.Id, soldier.Id]),
+            "Confirmed demolition should only remove the active building type");
+        game.QueueFree();
+    }
+
+    private void TestEnemyInspection()
+    {
+        var game = GD.Load<PackedScene>("res://scenes/game/Main.tscn").Instantiate<Main>();
+        AddChild(game);
+        var camera = game.GetNode<MapCamera>("Camera");
+        camera.MakeCurrent();
+        var viewport = GetViewport();
+        var world = game.World;
+
+        foreach (int id in world.Units.Keys.ToArray()) world.Destroy(id);
+        world.Step();
+        var first = world.Spawn(1, new Vector2(78.5f, 78.5f));
+        var second = world.Spawn(1, new Vector2(80.5f, 78.5f));
+        var ally = world.Spawn(2, new Vector2(84.5f, 78.5f), UnitType.Ranger);
+        var enemy = world.SpawnZombie(new Vector2(88.5f, 78.5f));
+        var otherEnemy = world.SpawnZombie(new Vector2(92.5f, 78.5f));
+        camera.CenterOn(camera.Projection.ToWorld(new Vector2(83, 78)));
+
+        Vector2 Screen(Unit unit) => viewport.CanvasTransform * camera.Projection.ToWorld(unit.Position);
+        Vector2 ScreenPoint(Vector2 point) => viewport.CanvasTransform * camera.Projection.ToWorld(point);
+        void Click(Vector2 point, MouseButton button = MouseButton.Left, bool shift = false, bool twice = false)
+        {
+            game._UnhandledInput(new InputEventMouseButton
+            {
+                Position = point, ButtonIndex = button, Pressed = true, ShiftPressed = shift, DoubleClick = twice
+            });
+            game._UnhandledInput(new InputEventMouseButton
+            {
+                Position = point, ButtonIndex = button, Pressed = false, ShiftPressed = shift
+            });
+        }
+        void DragBox(Vector2 from, Vector2 to)
+        {
+            game._UnhandledInput(new InputEventMouseButton
+                { Position = from, ButtonIndex = MouseButton.Left, Pressed = true });
+            game._UnhandledInput(new InputEventMouseMotion { Position = to });
+            game._UnhandledInput(new InputEventMouseButton
+                { Position = to, ButtonIndex = MouseButton.Left, Pressed = false });
+        }
+        void KeyPress(Key key, bool ctrl = false) => game._UnhandledInput(
+            new InputEventKey { Keycode = key, Pressed = true, CtrlPressed = ctrl });
+
+        Click(Screen(first));
+        Click(Screen(second), shift: true);
+        game.Orders.StoreGroup(1);
+        Check(game.Orders.Selected.SetEquals([first.Id, second.Id]), "Enemy fixture could not select own units");
+
+        var points = new[] { first, second, ally, enemy, otherEnemy }.Select(Screen).ToArray();
+        var boxMin = new Vector2(points.Min(point => point.X), points.Min(point => point.Y)) - Vector2.One * 12;
+        var boxMax = new Vector2(points.Max(point => point.X), points.Max(point => point.Y)) + Vector2.One * 12;
+        DragBox(boxMin, boxMax);
+        Check(game.Orders.InspectedEnemy == null && game.Orders.Selected.SetEquals([first.Id, second.Id]),
+            "Box selection included an enemy or failed to select the owned units");
+
+        Click(Screen(ally));
+        Check(game.Orders.InspectedEnemy == null && game.Orders.Selected.Count == 0,
+            "Clicking a teammate inspected it as an enemy");
+        KeyPress(Key.Key1);
+        var firstDestination = new Vector2(70.5f, 78.5f);
+        game.Orders.Move(ScreenPoint(firstDestination), false, UnitOrderKind.Move);
+        world.Step();
+        var firstOrder = first.CurrentOrder;
+        var firstGoal = first.Destination;
+        int commands = 0;
+        world.Resolved += (_, _) => commands++;
+
+        Click(Screen(enemy));
+        Check(game.Orders.InspectedEnemy == enemy && game.Orders.Selected.Count == 0,
+            "Clicking an enemy did not inspect only that enemy");
+        Click(Screen(otherEnemy), twice: true);
+        Check(game.Orders.InspectedEnemy == otherEnemy && game.Orders.Selected.Count == 0,
+            "Double-clicking an enemy selected more than the clicked enemy");
+
+        Click(Screen(enemy), MouseButton.Right);
+        KeyPress(Key.S);
+        KeyPress(Key.H);
+        KeyPress(Key.Key1, ctrl: true);
+        world.Step();
+        Check(commands == 0 && game.Orders.InspectedEnemy == otherEnemy && game.Orders.Selected.Count == 0 &&
+              game.Orders.GroupCount(1) == 2 && first.CurrentOrder == firstOrder && first.Destination == firstGoal,
+            "Viewing an enemy changed orders, stopped/held units, or replaced a formation");
+        KeyPress(Key.Escape);
+        Check(game.Orders.InspectedEnemy == null && game.Orders.Selected.Count == 0,
+            "Escape did not clear enemy inspection");
+
+        Click(Screen(enemy));
+        KeyPress(Key.Key1);
+        Check(game.Orders.InspectedEnemy == null && game.Orders.Selected.SetEquals([first.Id, second.Id]),
+            "Recalling a formation did not replace enemy inspection with own selection");
+        Click(Screen(otherEnemy));
+        Click(Screen(second));
+        Check(game.Orders.InspectedEnemy == null && game.Orders.Selected.SetEquals([second.Id]),
+            "Selecting an own unit did not clear enemy inspection");
+        Click(Screen(enemy));
+        Click(ScreenPoint(new Vector2(83.5f, 76.5f)));
+        Check(game.Orders.InspectedEnemy == null && game.Orders.Selected.Count == 0,
+            "Clicking empty ground did not clear enemy inspection and selection");
+
+        Click(Screen(enemy));
+        world.Destroy(enemy.Id);
+        world.Step();
+        game.Orders.RemoveDestroyed();
+        Check(game.Orders.InspectedEnemy == null,
+            "Destroyed inspected enemy remained selected for inspection");
+        Click(Screen(otherEnemy));
+        Check(game.Orders.InspectedEnemy == otherEnemy, "The allied ranger did not share sight");
+        world.Destroy(ally.Id);
+        world.Step();
+        game.Orders.RemoveDestroyed();
+        Check(game.Orders.InspectedEnemy == null && world.Fog.IsExplored((Vector2I)otherEnemy.Position),
+            "Inspection survived the loss of allied sight");
+        KeyPress(Key.Alt);
+        Click(Screen(otherEnemy), twice: true);
+        Check(game.Orders.InspectedEnemy == null, "Alt or double-click revealed a hidden enemy");
+        RemoveChild(game);
         game.QueueFree();
     }
 }

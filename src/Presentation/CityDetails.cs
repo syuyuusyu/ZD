@@ -65,7 +65,7 @@ internal sealed class CityDetails
     private void DrawLitter(Node2D node, int x, int y, Vector2 feet)
     {
         uint variation = Hash(_layout.Seed, x, y, 0xC2B2AE35);
-        if (x > 0 && y > 0 && x + 1 < TestMap.Size && y + 1 < TestMap.Size)
+        if (x > 0 && y > 0 && x + 1 < _layout.Extent && y + 1 < _layout.Extent)
         {
             bool water = _layout[x - 1, y] == Terrain.Water || _layout[x, y - 1] == Terrain.Water ||
                 _layout[x + 1, y] == Terrain.Water || _layout[x, y + 1] == Terrain.Water;

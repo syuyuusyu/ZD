@@ -34,15 +34,19 @@ public sealed partial class UnitWorld
         if (!EconomyEnabled || !HasEconomyAccount(playerId)) return default;
 
         int workers = 0, food = 0, energy = 0, population = 0;
+        int workersUsed = 0, foodUsed = 0, energyUsed = 0;
         int markets = 0, saved = 0;
-        int banks = 0, activeBanks = 0, bankBonus = 0;
+        int banks = 0, activeBanks = 0, bankBonus = 0, victoryBonus = 0;
         int oilRate = 0, oilUpkeep = 0, woodUpkeep = 0;
+        Price atlasConsumption = default;
         int goldRate = 0, woodRate = 0, stoneRate = 0, ironRate = 0, mineGoldRate = 0;
+        _wonders.TryGetValue(BuildingKind.VictoryMemorial, out var victory);
+        if (victory != null && !Operating(victory)) victory = null;
         void Reserve(Price cost, int count = 1)
         {
-            workers -= cost.Workers * count;
-            food -= cost.Food * count;
-            energy -= cost.Energy * count;
+            workersUsed += cost.Workers * count;
+            foodUsed += cost.Food * count;
+            energyUsed += cost.Energy * count;
         }
 
         // Unit counts are maintained at insertion and removal, independent of horde size.
@@ -65,6 +69,7 @@ public sealed partial class UnitWorld
             var reserved = building.Upgrading ? UpgradeRule(building) : rule;
             Reserve(reserved.Cost);
             if (building.Definition.Kind == BuildingKind.PowerPlant) woodUpkeep += EconomyRules.PowerPlantWood;
+            if (building.Definition.Kind == BuildingKind.VictoryMemorial) oilUpkeep += EconomyRules.VictoryOilUpkeep;
             if (building.Definition.Kind == BuildingKind.Market) markets++;
             if (building.Definition.Kind == BuildingKind.Bank) banks++;
             saved += FoodSaving(playerId, building.Definition.Kind, building.Origin, reserved.Cost.Food);
@@ -78,6 +83,8 @@ public sealed partial class UnitWorld
             if (building.Definition.Kind == BuildingKind.Bank) activeBanks++;
             if (EconomyRules.IsHousing(building.Definition.Kind) && HasBankBonus(playerId, building.Origin))
                 bankBonus += EconomyRules.BankGoldPerHome(building.Definition.Kind);
+            if (victory != null && VictoryCoversHome(victory.Origin, building))
+                victoryBonus += VictoryGoldPerHome(rule.GoldChange);
 
             workers += rule.Workers;
             var harvest = EffectiveHarvest(building);
@@ -90,13 +97,22 @@ public sealed partial class UnitWorld
             stoneRate += harvest.Stone;
             ironRate += harvest.Iron;
             oilRate += harvest.Oil;
+            if (building.Definition.Kind == BuildingKind.AtlasConverter && harvest.Oil > 0)
+                atlasConsumption = EconomyRules.AtlasFeedstock;
         }
 
         var stock = _stock[playerId];
-        return new EconomyStatus(stock.Gold, stock.Wood, stock.Stone, stock.Iron, workers, food + saved, energy,
-            population, goldRate + bankBonus, woodRate - woodUpkeep, stoneRate, ironRate, _tech[playerId], mineGoldRate,
+        foodUsed -= saved;
+        return new EconomyStatus(stock.Gold, stock.Wood, stock.Stone, stock.Iron,
+            workers - workersUsed, food - foodUsed, energy - energyUsed,
+            population, goldRate + bankBonus + victoryBonus,
+            woodRate - woodUpkeep - atlasConsumption.Wood, stoneRate - atlasConsumption.Stone,
+            ironRate - atlasConsumption.Iron, _tech[playerId], mineGoldRate,
             StorageCapacity(playerId), markets, OperatingMarkets(playerId), saved, banks, activeBanks, bankBonus,
-            stock.Oil, oilRate - oilUpkeep, woodUpkeep, oilUpkeep);
+            stock.Oil, oilRate - oilUpkeep, woodUpkeep, oilUpkeep)
+        {
+            WorkersUsed = workersUsed, FoodUsed = foodUsed, EnergyUsed = energyUsed, VictoryGoldBonus = victoryBonus
+        };
     }
 
     private static CommandResult CheckCost(EconomyStatus balance, Price cost)
@@ -130,12 +146,15 @@ public sealed partial class UnitWorld
     {
         // StartDefense validates both starting footprints before placing the initial HQs.
         if (kind == BuildingKind.Headquarters) return CommandResult.Success;
+        if (_wonders.ContainsKey(kind)) return CommandResult.Duplicate;
         var rule = EconomyRules.Building(kind);
         var balance = Economy(playerId);
         var requirement = FreeBuild ? CommandResult.Success : CheckSiteTechnology(playerId, rule, balance);
         if (requirement != CommandResult.Success) return requirement;
         if (!FreeBuild && kind == BuildingKind.PowerPlant && balance.WoodRate < EconomyRules.PowerPlantWood)
             return CommandResult.WoodShortage;
+        if (!FreeBuild && kind == BuildingKind.VictoryMemorial && balance.OilRate < EconomyRules.VictoryOilUpkeep)
+            return CommandResult.OilShortage;
         if (kind is BuildingKind.Market or BuildingKind.Bank)
         {
             bool bank = kind == BuildingKind.Bank;
@@ -186,6 +205,21 @@ public sealed partial class UnitWorld
     private static Price DisinfectionCost(Building building) =>
         new(Gold: EconomyRules.DisinfectionFee(building.Definition.Kind));
 
+    private bool IsObserverHost(int id, int player) => id == (player == 1 ? BaseId : SecondBaseId);
+
+    private static bool ClaimsObserver(Building building) => building.HasObserver || building.Jobs.Contains(Product.Observer);
+
+    private CommandResult CheckObserver(Building building, Price cost)
+    {
+        if (!IsObserverHost(building.Id, building.OwnerId) || building.Health <= 0) return CommandResult.Invalid;
+        if (_buildings.TryGetValue(BaseId, out var first) && ClaimsObserver(first) ||
+            _buildings.TryGetValue(SecondBaseId, out var second) && ClaimsObserver(second))
+            return CommandResult.Duplicate;
+        if (FreeBuild) return CommandResult.Success;
+        if (!EconomyRules.IsResearched(_tech[building.OwnerId], Product.ObserverResearch)) return CommandResult.Locked;
+        return CheckCost(Economy(building.OwnerId), cost);
+    }
+
     public CommandResult CheckProduction(int playerId, int buildingId, ProductionAction action, Product product = default) =>
         CheckProduction(playerId, buildingId, action, product, out _);
 
@@ -211,6 +245,7 @@ public sealed partial class UnitWorld
             return CheckTrade(building, action, product, out trade);
         if (EconomyRules.Item(product) is not { } item || item.Facility != building.Definition.Kind)
             return CommandResult.Invalid;
+        if (product == Product.Observer) return CheckObserver(building, item.Cost);
         if (FreeBuild && item.Unit != null)
             return building.Jobs.Count < EconomyRules.QueueLimit ? CommandResult.Success : CommandResult.QueueFull;
 
@@ -251,7 +286,8 @@ public sealed partial class UnitWorld
                 break;
             case ProductionAction.Queue:
                 var item = EconomyRules.Item(command.Product);
-                if (FreeBuild && item.Unit != null) building.FreeJobs |= 1 << building.Jobs.Count;
+                if (FreeBuild && (item.Unit != null || command.Product == Product.Observer))
+                    building.FreeJobs |= 1 << building.Jobs.Count;
                 else ChangeStock(command.PlayerId, item.Cost, -1);
                 building.Jobs.Add(command.Product);
                 break;
@@ -267,17 +303,21 @@ public sealed partial class UnitWorld
                 building.Infected = false;
                 building.Health = building.Definition.MaxHealth;
                 if (PowerGridRules.IsSource(building.Definition.Kind)) RebuildPowerGrid();
+                if (building.Definition.Kind == BuildingKind.ImmortalsAcademy) PromoteAcademyVeterans();
                 break;
         }
         return CommandResult.Success;
     }
 
     // Called for operating sites before this step's construction completions.
-    private void AdvanceHarvest(Building building)
+    private void AdvanceHarvest(Building building, bool atlasReady)
     {
+        bool atlas = building.Definition.Kind == BuildingKind.AtlasConverter;
+        if (atlas && !atlasReady) return;
         if (++building.HarvestTicks < EconomyRules.HarvestPeriod) return;
         building.HarvestTicks = 0;
-        var batch = NetDelivery(building);
+        var batch = NetDelivery(building, atlasReady);
+        if (atlas) ChangeStock(building.OwnerId, EconomyRules.AtlasFeedstock, -1);
         int sales = SellOverflow(building.OwnerId, batch);
         ChangeStock(building.OwnerId, new Price(batch.Gold + sales, batch.Wood, batch.Stone, batch.Iron, Oil: batch.Oil));
     }
@@ -304,9 +344,16 @@ public sealed partial class UnitWorld
             if (item.Unit is UnitType unit)
             {
                 if (FindBuildingExit(building, requireEmpty: true) is not Vector2 position) continue;
-                Spawn(building.OwnerId, position, unit);
+                var recruit = Spawn(building.OwnerId, position, unit);
+                if (recruit.Definition.VeteranThreshold > 0 && AcademyOperating)
+                    recruit.Experience = recruit.Definition.VeteranThreshold;
             }
-            else _tech[building.OwnerId] |= 1 << (int)job;
+            else if (job == Product.Observer)
+            {
+                building.Definition = EconomyRules.ObserverHeadquarters;
+                building.Health += EconomyRules.ObserverHealthBonus;
+            }
+            else _tech[building.OwnerId] |= EconomyRules.ResearchFlag(job);
             RemoveJob(building, 0);
             building.WorkTicks = 0;
         }
@@ -361,13 +408,13 @@ public sealed partial class UnitWorld
         // If all straight exits are sealed by terrain or other buildings, search outward.
         Vector2? Exit(int x, int y) => _map.IsWalkable(new Vector2I(x, y)) ? new Vector2(x + 0.5f, y + 0.5f) : null;
         int size = building.Definition.Size - 1;
-        for (int distance = 1; distance < TestMap.Size; distance++)
+        for (int distance = 1; distance < _map.Extent; distance++)
         {
             int left = building.Origin.X - distance, top = building.Origin.Y - distance;
             int right = building.Origin.X + size + distance, bottom = building.Origin.Y + size + distance;
-            for (int x = Math.Max(0, left); x <= Math.Min(right, TestMap.Size - 1); x++)
+            for (int x = Math.Max(0, left); x <= Math.Min(right, _map.Extent - 1); x++)
                 if ((Exit(x, top) ?? Exit(x, bottom)) is Vector2 position) return position;
-            for (int y = Math.Max(0, top + 1); y <= Math.Min(bottom - 1, TestMap.Size - 1); y++)
+            for (int y = Math.Max(0, top + 1); y <= Math.Min(bottom - 1, _map.Extent - 1); y++)
                 if ((Exit(left, y) ?? Exit(right, y)) is Vector2 sidePosition) return sidePosition;
         }
         return null;

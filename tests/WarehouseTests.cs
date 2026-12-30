@@ -40,7 +40,7 @@ internal static class WarehouseTests
     {
         var map = new TestMap();
         var world = new UnitWorld(map, rules: EconomyMatch.WideGrid);
-        world.StartEconomy();
+        world.StartEconomy(difficulty: HordeDifficulty.Trial);
         // Finish housing and farming, then free the workshop and barracks crews.
         while (world.Tick < 26 * EconomyRules.Period)
         {

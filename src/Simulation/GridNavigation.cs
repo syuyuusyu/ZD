@@ -4,7 +4,6 @@ using System.Collections.Generic;
 
 public sealed class GridNavigation
 {
-    private const int CellCount = TestMap.Size * TestMap.Size;
     private static readonly Vector2I[] Directions =
     {
         new(0, -1), new(1, 0), new(0, 1), new(-1, 0),
@@ -13,9 +12,9 @@ public sealed class GridNavigation
 
     private readonly TestMap _map;
     private readonly bool _friendly;
-    private readonly int[] _regions = new int[CellCount];
+    private readonly int[] _regions;
     private int _regionVersion = -1;
-    private readonly int[] _entryCosts = new int[CellCount];
+    private readonly int[] _entryCosts;
     private int _costVersion = -1;
     private bool _terrainOnly;
 
@@ -23,6 +22,9 @@ public sealed class GridNavigation
     {
         _map = map;
         _friendly = friendly;
+        int cellCount = map.Extent * map.Extent;
+        _regions = new int[cellCount];
+        _entryCosts = new int[cellCount];
     }
 
     // With corner cutting forbidden, every legal diagonal also has a cardinal route.
@@ -84,9 +86,9 @@ public sealed class GridNavigation
         if (start == goal)
             return new();
 
-        var costs = new int[CellCount];
+        var costs = new int[_regions.Length];
         Array.Fill(costs, int.MaxValue);
-        var parents = new int[CellCount];
+        var parents = new int[_regions.Length];
         var frontier = new PriorityQueue<Vector2I, (int Total, int Remaining, int Index)>();
         int startIndex = CellIndex(start);
         int goalIndex = CellIndex(goal);
@@ -132,21 +134,23 @@ public sealed class GridNavigation
 
     public FlowField BuildFlow(Vector2I goal, bool assault = false)
     {
-        var nextCells = new int[CellCount];
+        int cellCount = _entryCosts.Length;
+        int extent = _map.Extent;
+        var nextCells = new int[cellCount];
         Array.Fill(nextCells, -1);
-        if (!Passable(goal, false, assault)) return new FlowField(nextCells);
+        if (!Passable(goal, false, assault)) return new FlowField(_map, nextCells);
 
         // A reverse search touches the same terrain repeatedly. Share the read-only
         // cell costs between goals until the appropriate walkability version changes.
         int version = assault ? _map.TerrainVersion : _map.Version;
         if (_costVersion != version || _terrainOnly != assault)
         {
-            for (int i = 0; i < CellCount; i++)
+            for (int i = 0; i < cellCount; i++)
                 _entryCosts[i] = assault ? _map.TerrainCost(IndexCell(i)) : _map.Cost(IndexCell(i), _friendly);
             _terrainOnly = assault;
             _costVersion = version;
         }
-        var costs = new int[CellCount];
+        var costs = new int[cellCount];
         Array.Fill(costs, int.MaxValue);
         // A scalar priority preserves the original lexicographic (cost, index) tie-break.
         var frontier = new PriorityQueue<int, long>();
@@ -157,17 +161,17 @@ public sealed class GridNavigation
 
         while (frontier.TryDequeue(out int index, out long priority))
         {
-            if (priority / CellCount != costs[index]) continue;
+            if (priority != (long)costs[index] * cellCount + index) continue;
             var current = IndexCell(index);
             foreach (var direction in Directions)
             {
                 var predecessor = current + direction;
-                if (!TestMap.Contains(predecessor)) continue;
+                if (!_map.InBounds(predecessor)) continue;
                 int predecessorIndex = CellIndex(predecessor);
                 if (_entryCosts[predecessorIndex] == int.MaxValue) continue;
                 if (direction.X != 0 && direction.Y != 0 &&
                     (_entryCosts[index + direction.X] == int.MaxValue ||
-                     _entryCosts[index + direction.Y * TestMap.Size] == int.MaxValue)) continue;
+                     _entryCosts[index + direction.Y * extent] == int.MaxValue)) continue;
                 // A reverse edge charges the terrain entered by the forward move.
                 int cost = costs[index] + StepCost(_entryCosts[index], direction);
                 if (cost >= costs[predecessorIndex])
@@ -175,11 +179,11 @@ public sealed class GridNavigation
 
                 costs[predecessorIndex] = cost;
                 nextCells[predecessorIndex] = index;
-                frontier.Enqueue(predecessorIndex, (long)cost * CellCount + predecessorIndex);
+                frontier.Enqueue(predecessorIndex, (long)cost * cellCount + predecessorIndex);
             }
         }
 
-        return new FlowField(nextCells, assault ? costs : null);
+        return new FlowField(_map, nextCells, assault ? costs : null);
     }
 
     public bool Clear(Vector2 from, Vector2 to, bool grassOnly = false) => Clear(from, to, out _, grassOnly);
@@ -244,9 +248,9 @@ public sealed class GridNavigation
         (terrainOnly ? _map.TerrainCost(cell) != int.MaxValue : _map.IsWalkable(cell, _friendly)) &&
         (!grassOnly || _map[cell] != Terrain.Bridge);
 
-    private static bool InBounds(Vector2 point) =>
-        point.X >= 0 && point.X < TestMap.Size &&
-        point.Y >= 0 && point.Y < TestMap.Size;
+    private bool InBounds(Vector2 point) =>
+        point.X >= 0 && point.X < _map.Extent &&
+        point.Y >= 0 && point.Y < _map.Extent;
 
     private static int StepCost(int terrainCost, Vector2I direction) =>
         direction.X != 0 && direction.Y != 0 ? (terrainCost * 14 + 5) / 10 : terrainCost;
@@ -258,29 +262,39 @@ public sealed class GridNavigation
         return 10 * Math.Max(dx, dy) + 4 * Math.Min(dx, dy);
     }
 
-    internal static int CellIndex(Vector2I cell) => cell.Y * TestMap.Size + cell.X;
+    private int CellIndex(Vector2I cell) => CellIndex(cell, _map.Extent);
 
-    internal static Vector2I IndexCell(int index) => new(index % TestMap.Size, index / TestMap.Size);
+    private Vector2I IndexCell(int index) => IndexCell(index, _map.Extent);
+
+    internal static int CellIndex(Vector2I cell, int extent) => cell.Y * extent + cell.X;
+
+    internal static Vector2I IndexCell(int index, int extent)
+    {
+        int y = index / extent;
+        return new(index - y * extent, y);
+    }
 }
 
 public sealed class FlowField
 {
+    private readonly TestMap _map;
     private readonly int[] _nextCells;
 
     private readonly int[] _assaultCosts;
 
-    internal FlowField(int[] nextCells, int[] assaultCosts = null)
+    internal FlowField(TestMap map, int[] nextCells, int[] assaultCosts = null)
     {
+        _map = map;
         _nextCells = nextCells;
         _assaultCosts = assaultCosts;
     }
 
     internal int CostToGoal(Vector2I cell) =>
-        _assaultCosts != null && Reachable(cell) ? _assaultCosts[GridNavigation.CellIndex(cell)] : int.MaxValue;
+        _assaultCosts != null && Reachable(cell) ? _assaultCosts[GridNavigation.CellIndex(cell, _map.Extent)] : int.MaxValue;
 
     public Vector2I? Next(Vector2I cell) => Reachable(cell) ?
-        GridNavigation.IndexCell(_nextCells[GridNavigation.CellIndex(cell)]) : null;
+        GridNavigation.IndexCell(_nextCells[GridNavigation.CellIndex(cell, _map.Extent)], _map.Extent) : null;
 
     public bool Reachable(Vector2I cell) =>
-        TestMap.Contains(cell) && _nextCells[GridNavigation.CellIndex(cell)] >= 0;
+        _map.InBounds(cell) && _nextCells[GridNavigation.CellIndex(cell, _map.Extent)] >= 0;
 }

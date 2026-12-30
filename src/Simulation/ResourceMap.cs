@@ -13,6 +13,7 @@ public sealed partial class TestMap
     // navigation query and before LAN starts collecting incremental edits.
     internal void AddResourcePatches()
     {
+        if (RandomEconomy) return;
         if (BuildingTrial)
         {
             BuildingTestMap.Paint(_cells);

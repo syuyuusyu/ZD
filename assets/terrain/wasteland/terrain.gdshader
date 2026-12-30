@@ -12,6 +12,7 @@ uniform vec4 road;
 uniform vec4 buildings;
 uniform vec2 hull;
 uniform bool along_x;
+uniform float cliff_scale = 1.0;
 
 float hash(vec2 p) {
     vec3 q = fract(p.xyx * vec3(0.1031, 0.1030, 0.0973));
@@ -90,13 +91,11 @@ vec3 ground(vec2 p) {
     // Blue and alpha carry continuous forest floor and mineral gravel coverage.
     vec2 patch = textureLod(cells, logical(p) / vec2(textureSize(cells, 0)), 0.0).ba;
     if (has_grass) {
-        // The trial uses half alpha for farmable ground and full alpha for ore.
+        // Half alpha marks farmable ground and full alpha marks ore.
         float grass = 1.0 - smoothstep(0.10, 0.38, abs(patch.y - 0.502) + ripple);
         float drought = grain(p / vec2(190.0, 100.0));
-        vec3 turf = mix(vec3(0.71, 0.87, 0.67), vec3(0.94, 0.88, 0.81), drought);
-        vec2 edge = abs(logical(p) - 64.0);
-        float outside = smoothstep(24.0, 34.0, max(edge.x, edge.y) + 3.0 * drought);
-        sand *= mix(vec3(1.0), turf, grass * (1.0 - outside * 0.76));
+        vec3 turf = mix(vec3(0.69, 0.94, 0.68), vec3(0.89, 0.92, 0.82), drought);
+        sand *= mix(vec3(1.0), turf, grass);
         patch.y = max(0.0, (patch.y - 0.502) * 2.0);
     }
     sand *= mix(vec3(1.0), vec3(0.53, 0.63, 0.45), smoothstep(0.02, 0.93, patch.x + ripple));
@@ -154,6 +153,7 @@ vec3 cliffs(vec2 p) {
     // Project each visible cliff from its footprint towards the top of the screen.
     // The nearest crossing wins even when the ray spans two separate ridges.
     float height = 42.0 + 7.0 * grain(vec2(p.x / 37.0, 7.0)) + 2.0 * grain(vec2(p.x / 6.0, 8.0));
+    height *= cliff_scale;
     float cut = 0.5 + 0.19 * (grain(vec2(p.x / 9.0, 0.0)) - 0.5);
     vec2 top = p + vec2(0, height);
     float rock = coverage(top).x;

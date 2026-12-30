@@ -16,6 +16,7 @@ public partial class BuildingView : Node2D
     private Transform2D _canvas;
     private bool _isometric;
     public int LocalPlayer { get; set; }
+    internal bool ShowAllHealth { get; set; }
     internal Vector2I[] OilSites { get; set; } = TestMap.OilDeposits.ToArray();
 
     private readonly Color _ink = new("233638"), _stone = new("778984");
@@ -36,6 +37,8 @@ public partial class BuildingView : Node2D
         [BuildingKind.StoneGate] = GD.Load<Texture2D>("res://assets/buildings/stone-gate-1x3.png"),
         [BuildingKind.WoodWatchtower] = GD.Load<Texture2D>("res://assets/buildings/watchtower.png"),
         [BuildingKind.StoneWatchtower] = GD.Load<Texture2D>("res://assets/buildings/stone-watchtower.png"),
+        [BuildingKind.LookoutTower] = ReconArt(new Rect2(384, 384, 128, 128)),
+        [BuildingKind.RadarTower] = ReconArt(new Rect2(512, 384, 128, 128)),
         [BuildingKind.Tower] = GD.Load<Texture2D>("res://assets/buildings/defense-tower-v2.png"),
         [BuildingKind.Tent] = GD.Load<Texture2D>("res://assets/buildings/tent.png"),
         [BuildingKind.Cottage] = GD.Load<Texture2D>("res://assets/buildings/wooden-house.png"),
@@ -63,15 +66,34 @@ public partial class BuildingView : Node2D
         [BuildingKind.Headquarters] = GD.Load<Texture2D>("res://assets/buildings/headquarters.png")
     };
 
-    internal Texture2D SpriteFor(BuildingKind kind) => _sprites.GetValueOrDefault(kind);
+    private static Texture2D ReconArt(Rect2 region) => new AtlasTexture
+    {
+        Atlas = GD.Load<Texture2D>("res://assets/hud/command-deck.png"),
+        Region = region
+    };
+
+    internal static readonly Dictionary<BuildingKind, Texture2D> WonderArt = new()
+    {
+        [BuildingKind.CrystalPalace] = GD.Load<Texture2D>("res://assets/buildings/crystal-palace.png"),
+        [BuildingKind.ImmortalsAcademy] = GD.Load<Texture2D>("res://assets/buildings/immortals-academy.png"),
+        [BuildingKind.VictoryMemorial] = GD.Load<Texture2D>("res://assets/buildings/victory-memorial.png"),
+        [BuildingKind.SolarAirship] = GD.Load<Texture2D>("res://assets/buildings/solar-airship.png"),
+        [BuildingKind.AtlasConverter] = GD.Load<Texture2D>("res://assets/buildings/atlas-converter.png"),
+    };
+
+    internal Texture2D SpriteFor(BuildingKind kind) =>
+        _sprites.GetValueOrDefault(kind) ?? WonderArt.GetValueOrDefault(kind);
 
     internal static Vector2 SpriteSize(BuildingKind kind, Texture2D sprite) => kind switch
     {
         BuildingKind.Wall or BuildingKind.StoneWall => new(64, 32 + WallRise),
         BuildingKind.WoodGate or BuildingKind.StoneGate => new(192, 96 + WallRise),
         BuildingKind.WoodWatchtower or BuildingKind.StoneWatchtower => new(64, 104),
+        BuildingKind.LookoutTower or BuildingKind.RadarTower => new(108, 108),
         BuildingKind.Tower => new(128, 128),
         BuildingKind.Mill or BuildingKind.AdvancedMill => new Vector2(1050, 1000) * (102.4f / 1050),
+        BuildingKind.VictoryMemorial => sprite.GetSize() * (256f / 1134),
+        _ when EconomyRules.IsWonder(kind) => sprite.GetSize() * (64f * EconomyRules.Building(kind).Definition.Size / sprite.GetWidth()),
         _ => sprite.GetSize() * ((EconomyRules.IsHousing(kind) ? 0.8f : 1f) / 3f)
     };
 
@@ -79,6 +101,18 @@ public partial class BuildingView : Node2D
     {
         _world = world;
         _camera = camera;
+        if (world.EconomyEnabled && world.MapExtent != TestMap.Size)
+        {
+            var deposits = new List<Vector2I>();
+            for (int y = 0; y < world.MapExtent; y++)
+            for (int x = 0; x < world.MapExtent; x++)
+            {
+                var cell = new Vector2I(x, y);
+                if (world.TerrainAt(cell) == Terrain.Oil && world.HarvestAt(BuildingKind.OilPlatform, cell).Oil > 0)
+                    deposits.Add(cell);
+            }
+            OilSites = deposits.ToArray();
+        }
         ResetSiteEffects();
         TextureFilter = TextureFilterEnum.LinearWithMipmaps;
         world.BuildResolved += (_, result) =>
@@ -88,8 +122,9 @@ public partial class BuildingView : Node2D
         QueueRedraw();
     }
 
-    public void Preview(BuildingDefinition definition, Vector2I? origin, bool valid, int selectedId = 0)
+    public void Preview(BuildingDefinition definition, Vector2I? origin, bool valid, int selectedId = 0, Rect2? selectionBox = null)
     {
+        _selectionBox = selectionBox;
         if (_preview == definition && _origin == origin && _valid == valid && _selectedId == selectedId) return;
         _selectedId = selectedId;
         _preview = definition;
@@ -106,6 +141,7 @@ public partial class BuildingView : Node2D
 
     public override void _Process(double delta)
     {
+        UpdateAirshipFade((float)delta);
         // Even the last building disappearing needs one redraw to clear the old canvas commands.
         if (_world != null && (_isometric != _camera.Projection.Isometric ||
             _lastTick != _world.Tick || _canvas != GetCanvasTransform()))
@@ -124,9 +160,11 @@ public partial class BuildingView : Node2D
         var end = inverse * viewport.End;
         var visible = new Rect2(a, end - a).Abs().Grow(_isometric ? 256 : 160);
         bool detail = AnimationsEnabled && _camera.Zoom.X >= 0.45f;
+        float healthPixel = ShowAllHealth ? Mathf.Max(1f, 0.75f / _camera.Zoom.X) : 1f;
         if (AnimationsEnabled) UpdateSiteEffects();
         else ResetSiteEffects();
-        Vector2I? bankHighlight = null;
+        _airshipBounds = default;
+        Vector2I? bankHighlight = null, victoryHighlight = null;
         if (_world.EconomyEnabled)
         {
             DrawCrops(visible);
@@ -149,6 +187,11 @@ public partial class BuildingView : Node2D
                     DrawPowerFootprint(site, _preview.Size);
                     if (_preview.Kind == BuildingKind.Warehouse) DrawWarehouseRange(site);
                     else if (_preview.Kind == BuildingKind.Market) DrawMarketRange(site);
+                    else if (_preview.Kind == BuildingKind.VictoryMemorial)
+                    {
+                        DrawTaxRange(UnitWorld.VictoryBounds(site, _world.MapExtent), true);
+                        victoryHighlight = site;
+                    }
                     else if (_preview.Kind == BuildingKind.Bank)
                     {
                         DrawBankRange(site, true);
@@ -167,6 +210,12 @@ public partial class BuildingView : Node2D
                     DrawWarehouseRange(selected.Origin, selected.Complete && selected.Powered && !selected.Infected);
                 else if (selected.Definition.Kind == BuildingKind.Market)
                     DrawMarketRange(selected.Origin, selected.Complete && selected.Powered && !selected.Infected);
+                else if (selected.Definition.Kind == BuildingKind.VictoryMemorial)
+                {
+                    bool active = UnitWorld.Operating(selected);
+                    DrawTaxRange(UnitWorld.VictoryBounds(selected.Origin, _world.MapExtent), active);
+                    if (active) victoryHighlight = selected.Origin;
+                }
                 else if (selected.Definition.Kind == BuildingKind.Bank)
                 {
                     bool active = selected.Complete && selected.Powered && !selected.Infected;
@@ -178,11 +227,14 @@ public partial class BuildingView : Node2D
                     DrawPowerCoverage(visible, selected);
             }
         }
+        DrawDoomTown(visible);
         foreach (var b in _world.Buildings.Values.OrderBy(b => b.Origin.X + b.Origin.Y + b.Definition.Size * 2)
                      .ThenBy(b => b.Id))
         {
-            if (!visible.HasPoint(_camera.Projection.ToWorld((Vector2)b.Origin +
-                Vector2.One * b.Definition.Size / 2))) continue;
+            var center = _camera.Projection.ToWorld(b.Center);
+            // The airship can remain visible when the winches are below the viewport.
+            if (!visible.HasPoint(center) && !(b.Definition.Kind == BuildingKind.SolarAirship &&
+                _isometric && visible.HasPoint(center + Vector2.Up * 256))) continue;
             var corners = Footprint(b.Origin, b.Definition.Size);
             Vector2[][] gateCells = b.Definition.IsGate ? GateCells(b.Definition, b.Origin) : null;
             bool constructionStopped = !b.Complete && (b.Paused || !b.Powered);
@@ -206,10 +258,14 @@ public partial class BuildingView : Node2D
                 DrawWall(corners, kind);
             else if (b.Complete && b.Definition.IsWatchtower)
                 DrawLookout(b, corners, clock);
+            else if (b.Complete && kind is BuildingKind.LookoutTower or BuildingKind.RadarTower)
+                DrawReconTower(kind, corners, clock, UnitWorld.Operating(b));
             else if (b.Complete && b.Definition.IsGate)
                 GateStructure(b.Definition, gateCells, opening: AnimationsEnabled ? _seenBuildings[b.Id].Opening : 0);
             else if (b.Complete && _world.EconomyEnabled && kind == BuildingKind.Tower)
                 DrawBallista(b, corners, clock);
+            else if (b.Complete && EconomyRules.IsWonder(kind))
+                DrawWonder(b, corners, clock);
             else if (_isometric && b.Complete && !b.Definition.IsWall && kind != BuildingKind.Tower
                 && SpriteFor(kind) is { } sprite)
             {
@@ -257,21 +313,27 @@ public partial class BuildingView : Node2D
                 if (!_isometric && MachineryRunning(b)) DrawRoofEffects(b, corners, clock);
                 DrawSiteEffects(b, corners, detail);
             }
-            if (b.Upgrading && EconomyRules.UpgradeTarget(b.Definition.Kind) is BuildingKind target)
+            bool installingObserver = kind == BuildingKind.Headquarters && b.Jobs.Contains(Product.Observer);
+            if (!_isometric && (installingObserver || b.HasObserver))
+                DrawObserverTop(At(corners, 0.5f, 0.5f), b.HasObserver, clock);
+            if (installingObserver || b.Upgrading)
             {
-                float fraction = (float)b.UpgradeTicks / EconomyRules.Building(target).Definition.BuildTicks;
+                float fraction = installingObserver
+                    ? (float)b.WorkTicks / EconomyRules.Item(Product.Observer).Ticks
+                    : (float)b.UpgradeTicks / EconomyRules.Building(EconomyRules.UpgradeTarget(kind).Value).Definition.BuildTicks;
                 var start = At(corners, 0.5f, 0.5f) - new Vector2(18, 8);
                 DrawRect(new Rect2(start, new Vector2(36, 5)), _ink);
                 DrawRect(new Rect2(start + Vector2.One, new Vector2(34 * fraction, 3)),
                     b.Powered && !b.Infected ? new Color("70d8ea") : new Color("e3a465"));
             }
-            if (!b.Complete || b.Health < b.Definition.MaxHealth)
+            if (ShowAllHealth || !b.Complete || b.Health < b.Definition.MaxHealth)
             {
                 float width = Math.Min(42, Math.Max(24, (corners[1] - corners[3]).Length() * 0.45f));
                 Vector2 pos = At(corners, _isometric ? 0.88f : 0.5f, 0.88f) + new Vector2(-width / 2, 3);
-                DrawRect(new Rect2(pos, new Vector2(width, 5)), _ink);
+                float pixel = b.Complete ? healthPixel : 1f;
+                DrawRect(new Rect2(pos, new Vector2(width, 5 * pixel)), _ink);
                 float value = b.Complete ? (float)b.Health / b.Definition.MaxHealth : progress;
-                DrawRect(new Rect2(pos + Vector2.One, new Vector2((width - 2) * value, 3)),
+                DrawRect(new Rect2(pos + Vector2.One * pixel, new Vector2((width - 2 * pixel) * value, 3 * pixel)),
                     constructionStopped ? new Color("e3a465") : new Color("9bdd82"));
                 if (constructionStopped)
                 {
@@ -294,7 +356,8 @@ public partial class BuildingView : Node2D
                 DrawCircle(marker, 5, new Color("2a4438"));
                 DrawCircle(marker, 3.5f, new Color("7df0ae"));
             }
-            if (bankHighlight is Vector2I bank && _world.BankCoversTent(bank, b, _preview != null))
+            if ((bankHighlight is Vector2I bank && _world.BankCoversTent(bank, b, _preview != null)) ||
+                (victoryHighlight is Vector2I monument && UnitWorld.VictoryCoversHome(monument, b)))
             {
                 Vector2 marker = At(corners, 0.21f, 0.2f) + Vector2.Up * Height(6);
                 DrawCircle(marker, 5, new Color("574321"));
@@ -323,6 +386,8 @@ public partial class BuildingView : Node2D
                 foreach (var tile in cells) Outline(tile, tint, 2.5f);
                 GateStructure(_preview, cells, tint);
             }
+            else if (_preview.Kind is BuildingKind.LookoutTower or BuildingKind.RadarTower)
+                DrawReconTower(_preview.Kind, corners, _world.Tick, _valid);
             else
             {
                 Polygon(corners, new Color(tint.R, tint.G, tint.B, 0.32f));
@@ -342,7 +407,7 @@ public partial class BuildingView : Node2D
     internal static IEnumerable<Vector2I> CropCells(UnitWorld world, Building farm)
     {
         if (!UnitWorld.Operating(farm)) yield break;
-        var bounds = ResourceCollection.Bounds(farm.Definition.Kind, farm.Origin);
+        var bounds = ResourceCollection.Bounds(farm.Definition.Kind, farm.Origin, world.MapExtent);
         for (int y = bounds.Position.Y; y < bounds.End.Y; y++)
         for (int x = bounds.Position.X; x < bounds.End.X; x++)
         {
@@ -391,7 +456,7 @@ public partial class BuildingView : Node2D
 
     private void DrawCollectionRange(BuildingKind kind, Vector2I origin, int size, int ignoredCollectorId)
     {
-        var bounds = ResourceCollection.Bounds(kind, origin);
+        var bounds = ResourceCollection.Bounds(kind, origin, _world.MapExtent);
         if (!bounds.HasArea()) return;
         bool boosted = _world.HasWarehouseBonus(kind, origin);
         for (int y = bounds.Position.Y; y < bounds.End.Y; y++)
@@ -426,7 +491,7 @@ public partial class BuildingView : Node2D
 
     private void DrawWarehouseRange(Vector2I origin, bool active = true)
     {
-        var bounds = UnitWorld.WarehouseBounds(origin);
+        var bounds = UnitWorld.WarehouseBounds(origin, _world.MapExtent);
         if (!bounds.HasArea()) return;
         var p = _camera.Projection;
         Vector2[] area = [p.ToWorld(bounds.Position), p.ToWorld(new(bounds.End.X, bounds.Position.Y)),
@@ -437,7 +502,7 @@ public partial class BuildingView : Node2D
 
     private void DrawMarketRange(Vector2I origin, bool active = true)
     {
-        var bounds = UnitWorld.MarketBounds(origin);
+        var bounds = UnitWorld.MarketBounds(origin, _world.MapExtent);
         if (!bounds.HasArea()) return;
         var p = _camera.Projection;
         Vector2[] area = [p.ToWorld(bounds.Position), p.ToWorld(new(bounds.End.X, bounds.Position.Y)),
@@ -448,13 +513,7 @@ public partial class BuildingView : Node2D
 
     private void DrawBankRange(Vector2I origin, bool active)
     {
-        var bounds = UnitWorld.BankBounds(origin);
-        if (!bounds.HasArea()) return;
-        var p = _camera.Projection;
-        Vector2[] area = [p.ToWorld(bounds.Position), p.ToWorld(new(bounds.End.X, bounds.Position.Y)),
-            p.ToWorld(bounds.End), p.ToWorld(new(bounds.Position.X, bounds.End.Y))];
-        Polygon(area, active ? new Color("f6bc483a") : new Color("49393932"));
-        Outline(area, active ? new Color("ffdf85e0") : new Color("888d8985"), 1.8f);
+        DrawTaxRange(UnitWorld.BankBounds(origin, _world.MapExtent), active);
         foreach (var home in _world.Buildings.Values)
         {
             if (!EconomyRules.IsHousing(home.Definition.Kind) || home.OwnerId is < 1 or > 2 ||
@@ -464,6 +523,16 @@ public partial class BuildingView : Node2D
             DrawCircle(marker, 4, new Color("172526"));
             DrawCircle(marker, 2.5f, new Color("ffe08a"));
         }
+    }
+
+    private void DrawTaxRange(Rect2I bounds, bool active)
+    {
+        if (!bounds.HasArea()) return;
+        var p = _camera.Projection;
+        Vector2[] area = [p.ToWorld(bounds.Position), p.ToWorld(new(bounds.End.X, bounds.Position.Y)),
+            p.ToWorld(bounds.End), p.ToWorld(new(bounds.Position.X, bounds.End.Y))];
+        Polygon(area, active ? new Color("f6bc483a") : new Color("49393932"));
+        Outline(area, active ? new Color("ffdf85e0") : new Color("888d8985"), 1.8f);
     }
 
     private void DrawFoodOcclusion(Vector2I origin, BuildingDefinition definition)
@@ -487,7 +556,7 @@ public partial class BuildingView : Node2D
         for (int x = 0; x < size; x++)
         {
             var cell = origin + new Vector2I(x, y);
-            if (!TestMap.Contains(cell)) continue;
+            if ((uint)cell.X >= _world.MapExtent || (uint)cell.Y >= _world.MapExtent) continue;
             var tile = Footprint(cell, 1);
             bool powered = _world.IsPowered(cell);
             Polygon(tile, powered ? new Color("62d8e548") : new Color("ff756d55"));
@@ -505,18 +574,21 @@ public partial class BuildingView : Node2D
         var bl = projection.ToLogical(new(visible.Position.X, visible.End.Y));
         var tr = projection.ToLogical(new(visible.End.X, visible.Position.Y));
         var min = ((Vector2I)tl.Min(tr).Min(bl).Min(br).Floor()).Max(Vector2I.Zero);
-        var max = ((Vector2I)tl.Max(tr).Max(bl).Max(br).Ceil()).Min(Vector2I.One * TestMap.Size);
+        var max = ((Vector2I)tl.Max(tr).Max(bl).Max(br).Ceil()).Min(Vector2I.One * _world.MapExtent);
         var rules = _world.Rules.PowerGrid;
-        bool extending = _preview?.Kind == BuildingKind.Relay && _origin.HasValue;
+        bool extending = _preview?.Kind is BuildingKind.Relay or BuildingKind.SolarAirship && _origin.HasValue;
         var origin = _origin.GetValueOrDefault();
-        bool connected = extending && _world.IsPowered(origin);
+        bool connected = extending;
+        if (extending)
+            for (int i = 0; i < _preview.CellCount && connected; i++)
+                connected = _world.IsPowered(_preview.CellAt(origin, i));
         Color coverage = new("42d9f347"), extension = new("b9f26b66"), offline = new("ff756d48");
         Color Tint(Vector2I cell)
         {
             if (selected != null)
-                return rules.Covers(selected.Definition.Kind, selected.Origin, cell) ? coverage : default;
+                return rules.Covers(selected.Definition.Kind, selected.Origin, cell, _world.MapExtent) ? coverage : default;
             if (_world.IsPowered(cell)) return coverage;
-            if (!extending || !rules.Covers(BuildingKind.Relay, origin, cell)) return default;
+            if (!extending || !rules.Covers(_preview.Kind, origin, cell, _world.MapExtent)) return default;
             if (!connected) return offline;
             return _valid ? extension : default;
         }

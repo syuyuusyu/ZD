@@ -14,6 +14,7 @@ public partial class UnitAnimationTests : Node
             VerifyAtlas();
             VerifyDirections();
             VerifyFrames();
+            VerifyCrowdDeaths();
             if (DisplayServer.GetName() != "headless") await VerifyRendering();
             GD.Print($"ZD_UNIT_ANIMATION_OK mode={DisplayServer.GetName()} rows=23");
             GetTree().Quit();
@@ -23,6 +24,34 @@ public partial class UnitAnimationTests : Node
             GD.PrintErr("ZD_UNIT_ANIMATION_FAILED: ", error);
             GetTree().Quit(1);
         }
+    }
+
+    // No draw before the volley: skin tracking cannot depend on the camera.
+    private static void VerifyCrowdDeaths()
+    {
+        var map = new TestMap();
+        var world = new UnitWorld(map);
+        var center = new Vector2(66.5f, 84.5f);
+        world.Spawn(1, center - Vector2.Right * 4, UnitType.RocketTrooper);
+        const int count = 600;
+        for (int i = 0; i < count; i++) world.SpawnZombie(center, type: UnitType.Walker);
+        var camera = new MapCamera();
+        var view = new UnitView();
+        view.Setup(world, camera, new UnitOrders(world, camera, 1));
+        world.Step();
+        view.CaptureEvents();
+        Check(world.ZombieCount == 0 && view.InfectedBodyCount == count,
+            "Deaths before the first draw were lost or limited by the effect budget");
+        Check(world.QueryRadius(center, 1).Count == 0, "Corpses remained in the spatial index");
+        world.EnqueueEdit((Vector2I)center, TerrainEdit.PlaceRock);
+        world.Step();
+        view.CaptureEvents();
+        Check(map[(Vector2I)center] == Terrain.Rock && view.InfectedBodyCount == count,
+            "Visual remains blocked an edit or disappeared early");
+        view.Setup(world, camera, new UnitOrders(world, camera, 1));
+        Check(view.InfectedBodyCount == 0, "Rebinding retained old bodies");
+        view.Free();
+        camera.Free();
     }
 
     private static void VerifyAtlas()
@@ -364,6 +393,16 @@ public partial class UnitAnimationTests : Node
         }
         Check(UnitArt.ImpactFrame(0, true, false) == 7 && UnitArt.ImpactFrame(1, true, false) == 17 &&
             UnitArt.ImpactFrame(2, true, false) == 18, "Rapid fire recovery");
+        foreach (var type in Enum.GetValues<UnitType>())
+        {
+            bool melee = type == UnitType.Mutant || UnitDefinition.For(type).IsZombie && type != UnitType.Spitter;
+            float impact = UnitArt.AttackPitch(type, 7, 0);
+            Check((melee ? impact > 0 : impact < 0) &&
+                Mathf.Abs(UnitArt.AttackPitch(type, 17, 0.5f)) < Mathf.Abs(impact) &&
+                UnitArt.AttackPitch(type, 18, 1) == 0 && UnitArt.AttackPitch(type, 2, 0) == 0,
+                $"Attack direction or recovery for {type}");
+        }
+        Check(UnitArt.AttackPitch(UnitType.RocketTrooper, 11, 0) > 0, "Punch recoiled like a rocket");
 
         foreach (var facing in Enum.GetValues<UnitArt.Facing>())
         {
@@ -503,8 +542,24 @@ public partial class UnitAnimationTests : Node
             using var frozen = await Capture();
             Check(combat.GetData().AsSpan().SequenceEqual(frozen.GetData()), "Combat effects did not pause");
             if (record) await RecordMarch(map, camera, view, center, groups[0], Save);
+            if (record) await RecordAttack(camera, view, center, Save);
             await VerifyVolley(map, camera, view, center, Save);
         }
+
+        // With over 600 visible zombies the full shoe pass is skipped. The
+        // ground beneath an isolated actor must still darken below its sole.
+        camera.Zoom = Vector2.One;
+        camera.CenterOn(camera.Projection.ToWorld(center));
+        var crowd = new UnitWorld(map);
+        view.Setup(crowd, camera, new UnitOrders(crowd, camera, 1));
+        for (int i = 0; i < 601; i++)
+            crowd.SpawnZombie(center + new Vector2(3 + (i % 30) * 0.1f, i / 30 * 0.1f));
+        using var ground = await Capture();
+        crowd.SpawnZombie(center);
+        using var shaded = await Capture();
+        var sample = (Vector2I)(view.GetCanvasTransform() * camera.Projection.ToWorld(center)) + Vector2I.Down * 2;
+        Check(view.VisibleCount > 600 && shaded.GetPixelv(sample).V < ground.GetPixelv(sample).V - 0.03f,
+            "Dense horde lost its contact with the ground");
     }
 
     // An actual lethal volley in eight lanes. This also tests shooting at a
@@ -529,30 +584,37 @@ public partial class UnitAnimationTests : Node
         using var approach = await Capture();
         if (projection.Isometric) save(approach, "volley-00");
         var previous = new byte[8][];
-        for (int step = 1; step <= 26; step++)
+        const int lifetime = UnitView.InfectedBodyTicks;
+        const int fade = lifetime - UnitView.InfectedFadeTicks;
+        for (int age = 0; age <= lifetime + 1; age++)
         {
             world.Step();
             view.CaptureEvents();
-            if (step == 1)
+            if (age == 0)
                 Check(world.Events.Count(e => e.Kind == CombatEventKind.Death) == 8, "Missing kills in octant test");
+            Check(view.InfectedBodyCount == (age < lifetime ? 8 : 0), $"Body count at age {age}");
+            // Keep the original 26-frame recording, then sample the stationary
+            // interval, midpoint of the fade, and two frames after expiry.
+            if (age > 25 && age != fade && age != fade + UnitView.InfectedFadeTicks / 2 && age < lifetime)
+                continue;
             using var shot = await Capture();
-            if (projection.Isometric) save(shot, $"volley-{step:00}");
-            // After the hit rings expire, only the bodies should change in these patches.
-            if (step is 12 or 20 or 25 or 26)
-                for (int i = 0; i < targets.Length; i++)
-                {
-                    var feet = (Vector2I)(view.GetCanvasTransform() * targets[i]);
-                    using var patch = shot.GetRegion(new Rect2I(feet - new Vector2I(16, 26), new Vector2I(32, 38)));
-                    byte[] pixels = patch.GetData();
-                    if (previous[i] != null)
-                        Check(pixels.AsSpan().SequenceEqual(previous[i]) == (step == 26),
-                            $"Incorrect fading or removal at step {step}, lane {i}");
-                    previous[i] = pixels;
-                }
-            if (step == 4)
+            if (projection.Isometric && age < 26) save(shot, $"volley-{age + 1:00}");
+            if (age == 3 || age == fade)
             {
                 using var paused = await Capture();
                 Check(shot.GetData().AsSpan().SequenceEqual(paused.GetData()), "Falling advanced while paused");
+            }
+            if (age <= 25 && age is not (0 or 3 or 9 or 25)) continue;
+            for (int i = 0; i < targets.Length; i++)
+            {
+                var feet = (Vector2I)(view.GetCanvasTransform() * targets[i]);
+                using var patch = shot.GetRegion(new Rect2I(feet - new Vector2I(16, 26), new Vector2I(32, 38)));
+                var pixels = patch.GetData();
+                bool unchanged = age == 25 || age == fade || age == lifetime + 1;
+                if (previous[i] != null)
+                    Check(pixels.AsSpan().SequenceEqual(previous[i]) == unchanged,
+                        $"Incorrect hit, fall, fade or removal at age {age}, lane {i}");
+                previous[i] = pixels;
             }
         }
     }
@@ -589,6 +651,65 @@ public partial class UnitAnimationTests : Node
         foreach (var lane in lanes)
             Check(lane.Unit.Position.DistanceTo(lane.Center + projection.ToLogical(route[0])) < 0.2f,
                 $"Did not return: {lane.Unit.Id}");
+    }
+
+    // Close, sustained engagements keep both the weapon poses and infected
+    // attacks on screen long enough to make a readable animation recording.
+    private async Task RecordAttack(MapCamera camera, UnitView view, Vector2 center,
+        Action<Image, string> save)
+    {
+        var projection = camera.Projection;
+        var layout = new MapLayout(41, new Terrain[TestMap.Size, TestMap.Size], MapSites.Empty);
+        var ground = new WastelandTheme().Build(layout, projection);
+        AddChild(ground);
+        MoveChild(view, -1);
+        var world = new UnitWorld(new TestMap(layout));
+        var matchups = new (UnitType Guard, UnitType Zombie, int Distance)[]
+        {
+            (UnitType.Soldier, UnitType.Runner, 130),
+            (UnitType.Ranger, UnitType.Spitter, 120),
+            (UnitType.Flamer, UnitType.Chubby, 120),
+            (UnitType.Mutant, UnitType.Executive, 66),
+            (UnitType.RocketTrooper, UnitType.Behemoth, 63),
+            (UnitType.Mech, UnitType.Giant, 116)
+        };
+        for (int i = 0; i < matchups.Length; i++)
+        {
+            var (guard, zombie, distance) = matchups[i];
+            float side = i % 2 == 0 ? -1 : 1;
+            var lane = new Vector2(side * 177, i / 2 * 85 - 76);
+            world.Spawn(1, center + projection.ToLogical(lane), guard);
+            world.SpawnZombie(center + projection.ToLogical(lane - Vector2.Right * (side * distance)), type: zombie);
+        }
+
+        view.Setup(world, camera, new UnitOrders(world, camera, 1));
+        await Frame();
+        using var opening = await Capture();
+        save(opening, "attack-000");
+        bool shot = false, infectedStrike = false, sweep = false, acid = false;
+        for (int step = 1; step <= UnitView.InfectedBodyTicks + 50; step++)
+        {
+            world.Step();
+            view.CaptureEvents();
+            shot |= world.Events.Any(e => e.Kind == CombatEventKind.Shot);
+            sweep |= world.Events.Any(e => e.Kind == CombatEventKind.Sweep);
+            acid |= world.Events.Any(e => e.Kind == CombatEventKind.AcidLaunch);
+            infectedStrike |= world.Events.Any(e => e.Kind == CombatEventKind.Damage &&
+                world.Units.TryGetValue(e.SourceId, out var source) && source.IsZombie &&
+                source.Weapon.Shape == AttackShape.Single);
+            using var frame = await Capture();
+            save(frame, $"attack-{step:000}");
+            if (step == 4)
+            {
+                using var paused = await Capture();
+                Check(frame.GetData().AsSpan().SequenceEqual(paused.GetData()),
+                    "Attack animation advanced while paused");
+            }
+        }
+        ground.Free();
+        Check(shot, "Attack recording did not exercise defender fire");
+        Check(infectedStrike, "Attack recording did not exercise infected melee");
+        Check(sweep && acid, "Missing heavy swing or acid launch");
     }
 
     private async Task<Image> Capture()

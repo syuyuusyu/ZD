@@ -191,7 +191,7 @@ public partial class EconomyMatch : Node
         try
         {
             var world = new UnitWorld(new TestMap(), rules: WideGrid);
-            world.StartEconomy(true);
+            world.StartEconomy(true, HordeDifficulty.Trial);
             Watch(world);
             while (!world.MatchFinished && world.Tick < ReadyTurn * EconomyRules.Period + 16_000)
             {
