@@ -17,6 +17,10 @@ public sealed partial class UnitWorld
     private const byte DifficultyMask = 3 << DifficultyShift;
     private const byte EconomyFlag = 1 << 7;
     private const byte ObserverFlag = 1 << 5;
+    // Optional extensions keep snapshots from older developer saves readable.
+    private const byte RepairFlag = 1 << 6;
+    private const byte GarrisonTypeFlag = 1 << 7;
+    private readonly Dictionary<int, int> _snapshotGarrisons = new();
 
     // Scratch storage for the host's canonical order and the client's entity reconciliation.
     private readonly List<Unit> _snapshotUnits = new();
@@ -108,7 +112,7 @@ public sealed partial class UnitWorld
 
     // A client applies only host snapshots and never advances Step. Pathfinding caches
     // and transient scratch state are reconstructed as needed and have no wire format.
-    internal void ReadSnapshot(BinaryReader reader)
+    internal void ReadSnapshot(BinaryReader reader, bool legacyRepair = false)
     {
         ResetWideFields();
         Tick = ReadNumber(reader);
@@ -152,7 +156,7 @@ public sealed partial class UnitWorld
         AssaultBlocked = reader.ReadBoolean();
         for (int i = 0; i < _pendingFronts.Length; i++) _pendingFronts[i] = ReadNumber(reader);
 
-        ReadBuildings(reader);
+        ReadBuildings(reader, legacyRepair);
         ReadOrders(reader);
         ReadUnits(reader);
         _snapshotOrders.Clear();
@@ -165,7 +169,7 @@ public sealed partial class UnitWorld
             int siteId = ReadNumber(reader, _lastEntityId);
             var inside = ReadCell(reader);
             var destination = ReadPosition(reader);
-            if (!_units.TryGetValue(id, out var unit) || unit.IsZombie ||
+            if (!_units.TryGetValue(id, out var unit) || unit.IsZombie || unit.Garrisoned ||
                 !_buildings.TryGetValue(siteId, out var site) ||
                 !_exits.TryAdd(id, new Exit(site, inside, destination)))
                 throw new InvalidDataException("Invalid construction exit.");
@@ -209,7 +213,9 @@ public sealed partial class UnitWorld
         writer.Write7BitEncodedInt(building.NextAttackTick);
         writer.Write((byte)((building.Clearing ? 1 : 0) | (building.Paused ? 2 : 0) |
             (building.NoiseOnResume ? 4 : 0) | (building.Infected ? 8 : 0) | (building.Upgrading ? 16 : 0) |
-            (building.HasObserver ? ObserverFlag : 0)));
+            (building.HasObserver ? ObserverFlag : 0) |
+            (building.RepairAllowedTick > 0 ? RepairFlag : 0)));
+        if (building.RepairAllowedTick > 0) writer.Write7BitEncodedInt(building.RepairAllowedTick);
         if (!EconomyEnabled) return;
         if (DeveloperEnabled)
             writer.Write((byte)((building.FreeConstruction ? 1 : 0) | (building.FreeUpgrade ? 2 : 0) |
@@ -223,7 +229,7 @@ public sealed partial class UnitWorld
         writer.Write7BitEncodedInt(building.WorkTicks);
     }
 
-    private void ReadBuildings(BinaryReader reader)
+    private void ReadBuildings(BinaryReader reader, bool legacyRepair)
     {
         bool collectionsChanged = _collectionTerrainVersion != _map.TerrainVersion;
         bool gridChanged = false;
@@ -253,10 +259,14 @@ public sealed partial class UnitWorld
             int health = ReadNumber(reader, observerHost ? EconomyRules.ObserverHeadquarters.MaxHealth : definition.MaxHealth);
             int progress = ReadNumber(reader, definition.BuildTicks);
             int nextAttack = ReadNumber(reader);
-            byte flags = ReadByte(reader, observerHost ? (byte)(31 | ObserverFlag) : EconomyEnabled ? (byte)31 : (byte)7);
+            byte flags = reader.ReadByte();
+            if (legacyRepair && (flags & ObserverFlag) != 0)
+                flags = (byte)((flags & ~ObserverFlag) | RepairFlag);
+            int allowed = RepairFlag | (observerHost ? 31 | ObserverFlag : EconomyEnabled ? 31 : 7);
+            if ((flags & ~allowed) != 0) throw new InvalidDataException("Invalid building flags.");
             if ((flags & ObserverFlag) != 0)
             {
-                if (flags != ObserverFlag || health == 0 || progress != definition.BuildTicks ||
+                if ((flags & ~RepairFlag) != ObserverFlag || health == 0 || progress != definition.BuildTicks ||
                     !DeveloperEnabled && (_tech[owner] & EconomyRules.ObserverUnlockFlag) == 0)
                     throw new InvalidDataException("Invalid Observer installation.");
                 definition = EconomyRules.ObserverHeadquarters;
@@ -280,6 +290,9 @@ public sealed partial class UnitWorld
             building.Health = health;
             building.ProgressTicks = progress;
             building.NextAttackTick = nextAttack;
+            building.RepairAllowedTick = (flags & RepairFlag) == 0 ? 0 : ReadNumber(reader);
+            if ((long)building.RepairAllowedTick > (long)Tick + 5 * TicksPerSecond)
+                throw new InvalidDataException("Invalid repair cooldown.");
             building.Clearing = (flags & 1) != 0;
             building.Paused = (flags & 2) != 0;
             building.NoiseOnResume = (flags & 4) != 0;
@@ -411,7 +424,7 @@ public sealed partial class UnitWorld
     {
         writer.Write7BitEncodedInt(unit.Id);
         writer.Write7BitEncodedInt(unit.OwnerId);
-        writer.Write((byte)unit.Definition.Type);
+        writer.Write((byte)((int)unit.Definition.Type | (unit.GarrisonId != 0 ? GarrisonTypeFlag : 0)));
         bool moved = unit.Position != unit.PreviousPosition;
         writer.Write((byte)(((int)unit.State << 3) | (moved ? 1 : 0) |
             (unit.Holding ? 2 : 0) | (unit.Assailant ? 4 : 0) |
@@ -442,10 +455,16 @@ public sealed partial class UnitWorld
         foreach (var point in unit.Route) WritePoint(writer, point);
         writer.Write7BitEncodedInt(unit.Orders.Count);
         foreach (var order in unit.Orders) writer.Write7BitEncodedInt(_snapshotOrderIds[order]);
+        if (unit.GarrisonId != 0)
+        {
+            writer.Write7BitEncodedInt(unit.GarrisonId);
+            writer.Write(unit.Garrisoned);
+        }
     }
 
     private void ReadUnits(BinaryReader reader)
     {
+        _snapshotGarrisons.Clear();
         _snapshotRemainingIds.Clear();
         _snapshotRemainingIds.UnionWith(_units.Keys);
         ZombieCount = AssaultCount = 0;
@@ -456,7 +475,11 @@ public sealed partial class UnitWorld
         {
             int id = ReadEntityId(reader, ref lastId);
             int owner = ReadNumber(reader);
-            var definition = Rules.For((UnitType)reader.ReadByte());
+            byte type = reader.ReadByte();
+            bool hasTower = (type & GarrisonTypeFlag) != 0;
+            var definition = Rules.For((UnitType)(type & ~GarrisonTypeFlag));
+            if (hasTower && (owner == 0 || !EconomyEnabled))
+                throw new InvalidDataException("Invalid garrison owner.");
             if (definition == null || definition.IsZombie != (owner == 0) || (EconomyEnabled && owner > 2))
                 throw new InvalidDataException("Unknown unit type or incompatible owner.");
             byte flags = reader.ReadByte();
@@ -528,6 +551,22 @@ public sealed partial class UnitWorld
             int orderCount = ReadNumber(reader, _snapshotOrders.Count);
             for (int j = 0; j < orderCount; j++)
                 unit.Orders.Enqueue(_snapshotOrders[ReadNumber(reader, _snapshotOrders.Count - 1)]);
+            unit.GarrisonId = 0;
+            unit.Garrisoned = false;
+            if (!hasTower) continue;
+            int towerId = ReadNumber(reader, _lastEntityId);
+            bool inside = ReadByte(reader, 1) == 1;
+            int reserved = _snapshotGarrisons.GetValueOrDefault(towerId) + 1;
+            if (!_buildings.TryGetValue(towerId, out var tower) || !tower.Definition.IsWatchtower ||
+                !tower.Complete || tower.Infected || tower.OwnerId != owner || !CanGarrison(unit) ||
+                reserved > GarrisonCapacity || (inside
+                    ? position != tower.Center || orderCount != 0 || routeCount != 0 || melee
+                    : orderCount != 1 || unit.Holding || unit.CurrentOrder != UnitOrderKind.Move ||
+                        unit.Destination != tower.Center || unit.Orders.Peek().Members is not [var member] || member != id))
+                throw new InvalidDataException("Invalid watchtower reservation.");
+            _snapshotGarrisons[towerId] = reserved;
+            unit.GarrisonId = towerId;
+            unit.Garrisoned = inside;
         }
         foreach (int id in _snapshotRemainingIds) RemoveSnapshotUnit(id);
         _snapshotRemainingIds.Clear();

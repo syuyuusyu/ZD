@@ -121,6 +121,22 @@ public sealed class UnitOrders(UnitWorld world, MapCamera camera, int playerId, 
 	public void Manage(BuildAction action, int id) =>
 		Submit(new BuildCommand(playerId, ++_sequence, action, BuildingId: id));
 
+	public void Garrison(int towerId)
+	{
+		CancelDrag();
+		foreach (var ids in _selected.Order().Chunk(100))
+			Submit(new GarrisonCommand(playerId, ++_sequence, ids, towerId));
+		Acknowledge(UnitReply.Move);
+	}
+
+	public void SelectGarrison(int towerId)
+	{
+		ClearSelection();
+		foreach (var unit in world.Units.Values)
+			if (unit.GarrisonId == towerId && unit.CanControl(playerId)) _selected.Add(unit.Id);
+		Acknowledge(UnitReply.Select);
+	}
+
 	public void Stop()
 	{
 		foreach (var ids in _selected.Chunk(100))
@@ -205,7 +221,7 @@ public sealed class UnitOrders(UnitWorld world, MapCamera camera, int playerId, 
 		{
 			if (!unit.IsZombie && !unit.CanControl(playerId)) continue;
 			if (unit.IsZombie && world.Fog?.IsVisible((Vector2I)unit.Position) == false) continue;
-			var feet = UnitView.Feet(unit, projection, DisplayFraction);
+			var feet = UnitView.DisplayFeet(world, unit, projection, DisplayFraction);
 			float scale = unit.IsZombie ? UnitArt.Scale(unit.Definition.Type) : 1;
 			float lift = unit.State == ZombieState.Vaulting ? UnitView.VaultLift(unit, world.Tick) : 0;
 			var center = canvas * (feet + Vector2.Up * (lift + (unit.IsZombie ? 12 * scale : 8)));
@@ -242,7 +258,7 @@ public sealed class UnitOrders(UnitWorld world, MapCamera camera, int playerId, 
 		foreach (var unit in world.Units.Values)
 		{
 			if (!unit.CanControl(playerId) || unit.Definition != clicked.Definition) continue;
-			var center = canvas * (UnitView.Feet(unit, camera.Projection, DisplayFraction) + Vector2.Up * 8);
+			var center = canvas * (UnitView.DisplayFeet(world, unit, camera.Projection, DisplayFraction) + Vector2.Up * 8);
 			if (viewport.HasPoint(center)) _selected.Add(unit.Id);
 		}
 		Acknowledge(UnitReply.Select);
@@ -278,7 +294,7 @@ public sealed class UnitOrders(UnitWorld world, MapCamera camera, int playerId, 
 		foreach (var unit in world.Units.Values)
 		{
 			if (!unit.CanControl(playerId)) continue;
-			var center = canvas * (UnitView.Feet(unit, camera.Projection, DisplayFraction) + Vector2.Up * 8);
+			var center = canvas * (UnitView.DisplayFeet(world, unit, camera.Projection, DisplayFraction) + Vector2.Up * 8);
 			if (!box.HasPoint(center)) continue;
 			hit = true;
 			_selected.Add(unit.Id);

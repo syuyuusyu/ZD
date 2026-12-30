@@ -79,11 +79,21 @@ public partial class BuildingView
     private void DrawSolarTop(Building b, Vector2 center, float angle)
     {
         bool lit = AnimationsEnabled && MachineryRunning(b);
+        bool advanced = b.Definition.Kind == BuildingKind.AdvancedMill;
+        var sprite = SpriteFor(b.Definition.Kind);
+        var deck = advanced ? SteelBase : TimberBase;
+        var tint = MachineryRunning(b) || b.Upgrading ? Colors.White : new Color(0.68f, 0.7f, 0.75f);
+        DrawSetTransform(center - new Vector2(626, 800) * 0.1f, 0, Vector2.One * 0.1f);
+        DrawColoredPolygon(deck.Points, tint, deck.UV, sprite);
+        DrawSetTransform(Vector2.Zero);
         float pitch = 0.72f + 0.31f * Mathf.Sin(angle);
         var pose = new Transform2D(Vector2.Right * 56, Vector2.Down * (61 * Mathf.Cos(pitch)), center);
-        DrawLine(center - Vector2.Right * 32, center + Vector2.Right * 32, _steel, 8);
-        DrawPanel(SpriteFor(b.Definition.Kind), b.Definition.Kind == BuildingKind.AdvancedMill,
-            pose * PanelInverse, angle, MachineryRunning(b) ? Colors.White : new Color(0.68f, 0.7f, 0.75f), lit);
+        DrawLine(center - Vector2.Right * 32 + Vector2.Down * 15, center + Vector2.Right * 32 + Vector2.Down * 15, _steel, 7);
+        DrawLine(center - Vector2.Right * 26 + Vector2.Down * 17, center - Vector2.Right * 17 + Vector2.Down * 7,
+            advanced ? _steel : _shade, 5, true);
+        DrawLine(center + Vector2.Right * 26 + Vector2.Down * 17, center + Vector2.Right * 17 + Vector2.Down * 7,
+            advanced ? _steel : _shade, 5, true);
+        DrawPanel(sprite, advanced, pose * PanelInverse, angle, tint, lit);
         DrawSetTransform(Vector2.Zero);
     }
 

@@ -59,7 +59,8 @@ public partial class UnitView : Node2D
     public int LocalPlayer { get; set; }
     private ulong _snapshotFrame;
 
-    private readonly record struct Effect(CombatEvent Data, WeaponDefinition Weapon, float Duration, UnitType Shooter, float Height);
+    private readonly record struct Effect(CombatEvent Data, WeaponDefinition Weapon, float Duration,
+        UnitType Shooter, float Height, int TowerSlot, bool Ballista);
 
     // Called after each simulation step, including when several steps occur in one frame.
     public void CaptureEvents(BuildingView buildings = null, BattleAudio audio = null)
@@ -117,12 +118,14 @@ public partial class UnitView : Node2D
             UnitType shooter = default;
             // Ordinary infected emit only Damage. Splash and burn ticks must not
             // restart a swing or turn the attacker toward a secondary victim.
+            int slot = -1;
             if (e.Kind is CombatEventKind.Shot or CombatEventKind.Sweep or CombatEventKind.AcidLaunch or CombatEventKind.Damage &&
                 _world.Units.TryGetValue(e.SourceId, out var source) &&
                 (e.Kind != CombatEventKind.Damage || source.IsZombie && source.Weapon.Shape == AttackShape.Single))
             {
                 weapon = source.Weapon;
                 shooter = source.Definition.Type;
+                if (source.Garrisoned) slot = _world.GarrisonSlot(source);
                 _poses.TryGetValue(e.SourceId, out var pose);
                 pose.Type = source.Definition.Type;
                 pose.Direction = e.To - e.From;
@@ -149,7 +152,8 @@ public partial class UnitView : Node2D
             if (duration > 0 && _effects.Count < 512)
             {
                 float height = _poses.TryGetValue(e.TargetId, out var victim) ? 11 * UnitArt.Scale(victim.Type) : 11;
-                _effects.Add(new Effect(e, weapon, duration, shooter, height));
+                bool ballista = e.Kind == CombatEventKind.Shot && weapon == null && _world.Buildings.ContainsKey(e.SourceId);
+                _effects.Add(new Effect(e, weapon, duration, shooter, height, slot, ballista));
             }
         }
         // Developer removals can bypass combat events.
@@ -227,6 +231,14 @@ public partial class UnitView : Node2D
         return projection.ToWorld(unit.PreviousPosition.Lerp(unit.Position, fraction));
     }
 
+    private static Vector2 DeckOffset(int slot, MapProjection projection) =>
+        new((slot % 2 == 0 ? -1 : 1) * (projection.Isometric ? 12 : 10),
+            (projection.Isometric ? -60 : -5) + (slot / 2) * 16);
+
+    internal static Vector2 DisplayFeet(UnitWorld world, Unit unit, MapProjection projection, float fraction = 1f) =>
+        unit.Garrisoned ? projection.ToWorld(unit.Position) + DeckOffset(world.GarrisonSlot(unit), projection)
+            : Feet(unit, projection, fraction);
+
     public override void _Process(double delta)
     {
         if (_pulse > 0)
@@ -296,7 +308,7 @@ public partial class UnitView : Node2D
                 lastId = Mathf.Max(lastId, unit.Id);
             }
             if (unit.IsZombie && _world.Fog?.IsVisible((Vector2I)unit.Position) == false) continue;
-            var feet = Feet(unit, projection, fraction);
+            var feet = DisplayFeet(_world, unit, projection, fraction);
             if (viewport.HasPoint(feet)) VisibleCount++;
             if (!visible.HasPoint(feet)) continue;
             if (Detail == DetailMode.Placeholder)
@@ -428,6 +440,13 @@ public partial class UnitView : Node2D
         bool locomotion = frame < 2 || UnitArt.IsMoving(frame);
         pose.Facing = UnitArt.FacingFor(screenDirection, pose.Facing, locomotion && unit.State != ZombieState.Attack);
         _poses[unit.Id] = pose;
+        // Recoil and the short forward melee lunge follow the same tick as
+        // the impact pose. Leave the feet used by selection and movement alone.
+        if (frame is 7 or 11 or 17 or 20)
+        {
+            float push = unit.IsZombie || pose.Punch || unit.Definition.Type == UnitType.Mutant ? 4f : -3f;
+            feet += screenDirection.Normalized() * (frame is 17 or 20 ? push * 0.4f : push);
+        }
         Color tint = unit.IsZombie && !unit.Assailant ? new Color(1, 0.93f, 0.96f) : Colors.White;
         float substep = InterpolateMovement ? fraction : 0;
         float pitch = unit.State == ZombieState.Vaulting ? 0 :
@@ -500,9 +519,17 @@ public partial class UnitView : Node2D
                     var weapon = effect.Weapon;
                     var facing = UnitArt.FacingFor(to - from, UnitArt.Facing.Right, false);
                     var offset = UnitArt.Muzzle(effect.Shooter, facing);
-                    var shotFrom = from + offset;
+                    if (effect.TowerSlot >= 0) from += DeckOffset(effect.TowerSlot, projection);
+                    var shotFrom = effect.Ballista
+                        ? from + Vector2.Up * (projection.Isometric ? 63 : 2) + (to - from).Normalized() * 21
+                        : from + offset;
                     var shotTo = to + Vector2.Up * effect.Height;
-                    if (weapon == null)
+                    if (effect.Ballista)
+                    {
+                        var head = shotFrom.Lerp(shotTo, Mathf.Min(1, 0.25f + (1 - life) * 1.2f));
+                        DrawLine(head - shotFrom.DirectionTo(shotTo) * 14, head, _flash with { A = life }, 2, true);
+                    }
+                    else if (weapon == null)
                     {
                         DrawLine(shotFrom, shotTo, _flash with { A = life }, 1, true);
                         DrawCircle(shotFrom, 1.5f * life, _flash with { A = life });

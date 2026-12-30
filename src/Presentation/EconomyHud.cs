@@ -43,6 +43,19 @@ public partial class MapHud
         QueueRedraw();
     }
 
+    internal void OnGarrison(CommandResult result)
+    {
+        _economyNotice = result switch
+        {
+            CommandResult.Success => "已指派驻军 · 选中哨塔按 G 选择守军，右键地面撤出",
+            CommandResult.Limit => "哨塔已满，含在途守军最多 4 人",
+            CommandResult.Forbidden => "只能将自己的士兵部署到己方哨塔",
+            _ => "需可到达哨塔的游侠、士兵、狙击手或火箭兵"
+        };
+        _economyNoticeTime = 2.4;
+        QueueRedraw();
+    }
+
     public void OnProduction(ProductionCommand command, CommandResult result)
     {
         _economyNotice = result switch

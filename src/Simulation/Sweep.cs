@@ -27,7 +27,7 @@ public sealed partial class UnitWorld
         _sweepHits.Add(attacker.TargetId);
         _index.Query(from, weapon.Radius, _combatNearby, soldiersOnly: !weapon.FriendlyFire);
         foreach (var victim in _combatNearby)
-            if (victim != attacker && victim.Id != attacker.TargetId && InArc(victim.Position))
+            if (victim != attacker && victim.Id != attacker.TargetId && !victim.Garrisoned && InArc(victim.Position))
                 _sweepHits.Add(victim.Id);
         if (_buildings.Count != 0)
             foreach (var building in NearbyBuildings((Vector2I)from))

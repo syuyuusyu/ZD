@@ -8,7 +8,7 @@ using System.Threading.Tasks;
 // All callbacks run on the main thread. Only the host advances the simulation.
 public sealed partial class LanSession : IDisposable
 {
-    private const int Protocol = 0x5a440913;
+    private const int Protocol = 0x5a440914;
     private const byte Hello = 1, Frame = 2, Command = 3, Result = 4, Applied = 5, Resync = 6, Roster = 7;
     private readonly List<TerrainChange> _changes = new();
     private TcpListener _listener;

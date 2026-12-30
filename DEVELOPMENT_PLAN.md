@@ -52,6 +52,14 @@ ZD 是一款使用 Godot 4 .NET 和 C# 开发的 2D 合作生存 RTS。玩家指
 
 **设计稿**　[交互预览](docs/ui/command-deck.html)和[35 项缩略图](docs/ui/buildings.png)供对照。实机以模拟数据为准。经济首波第 13 天自动开战，单机 Enter 可提前开战，双人需分别确认。每 90 秒游戏时间为一天，金钱每 30 秒结算一次，每天共 3 次。后续按固定日期开波。本局现实用时不乘试玩倍速，重开或快读重新计时。联机禁用本地暂停。
 
+**施工、维修与防线战斗**　已通过本机窗口操作、专项模拟、回放和双进程联机。见[验收和复测命令](#施工维修与驻军验收)及[正式游戏合并验收](#正式游戏合并验收)。下一步跨设备复测密集墙门前的驻军选取、塔顶遮挡和联机操作反馈。
+
+- [x] **F1** 切换视角。正俯视按占地复用建筑贴图。正常工期下可见施工进度、脚手架、吊钩和敲击。满资源试摆按 **Shift + F1** 展开面板并关闭「瞬时生产」后再手动下单。
+- [x] 单选己方已完工、未感染且未升级中的受损建筑，按 **R** 或点击维修。已有 R 生产操作的设施用 **Y** 维修。受击后等 5 秒，按各资源原价 × 损伤比例 × 50% 向上取整，一次修满。
+- [x] **B → 6 → 3 / 7** 放木 / 石哨塔。选游侠、士兵、狙击手或火箭兵右键己方成塔，最多 4 人，射程分别 +2 / +3 格。左键选塔按 **G** 再右键地面撤出。塔毁守军存活。
+- [x] 经济局 **B → 6 → 6** 选择石门，**R** 旋转，左键定下三格门轴的中心。石门花费 60 金 9 石，工期 20 秒。满资源试摆 **F7** 保留北侧防御区，需手动摆门。
+- [x] 攻击有动作、弹道和命中反馈。远程守军能越过己方及队友的墙、门、哨塔和弩塔射击，喷火与近战仍受阻。普通移动不主动开火，边走边接敌使用 **A** 攻击移动。
+
 **战斗单位美术**　7 种守军与 8 种感染者共 23 套外观已按地图实际位移迈步。正常行进和冲锋每轮十个姿势，丧尸游荡采用八个等距离的短步姿势，近景阴影跟随落脚位置。见[常规五波游荡和冲锋前后对照](docs/concept-art/zombie-ground-compare.mp4)。上版从常规五波入口录制[实机视频](docs/concept-art/five-distance.mp4)与[半速对照](docs/concept-art/five-distance-compare.mp4)。另见[八向行军与交战](docs/concept-art/unit-distance.mp4)、[各兵种步长与提示词](docs/concept-art/unit-distance-prompts.md)和[验收记录](#战斗单位动画验收)。下一步检查高楼和城门前的遮挡。
 
 **地图布局与主题**　随机预览、建筑测试地图和满资源试摆按 T 依次切换[废土](src/Presentation/WastelandTheme.cs)、[末日城市](src/Presentation/CityTheme.cs)和[最后的灯火](src/Presentation/LastLightsTheme.cs)，沿用当前只读 [MapLayout](src/Simulation/MapLayout.cs)。默认废土，预览按 G 查看占格。种子 731 加 6 处废墟，三种主题的 16,384 格遮罩一致，岩石和废墟共 3,281 格，低于 30% 上限。两种建筑试玩仍保留营地、资源、北口与 67 格实体。见[同镜头对照、实机验收与复测命令](docs/concept-art/city-preview.md)。下一步检查正俯视地标边角和密集队形的贴墙辨识度。
@@ -78,7 +86,7 @@ ZD 是一款使用 Godot 4 .NET 和 C# 开发的 2D 合作生存 RTS。玩家指
 
 **M9 已跑通[默认电网单人开局与首波](#m9-默认电网开局验收记录)。** 经济顶栏显示对局分秒，备战提示显示来袭方向和数量。下一步用默认电网跨设备复测两席扩张、燃料短缺与升级断电恢复，并收集真人试玩反馈。
 
-F5 进入[开局设置](#开局设置与单位配置)，选择[经济与生产](#m9-经济与生产)、[单人开发者试玩](#开发者试玩)、常规五波、重装试玩或局域网。开发者试玩支持暂停和单步、加速、快速搭建基地、刷怪、调试显示与本机快存快读。经济局每人 4 游侠、1 士兵，各自经营，第 13 天首袭。局域网由房主勾选模式，双方需使用协议 `0x5a440913`。开局锁定兵种和电网参数，来宾只在本局采用房主参数。常规单机和重装试玩可按 Shift + T 切换，经济局禁用该键。
+F5 进入[开局设置](#开局设置与单位配置)，选择[经济与生产](#m9-经济与生产)、[单人开发者试玩](#开发者试玩)、常规五波、重装试玩或局域网。开发者试玩支持暂停和单步、加速、快速搭建基地、刷怪、调试显示与本机快存快读。经济局每人 4 游侠、1 士兵，各自经营，第 13 天首袭。局域网由房主勾选模式，双方需使用协议 `0x5a440914`。开局锁定兵种和电网参数，来宾只在本局采用房主参数。常规单机和重装试玩可按 Shift + T 切换，经济局禁用该键。
 
 **试玩窗口**　五波主场景独立启动时默认全屏，按 **F11** 切换窗口和全屏。命令行用 `godot --path . --windowed` 可直接以窗口启动。若编辑器嵌入了游戏画面，请改用独立窗口运行。
 
@@ -1284,3 +1292,36 @@ bash tests/performance.sh
 
 - [x] 依照[角色设定](docs/concept-art/sniper-v1.md)，接入[狙击手 15 句英式女声](assets/audio/voices/en/Sniper)。`dotnet build ZD.csproj --no-restore -p:UseSharedCompilation=false` 0 警告、0 错误，`bash tests/smoke.sh`、Command、Roster、BattleAudio 通过。设 `export GODOT_MCP_RUNTIME=0` 后运行 `godot --headless --path . res://tests/UnitVoiceTests.tscn`，覆盖 3 个兵种共 45 条语音、6 种操作和编队召回。
 - [x] `godot --windowed --path . --resolution 320x180 --fixed-fps 30 --write-movie /tmp/zd-sniper.avi res://tests/UnitVoiceTests.tscn` 通过。三者混编优先狙击手，验证独立轮换、静音、停止和未配音兵种。实录试听游侠问候接狙击手移动，后者捕获 72,192 帧，峰值 0.3807。仅做本地审查，未跨机试听。
+
+### 施工、维修与驻军验收
+
+2026-12-29，Windows，i7-13700KF、RTX 4080、Godot 4.8 .NET Debug、D3D12 Forward+。以下命令在项目根目录运行，`godot` 指 Godot 4.8 .NET 控制台版。使用 Git Bash 运行脚本时应让 `res://` 路径原样传入 Godot。
+
+```bash
+dotnet build ZD.csproj
+export GODOT_MCP_RUNTIME=0
+godot --headless --path . res://tests/FortificationTests.tscn
+godot --headless --path . res://tests/LanTests.tscn
+godot --path . --windowed --resolution 1152x648 res://tests/BuildingAnimationTests.tscn -- --animation-shot=fort-art
+godot --path . --windowed --resolution 1152x648 res://tests/UnitAnimationTests.tscn -- --animation-shot=fort-attack
+bash tests/smoke.sh
+bash tests/replay.sh
+bash tests/lan-match.sh
+bash tests/lan-match.sh --economy
+bash tests/performance.sh
+```
+
+| 验收项 | 实测 |
+| --- | --- |
+| 构建与操作 | 构建 0 警告、0 错误，冒烟和 18 个无窗口场景通过。窗口测试检查 24 种正俯视建筑资源和 23 套单位外观。检查两种投影的施工帧变化、暂停帧稳定、半工期兵营截图、塔顶右键进驻、500/600 木哨塔显示 5 金 1 木并点击修满、G 选兵撤出。截图位于本机 `.godot/fort-art-*.png` 与 `.godot/fort-attack-*.png`。 |
+| 石门窗口复测 | [BuildingAnimationTests](tests/BuildingAnimationTests.cs) 关闭免费建造和瞬时生产，按 B、PageUp、5、三次 R，实放斜向石门。扣 60 金 9 石，400 步后 1200 生命，右键移动的士兵经过门中心抵达另一侧。按上方命令检查 `ZD_STONE_GATE_CONTROLS_OK` 和 `.godot/fort-art-stone-*.png`。Building、Navigation、Command、Economy（含四向升级）、Fortification、Developer 通过。 |
+| [防御专项](tests/FortificationTests.cs)与[联机专项](tests/LanTests.cs) | 两席射手可射过 7 种友方防御，兵营挡枪，墙挡喷火和近战。未完工、跨席、感染、升级和缺少石材均拒修。覆盖 4 个预留位、射程内外、实战毁塔、途中和驻塔快存恢复、来宾冷却期拒修和半血维修扣 13 金 3 木。 |
+| 录制与联机 | 19 组回放录制与校验通过。新增 `fort` 共 520 步，终态哈希前缀 `42781FD6F5AC47DE`。同机双进程常规与经济五波分别于 6445、62115 步结束，两端终态和时间线一致。终态哈希前缀分别为 `96A5ABBDF609D4E9`、`B70060FA85F812BC`。未验证跨设备联机。 |
+| 性能 | 53 项终态基线通过。正面交战 30,000 丧尸与 100 名守军、120 步，模拟步 P95 / 最大值无窗口 33.743 / 39.907 ms，窗口 1152×648 正常绘制 34.199 / 35.364 ms，帧间隔 P95 / 最大值 44.795 / 46.765 ms。两次各分配 1117.7 KiB，GC 0。 |
+
+### 正式游戏合并验收
+
+- [x] 合并 `12c8cdc` 与 `0d6fdb3`。联机双方须使用协议 `0x5A440914`。观察者和维修冷却分别使用建筑标志 `0x20`、`0x40`。新快存使用 `0x5A445302`，用两边旧代码生成的 5 份快存均能恢复。
+- [x] 构建 0 警告、0 错误，`bash tests/smoke.sh` 通过。按上方命令复测 Fortification、Lan、Developer、Observer、Command、Hud 和 BuildingAnimation。1152×648 窗口覆盖 24 种建筑、进驻、维修、撤出和穿过石门。工坊 R 排入研究、Y 维修，保留原队列。
+- [x] `bash tests/replay.sh` 通过 19 组。`bash tests/lan-match.sh` 和追加 `--economy` 的同机双进程测试分别运行 6,445 和 62,620 步，时间线和终态两端一致，哈希前缀分别为 `7FDECCECC4D63F0C` 和 `4DEF0E5B1D2571B3`。未做跨设备测试。
+- [x] `bash tests/performance.sh` 通过 53 项终态校验。Apple M4 Pro、Godot 4.8 .NET Debug，30,000 丧尸与 100 名守军正面交战 120 步，模拟步 P95 / 最大值无窗口 51.965 / 66.320 ms，1152×648 正常绘制 50.137 / 55.929 ms，帧间隔 P95 / 最大值 58.008 / 65.929 ms。各分配 1117.7 KiB，GC 0。两种模式模拟步 P95 均略超 20 TPS 的 50 ms 预算。

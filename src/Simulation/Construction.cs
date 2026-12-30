@@ -301,9 +301,34 @@ public sealed partial class UnitWorld
         return next;
     }
 
+    // Each material is charged independently, rounding up even a small repair.
+    // Outside economy matches the Gold component denotes construction points.
+    internal Price RepairCost(Building building)
+    {
+        if (FreeBuild) return default;
+        var definition = building.Definition;
+        int missing = definition.MaxHealth - building.Health;
+        int divisor = definition.MaxHealth * 2;
+        int Part(int value) => (int)(((long)value * missing + divisor - 1) / divisor);
+        if (!EconomyEnabled) return new Price(Part(definition.Cost));
+        var cost = EconomyRules.Building(definition.Kind).Cost;
+        return new Price(Part(cost.Gold), Part(cost.Wood), Part(cost.Stone), Part(cost.Iron), Oil: Part(cost.Oil));
+    }
+
     internal CommandResult CheckManagement(int player, Building building, BuildAction action)
     {
         if (building.OwnerId != player) return CommandResult.Forbidden;
+        if (action == BuildAction.Repair)
+        {
+            if (!building.Complete || building.Health <= 0) return CommandResult.Invalid;
+            if (building.Infected) return CommandResult.Infected;
+            if (building.Upgrading) return CommandResult.Upgrading;
+            if (building.Health == building.Definition.MaxHealth) return CommandResult.Undamaged;
+            if (Tick < building.RepairAllowedTick) return CommandResult.RepairCooldown;
+            var cost = RepairCost(building);
+            if (EconomyEnabled) return CheckCost(Economy(player), cost);
+            return Points(player) >= cost.Gold ? CommandResult.Success : CommandResult.InsufficientPoints;
+        }
         if (building.Id == BaseId || building.Id == SecondBaseId) return CommandResult.Forbidden;
         if (building.Infected) return CommandResult.Infected;
         if (action == BuildAction.Demolish && building.Complete &&
@@ -347,6 +372,13 @@ public sealed partial class UnitWorld
         if (permission != CommandResult.Success) return permission;
         switch (command.Action)
         {
+            case BuildAction.Repair:
+                var price = RepairCost(building);
+                if (EconomyEnabled) ChangeStock(player, price, -1);
+                else _points[player] -= price.Gold;
+                building.Health = building.Definition.MaxHealth;
+                building.RepairAllowedTick = 0;
+                break;
             case BuildAction.Pause when !building.Complete && !building.Paused:
                 building.Paused = true;
                 break;
@@ -416,6 +448,7 @@ public sealed partial class UnitWorld
 
     internal void RemoveBuilding(Building building)
     {
+        if (building.Definition.IsWatchtower) ReleaseGarrison(building.Id);
         if (building.Clearing)
             foreach (var (id, exit) in _exits)
                 if (exit.Site == building) _exits.Remove(id);

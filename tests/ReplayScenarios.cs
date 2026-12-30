@@ -18,6 +18,12 @@ internal static class ReplayScenarios
         var world = new UnitWorld(map, rules: name is "economy" or "farm" or "warehouse" or "market" or "bank" or "industry" ? EconomyMatch.WideGrid : null);
         switch (name)
         {
+            case "fort":
+                world.StartDeveloperTrial();
+                world.FillDeveloperStock();
+                world.Buildings[world.BaseId].Health -= 200;
+                world.Buildings[world.BaseId].RepairAllowedTick = 100;
+                break;
             case "abilities":
                 SpawnAbilities(world);
                 break;
@@ -209,6 +215,16 @@ internal static class ReplayScenarios
         int tick = world.Tick + 1;
         int seq = tick * 10;
         if (name is "horde" or "roam") return;
+        if (name == "fort")
+        {
+            if (tick == 1) submit(new BuildCommand(1, seq, BuildAction.Place, BuildingKind.WoodWatchtower, new(68, 67)));
+            if (tick is 99 or 100) submit(new BuildCommand(1, seq, BuildAction.Repair, BuildingId: world.BaseId));
+            if (tick == 301)
+                submit(new GarrisonCommand(1, seq, world.Units.Keys.OrderDescending().ToArray(),
+                    world.Buildings.Values.Single(b => b.Definition.IsWatchtower).Id));
+            if (tick == 460) submit(new MoveCommand(1, seq, [world.Units.Keys.Min()], new(68.5f, 69.5f)));
+            return;
+        }
         if (name == "grid")
         {
             if (GridCommand(world) is { } command) submit(command);
@@ -373,10 +389,15 @@ internal static class ReplayScenarios
     {
         int soldiers = world.Units.Values.Count(u => !u.IsZombie);
         int zombies = world.Units.Values.Count(u => u.IsZombie);
-        if (world.Units.Values.Any(u => !map.IsWalkable((Vector2I)u.Position)))
+        if (world.Units.Values.Any(u => !map.IsWalkable((Vector2I)u.Position, friendly: !u.IsZombie)))
             throw new Exception($"{name}: unit ended on blocked terrain");
         switch (name)
         {
+            case "fort":
+                if (world.Units.Values.Count(u => u.Garrisoned) != 3 ||
+                    world.Units[world.Units.Keys.Min()].GarrisonId != 0 || world.BaseHealth != 5000)
+                    throw new Exception("fort: repair, four-place garrison or exit diverged");
+                break;
             case "abilities":
                 if (!world.Units[7].Veteran || world.Units.Values.Any(u => u.Burning) ||
                     world.Units[2].HealthHundredths <= 10600)
@@ -499,6 +520,7 @@ internal static class ReplayScenarios
         "hearing" => 8,
         "sweep" => 480,
         "grid" => 1800,
+        "fort" => 520,
         "economy" => EconomyReady + 400,
         "farm" => FarmComplete + 20,
         "warehouse" => WarehouseComplete + 6 * EconomyRules.Period,
@@ -532,6 +554,10 @@ internal static class ReplayScenarios
     internal static void Observe(string name, UnitWorld world)
     {
         if (name == "grid") ObserveGrid(world);
+        if (name == "fort" && (world.Tick == 99 && world.BaseHealth != 4800 ||
+            world.Tick == 100 && world.BaseHealth != 5000 ||
+            world.Tick == 459 && world.Units.Values.Count(unit => unit.Garrisoned) != 4))
+            throw new Exception($"fort: unexpected repair or garrison at {world.Tick}");
         if (name == "bank" && world.Tick is BankComplete - 1 or BankComplete)
         {
             bool active = world.Tick == BankComplete;

@@ -57,6 +57,7 @@ public partial class MapHud
                 index == 11 && _buildingRemovableCount > 0 ? 100 : 0;
         if (_economyBuilding?.OwnerId != _economyPlayer) return 0;
         if (!_economyBuilding.Complete) return index == 0 ? 104 : index == 11 ? 105 : 0;
+        if (index == 0 && ShowCrew && !_economyBuilding.Infected) return 108;
         return index == 11 && _buildingRemovableCount > 0 ? 100 : 0;
     }
 
@@ -64,6 +65,7 @@ public partial class MapHud
     {
         if (BuildButton(y).HasPoint(p)) return 102;
         if (mode == CommandMode.Build && (_buildPage != 0 || _tool != null) && BackButton(y).HasPoint(p)) return 103;
+        if (mode == CommandMode.Normal && ShowRepair && BackButton(y).HasPoint(p)) return 107;
         if (p.X < 1266) return 0;
         for (int i = 0; i < 12; i++)
             if (DeckCell(y, i).HasPoint(p)) return GridSlot(i, mode);
@@ -124,6 +126,16 @@ public partial class MapHud
             Text(1214, y + 99, "Esc", _muted, 13);
             AddSlot(back, 103, "Esc · 返回上一级");
         }
+        else if (_mode == CommandMode.Normal && ShowRepair)
+        {
+            var repair = BackButton(y);
+            bool ready = _economyWorld.CheckManagement(_economyPlayer, selected, BuildAction.Repair) == CommandResult.Success;
+            Panel(repair, ready);
+            HudIcon(new Rect2(1118, y + 96, 28, 28), "hp");
+            Text(1158, y + 117, "维修", ready ? MatchMint : _muted, 18);
+            Text(1226, y + 100, RepairKey.ToString(), MatchGold, 14);
+            AddSlot(repair, 107, RepairHint());
+        }
         DrawSelectionType(y);
         if (selected != null) DrawFacilityStatus(y, selected);
         else if (_buildingSelectionCount > 1)
@@ -141,6 +153,9 @@ public partial class MapHud
             if (building) DrawBuildCell(r, i, slot);
             else if (selected != null && ProductionKey(i, out var product) is ProductionAction action)
                 DrawProductCell(r, i, selected, action, product);
+            else if (slot == 108)
+                Cell(r, slot, "people", $"驻军 {_economyWorld.GarrisonCount(selected)}/4", "G",
+                    $"射程 +{UnitWorld.TowerBonus(selected.Definition.Kind)} 格 · 右键哨塔进驻，G 选中驻军后右键地面撤出");
             else if (slot is 100 or 105)
                 Cell(r, slot, "cancel", slot == 105 ? "取消施工" : _buildingSelectionConfirming ? "确认拆除" : "拆除",
                     "Del", BuildingSelectionHint());
@@ -208,6 +223,7 @@ public partial class MapHud
                     $"\n全队限一座 · 开工需{EconomyBuildingName(facility)}运行";
             }
             else if (locked) tip += _economyMode ? $" · 需{ProductName(rule.Requires.Value)}" : " · 已建造";
+            if (def.IsWatchtower) tip += $" · 驻军 4 人 · 射程 +{UnitWorld.TowerBonus(kind)} 格";
             if (EconomyRules.VisionRange(kind) > 0) tip += $" · 视野 {EconomyRules.VisionRange(kind)} 格，可越过岩石";
             Cell(r, slot, kind.ToString(), EconomyButtonName(kind), key, tip, _tool?.Kind == kind, locked);
         }

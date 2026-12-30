@@ -37,7 +37,7 @@ public partial class Main
         bool append = left.ShiftPressed && Orders.InspectedEnemy == null && !inspectingAlly;
         if (!left.Pressed && Orders.BoxTo(left.Position) is Rect2 box)
             SelectBox(box, append);
-        else if (BuildingUnder(Pick(left.Pressed ? left.Position : Orders.DragStart.Value)) is { } site)
+        else if (ClickedSite(left.Pressed ? left.Position : Orders.DragStart.Value) is { } site)
             SelectBuilding(site, left.Pressed && left.DoubleClick, append);
         else
         {
@@ -179,6 +179,21 @@ public partial class Main
         }
         else _upgradeBuildings.Clear();
         _hud.UpdateBuildingUpgrades(source, _upgradeBuildings.Count, total, reason);
+    }
+
+    private void RepairSelectedBuilding()
+    {
+        if (World.Buildings.TryGetValue(_selectedBuilding, out var building) && building.OwnerId == PlayerId &&
+            building.Complete && building.Health < building.Definition.MaxHealth)
+            Orders.Manage(BuildAction.Repair, building.Id);
+    }
+
+    private void SelectTowerCrew()
+    {
+        if (!World.Buildings.TryGetValue(_selectedBuilding, out var tower) ||
+            !tower.Definition.IsWatchtower || tower.OwnerId != PlayerId) return;
+        Orders.SelectGarrison(tower.Id);
+        if (Orders.Selected.Count > 0) UseUnitSelection();
     }
 
     private void UpgradeSelectedBuildings()

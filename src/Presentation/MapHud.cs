@@ -61,6 +61,14 @@ public partial class MapHud : Node2D
 
     public void OnBuild(BuildCommand command, CommandResult result)
     {
+        if (command.Action == BuildAction.Repair)
+        {
+            _economyNoticeTime = 0;
+            _reason = result == CommandResult.Upgrading ? "升级期间暂不能维修" : Reason(result);
+            _refused = result == CommandResult.Success ? 0 : 1.5;
+            QueueRedraw();
+            return;
+        }
         _reason = result == CommandResult.Forbidden && command.Action == BuildAction.Demolish &&
             _economyMode && _economyWorld.Buildings.TryGetValue(command.BuildingId, out var b) &&
             b.OwnerId == _economyPlayer && b.Definition.Kind is BuildingKind.StoneWorkshop or BuildingKind.Foundry
@@ -83,6 +91,8 @@ public partial class MapHud : Node2D
         CommandResult.WallTooThick => "墙最多两层，请隔一格再建",
         CommandResult.Outside => "超出可建区域",
         CommandResult.InsufficientPoints => "建造点不足",
+        CommandResult.RepairCooldown => "受击后 5 秒内不能维修",
+        CommandResult.Undamaged => "建筑生命已满",
         CommandResult.InsufficientResources => "资源不足",
         CommandResult.NoWorkers => "剩余工人不足",
         CommandResult.NoFood => "食物供给不足",
@@ -138,6 +148,14 @@ public partial class MapHud : Node2D
         _buildingUpgradeSource is BuildingKind kind && EconomyRules.UpgradeTarget(kind).HasValue;
     private bool CanUpgradeBuildingSelection => HasBuildingUpgradeButton &&
         _buildingUpgradeCount > 0 && _buildingUpgradeReason == CommandResult.Success;
+    private bool OwnSite => _buildingSelectionCount == 1 && _economyBuilding is { Complete: true } &&
+        _economyBuilding.OwnerId == _economyPlayer;
+    internal bool ShowRepair => OwnSite && !_economyBuilding.Infected && !_economyBuilding.Upgrading &&
+        _economyBuilding.Health < _economyBuilding.Definition.MaxHealth;
+    private bool ShowCrew => OwnSite && _economyBuilding.Definition.IsWatchtower;
+    // Keep the fourth production shortcut on facilities that already use R.
+    internal Key RepairKey => ProductionKey(3, out _) == null ? Key.R : Key.Y;
+
     internal void UpdateSelectionType(UnitType? unit, BuildingKind? building, int index, int count)
     {
         if (_selectionUnitType == unit && _selectionBuildingType == building &&
@@ -267,11 +285,28 @@ public partial class MapHud : Node2D
 
     private string BuildingSelectionHint() => _buildingSelectionConfirming
         ? $"4 秒内再按 Delete 或点击确认，拆除 {_buildingRemovableCount} 座 · Esc 取消"
+        : ShowRepair ? RepairHint()
+        : ShowCrew ? "选中远程步兵后右键哨塔进驻 · G 选中驻军，再右键地面撤出"
         : HasBuildingUpgradeButton
             ? BuildingUpgradeHint()
             : _buildingRemovableCount == 0
                 ? "选中建筑不可拆除 · Esc 取消选择"
                 : "Delete 拆除或取消施工 · 双击选择屏内己方同类建筑 · Esc 取消";
+
+    private string RepairHint()
+    {
+        var site = _economyBuilding;
+        var price = _economyWorld.RepairCost(site);
+        string cost = _economyWorld.FreeBuild ? "免费" : _economyMode ? PriceLabel(price) : $"{price.Gold} 建造点";
+        var check = _economyWorld.CheckManagement(_economyPlayer, site, BuildAction.Repair);
+        string status = check switch
+        {
+            CommandResult.Success => $"{RepairKey} 修满",
+            CommandResult.RepairCooldown => $"受击后冷却 {Mathf.CeilToInt((site.RepairAllowedTick - _economyWorld.Tick) / (float)UnitWorld.TicksPerSecond)} 秒",
+            _ => Reason(check)
+        };
+        return $"生命 {site.Health}/{site.Definition.MaxHealth} · 维修 {cost} · {status}";
+    }
 
     private string BuildingUpgradeHint()
     {

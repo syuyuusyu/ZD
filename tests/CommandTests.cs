@@ -443,8 +443,8 @@ public partial class CommandTests : Node
             "Tab should switch unit types without changing selection or projection");
         Press(Key.Tab);
         Check(FullSelection() && game.ActiveBuildingKind == BuildingKind.WoodWatchtower &&
-            FirstSlot() == 0 && hud.ProductionKey(8, out _) == ProductionAction.Upgrade,
-            "Tab should replace movement with the selected watchtower's upgrade");
+            FirstSlot() == 108 && hud.ProductionKey(8, out _) == ProductionAction.Upgrade,
+            "Tab should replace movement with the selected watchtower's crew and upgrade controls");
         Press(Key.F1);
         Check(camera.Projection.Isometric && FullSelection() && game.ActiveBuildingKind == BuildingKind.WoodWatchtower,
             "F1 should change projection while retaining the mixed selection");

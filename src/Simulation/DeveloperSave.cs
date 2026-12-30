@@ -10,7 +10,8 @@ public sealed partial class UnitWorld
 {
     // Local developer saves are separate from the LAN protocol. Only a new world
     // can load one, including its own locked roster and electricity settings.
-    private const int DeveloperSaveFormat = 0x5A445301;
+    private const int LegacySaveFormat = 0x5A445301;
+    private const int DeveloperSaveFormat = 0x5A445302;
     internal const int DeveloperSaveLimit = 32 * 1024 * 1024;
     internal int DeveloperSequence => Math.Max(_lastSequence.GetValueOrDefault(1),
         _commands.Count == 0 ? 0 : _commands.Max(c => c.Sequence));
@@ -50,16 +51,32 @@ public sealed partial class UnitWorld
             throw new InvalidDataException("试玩存档损坏。");
         using var buffer = new MemoryStream(bytes, 0, size, writable: false);
         using var reader = new BinaryReader(buffer, new UTF8Encoding(false, true));
-        if (reader.ReadInt32() != DeveloperSaveFormat)
+        int format = reader.ReadInt32();
+        if (format != DeveloperSaveFormat && format != LegacySaveFormat)
             throw new InvalidDataException("试玩存档版本不兼容。");
         bool instant = reader.ReadBoolean();
         bool free = reader.ReadBoolean();
         var rules = UnitRules.Parse(reader.ReadString());
+        long terrainStart = buffer.Position;
+        try { return RestoreTrial(reader, rules, instant, free, buildingTrial, false, out map); }
+        catch (Exception e) when (format == LegacySaveFormat &&
+            e is InvalidDataException or EndOfStreamException or FormatException or ArgumentException)
+        {
+            // Two v1 writers used 0x20 for different fields. Retry the complete
+            // fortification layout in a fresh world, never on a partially loaded map.
+            buffer.Position = terrainStart;
+            return RestoreTrial(reader, rules, instant, free, buildingTrial, true, out map);
+        }
+    }
+
+    private static UnitWorld RestoreTrial(BinaryReader reader, UnitRules rules, bool instant, bool free,
+        bool buildingTrial, bool legacyRepair, out TestMap map)
+    {
         var restored = new TestMap { BuildingTrial = buildingTrial };
         if (!restored.ReadTerrain(reader, out bool full) || !full)
             throw new InvalidDataException("试玩存档缺少完整地图。");
         var world = new UnitWorld(restored, rules: rules) { DeveloperEnabled = true };
-        world.ReadSnapshot(reader);
+        world.ReadSnapshot(reader, legacyRepair);
         if (!world.EconomyEnabled || world.SecondBaseId != 0 ||
             world.Phase is not (DefensePhase.Preparing or DefensePhase.Fighting) ||
             !world.Buildings.TryGetValue(world.BaseId, out var hq) || hq.Definition.Kind != BuildingKind.Headquarters ||
@@ -69,7 +86,7 @@ public sealed partial class UnitWorld
         int pending = ReadNumber(reader, MaxSnapshotOrders);
         for (int i = 0; i < pending; i++)
             world.Submit(LanCommands.ReadForPlayer(reader, 1));
-        if (buffer.Position != size) throw new InvalidDataException("试玩存档存在多余数据。");
+        if (reader.BaseStream.Position != reader.BaseStream.Length) throw new InvalidDataException("试玩存档存在多余数据。");
         world.FreeBuild = free;
         world.InstantProduction = instant;
         map = restored;

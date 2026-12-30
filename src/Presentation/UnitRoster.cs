@@ -181,7 +181,8 @@ public partial class MapHud
         }
         Stat(0, "dmg", "伤害", weapon.Damage.ToString());
         Stat(1, "armor", "护甲", $"{d.Defense.Physical}%");
-        Stat(2, "target", "射程", $"{weapon.AttackRange:0.##}");
+        int bonus = _economyWorld.GarrisonBonus(u);
+        Stat(2, "target", "射程", bonus > 0 ? $"{weapon.AttackRange + bonus:0.##} (+{bonus})" : $"{weapon.AttackRange:0.##}");
         Stat(3, "speed", "移速", $"{d.MoveSpeed:0.##}");
         Stat(4, "rate", "攻速", $"{UnitWorld.TicksPerSecond / (float)weapon.AttackTicks:0.##}/秒");
         if (u.IsZombie) Stat(5, "sight", "视野", $"{d.SightRange:0.##}");

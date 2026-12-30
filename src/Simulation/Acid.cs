@@ -15,14 +15,15 @@ public sealed partial class UnitWorld
         ZombieTarget chase = default;
         if (spitter.AggroSourceId != 0 && TryGetAggroSource(spitter, out var defender, out var tower))
         {
+            int targetId = defender?.Id ?? tower.Id;
             var point = defender != null ? defender.Position : BuildingEdge(from, tower);
             float distance = from.DistanceSquaredTo(point);
             if (distance <= reachSquared && AcidLineClear(from, point, tower?.Id ?? 0))
-                return new ZombieTarget(spitter.AggroSourceId, point, distance,
+                return new ZombieTarget(targetId, point, distance,
                     defender != null ? defender.Definition.Attraction : tower.Definition.Attraction);
 
             chase = FindAggroTarget(spitter, defender, tower);
-            if (chase.Id == spitter.AggroSourceId && chase.DistanceSquared > reachSquared) return chase;
+            if (chase.Id == targetId && chase.DistanceSquared > reachSquared) return chase;
         }
 
         ZombieTarget best = default;
@@ -39,7 +40,8 @@ public sealed partial class UnitWorld
         if (_units.Count > ZombieCount)
         {
             _index.Query(from, range, _combatNearby, soldiersOnly: true);
-            foreach (var unit in _combatNearby) Consider(ref best, unit.Id, unit.Position, unit.Definition.Attraction, 0);
+            foreach (var unit in _combatNearby)
+                if (!unit.Garrisoned) Consider(ref best, unit.Id, unit.Position, unit.Definition.Attraction, 0);
         }
         if (_buildings.Count > 0)
             foreach (var building in NearbyBuildings((Vector2I)from))
@@ -120,7 +122,7 @@ public sealed partial class UnitWorld
             _index.Query(shot.To, weapon.Radius, _combatNearby, soldiersOnly: true);
             _combatNearby.Sort((a, b) => a.Id.CompareTo(b.Id));
             foreach (var unit in _combatNearby)
-                DamageUnit(shot.SourceId, shot.To, unit, weapon.Damage, weapon.DamageType);
+                if (!unit.Garrisoned) DamageUnit(shot.SourceId, shot.To, unit, weapon.Damage, weapon.DamageType);
 
             CollectAcidBuildings(shot.To, weapon.Radius);
             foreach (var building in _acidBuildings)

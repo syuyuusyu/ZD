@@ -187,6 +187,17 @@ public partial class HudTests : Node
         Click(game, DeckPoint(size, 980, 42));
         game._PhysicsProcess(0.05);
         Check(workshop.Jobs.SequenceEqual([Product.Farms]), "Cancel removed the wrong job");
+        workshop.Health -= 10;
+        Check(hud.ProductionKey(3, out var fourth) == ProductionAction.Queue && hud.RepairKey == Key.Y,
+            "A damaged workshop must keep R for research and show Y for repair");
+        Press(Key.R);
+        game._PhysicsProcess(0.05);
+        Check(workshop.Jobs.SequenceEqual([Product.Farms, fourth]) && hud.ShowRepair,
+            "R should queue research without repairing the workshop");
+        Press(Key.Y);
+        game._PhysicsProcess(0.05);
+        Check(workshop.Health == workshop.Definition.MaxHealth && workshop.Jobs.SequenceEqual([Product.Farms, fourth]),
+            "Y should repair the workshop without changing its queue");
         Press(Key.F1);
         camera.CenterOn(camera.Projection.ToWorld((barracks.Center + workshop.Center) / 2));
         Vector2 Screen(Building site) => game.GetCanvasTransform() * camera.Projection.ToWorld(site.Center);

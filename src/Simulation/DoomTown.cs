@@ -154,25 +154,27 @@ public sealed partial class UnitWorld
         return null;
     }
 
-    private bool CanHitDoom(Vector2 from, int source, WeaponDefinition weapon, DoomBuilding site)
+    private bool CanHitDoom(Vector2 from, int source, int ownerId, WeaponDefinition weapon, DoomBuilding site,
+        int rangeBonus = 0)
     {
         if (site.Health == 0 || Fog != null && !Fog.IsVisible(site)) return false;
         var edge = site.Edge(from);
+        float range = weapon.AttackRange + rangeBonus;
         float distance = from.DistanceSquaredTo(edge);
-        return distance >= weapon.MinRange * weapon.MinRange && distance <= weapon.AttackRange * weapon.AttackRange &&
-            CanFireThrough(from, edge, source, weapon.BlocksOnWalls, site.Id);
+        return distance >= weapon.MinRange * weapon.MinRange && distance <= range * range &&
+            CanFireThrough(from, edge, source, weapon.BlocksOnWalls, ownerId, targetId: site.Id);
     }
 
-    private DoomBuilding FindDoomTarget(Vector2 from, int source, WeaponDefinition weapon)
+    private DoomBuilding FindDoomTarget(Vector2 from, int source, int ownerId, WeaponDefinition weapon, int rangeBonus = 0)
     {
         var town = _map.BattleLayout.DoomTown.Area;
-        if (town.HasArea() && !town.Grow(Mathf.CeilToInt(weapon.AttackRange) + 1).HasPoint((Vector2I)from)) return null;
+        if (town.HasArea() && !town.Grow(Mathf.CeilToInt(weapon.AttackRange) + rangeBonus + 1).HasPoint((Vector2I)from)) return null;
         DoomBuilding best = null;
         float nearest = float.MaxValue;
         foreach (var site in _doomBuildings)
         {
             float distance = from.DistanceSquaredTo(site.Edge(from));
-            if (distance >= nearest || !CanHitDoom(from, source, weapon, site)) continue;
+            if (distance >= nearest || !CanHitDoom(from, source, ownerId, weapon, site, rangeBonus)) continue;
             nearest = distance;
             best = site;
         }
