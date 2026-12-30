@@ -41,6 +41,11 @@ public partial class UnitTuningMenu : CanvasLayer
     private Control _mainPage;
     private Control _battlePage;
     private Control _randomPage;
+    private Control _loadPage;
+    private VBoxContainer _saveList;
+    private Label _saveEmpty;
+    private ScrollContainer _saveScroll;
+    private PanelContainer _saveCard;
     private bool _formalSetup;
     private Label _randomTitle;
     private Button _randomStart;
@@ -60,6 +65,8 @@ public partial class UnitTuningMenu : CanvasLayer
     private UnitType _selectedType = UnitType.Soldier;
 
     internal event Action<UnitRules, int> Requested;
+    internal event Action<string> LoadRequested;
+    internal bool CanQuickLoad => _mainPage.Visible;
     internal IReadOnlyDictionary<UnitType, int> BattleForces => _battleForces;
     internal int MapSide { get; private set; }
     internal int MapSeed { get; private set; }
@@ -73,7 +80,7 @@ public partial class UnitTuningMenu : CanvasLayer
     };
     internal void OpenLan()
     {
-        if (!_formalSetup) Submit(3);
+        if (!_formalSetup && !_loadPage.Visible) Submit(3);
     }
 
     public override void _Ready()
@@ -107,7 +114,26 @@ public partial class UnitTuningMenu : CanvasLayer
     {
         CloseBattleSetup();
         CloseRandomMapSetup();
+        CloseLoadSetup();
         SetStatus(message, true);
+    }
+
+    internal void SetSaveFiles(string[] names)
+    {
+        foreach (Node child in _saveList.GetChildren()) child.Free();
+        _saveEmpty.Visible = names.Length == 0;
+        _saveScroll.Visible = names.Length != 0;
+        for (int index = 0; index < names.Length; index++)
+        {
+            string fileName = names[index];
+            var button = MakeButton("Save_" + index, fileName, PanelRaised, false);
+            button.Alignment = HorizontalAlignment.Left;
+            button.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
+            button.ClipText = true;
+            button.TooltipText = fileName;
+            button.Pressed += () => SelectSave(fileName);
+            _saveList.AddChild(button);
+        }
     }
 
     private void BuildUi()
@@ -141,6 +167,10 @@ public partial class UnitTuningMenu : CanvasLayer
         formal.TooltipText = "单人百日生存 · 随机地图 · 战争迷雾 · 10 波尸潮";
         formal.Pressed += () => OpenRandomMapSetup(formal: true);
         header.AddChild(formal);
+        var load = MakeButton("LoadSave", "读取存档", new Color("35584b"), false);
+        load.CustomMinimumSize = new Vector2(126, 42);
+        load.Pressed += OpenLoadSetup;
+        header.AddChild(load);
 
         var columns = new HBoxContainer { SizeFlagsVertical = Control.SizeFlags.ExpandFill };
         columns.AddThemeConstantOverride("separation", 12); page.AddChild(columns);
@@ -222,6 +252,7 @@ public partial class UnitTuningMenu : CanvasLayer
 
         BuildBattleSetup();
         BuildRandomMapSetup();
+        BuildLoadSetup();
     }
 
     private void BuildBattleSetup()
@@ -343,6 +374,79 @@ public partial class UnitTuningMenu : CanvasLayer
         _randomStart.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
         _randomStart.Pressed += SubmitRandomMap;
         buttons.AddChild(_randomStart);
+    }
+
+    private void BuildLoadSetup()
+    {
+        var center = new CenterContainer { Name = "LoadSaveSetup", AnchorRight = 1, AnchorBottom = 1,
+            Visible = false, MouseFilter = Control.MouseFilterEnum.Stop };
+        _loadPage = center;
+        _root.AddChild(center);
+        var card = _saveCard = new PanelContainer { Name = "LoadSaveCard",
+            MouseFilter = Control.MouseFilterEnum.Stop };
+        card.SizeFlagsHorizontal = Control.SizeFlags.ShrinkCenter;
+        card.AddThemeStyleboxOverride("panel", new StyleBoxFlat { BgColor = Panel, BorderColor = Border,
+            BorderWidthLeft = 1, BorderWidthTop = 1, BorderWidthRight = 1, BorderWidthBottom = 1,
+            CornerRadiusTopLeft = 8, CornerRadiusTopRight = 8, CornerRadiusBottomLeft = 8,
+            CornerRadiusBottomRight = 8, ContentMarginLeft = 20, ContentMarginRight = 20,
+            ContentMarginTop = 18, ContentMarginBottom = 18 });
+        center.AddChild(card);
+        var body = new VBoxContainer { Name = "LoadSaveBody", SizeFlagsHorizontal = Control.SizeFlags.ExpandFill };
+        body.AddThemeConstantOverride("separation", 10);
+        card.AddChild(body);
+        var title = new Label { Name = "LoadSaveTitle", Text = "读取存档 · 单人百日生存" };
+        title.AddThemeFontSizeOverride("font_size", 22);
+        title.AddThemeColorOverride("font_color", Lime);
+        body.AddChild(title);
+        var hint = new Label { Name = "LoadSaveHint", Text = "点击存档载入并暂停，按空格继续。列表按保存时间从新到旧排列。\n游戏中按 F5 新建存档，按 F9 读取最新存档。",
+            AutowrapMode = TextServer.AutowrapMode.WordSmart };
+        hint.AddThemeColorOverride("font_color", Muted);
+        body.AddChild(hint);
+        _saveEmpty = new Label { Name = "LoadSaveEmpty", Text = "当前没有可读取的存档。", Visible = false };
+        _saveEmpty.AddThemeColorOverride("font_color", Muted);
+        body.AddChild(_saveEmpty);
+        var scroll = _saveScroll = new ScrollContainer { Name = "LoadSaveScroll", CustomMinimumSize = new Vector2(0, 250),
+            SizeFlagsHorizontal = Control.SizeFlags.ExpandFill, HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled };
+        body.AddChild(scroll);
+        _saveList = new VBoxContainer { Name = "LoadSaveList", SizeFlagsHorizontal = Control.SizeFlags.ExpandFill };
+        _saveList.AddThemeConstantOverride("separation", 5);
+        scroll.AddChild(_saveList);
+        var back = MakeButton("LoadSaveBack", "返回开局设置", new Color("243b30"), false);
+        back.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
+        back.Pressed += CloseLoadSetup;
+        body.AddChild(back);
+    }
+
+    private void OpenLoadSetup()
+    {
+        _mainPage.Visible = false;
+        _loadPage.Visible = true;
+        var viewport = GetViewport().GetVisibleRect().Size;
+        _saveCard.CustomMinimumSize = new Vector2(Mathf.Clamp(viewport.X - 28, 0, 680), 0);
+        _saveScroll.CustomMinimumSize = new Vector2(0, Mathf.Clamp(viewport.Y - 300, 64, 250));
+    }
+
+    private void CloseLoadSetup()
+    {
+        if (_loadPage == null || !_loadPage.Visible) return;
+        _loadPage.Visible = false;
+        _mainPage.Visible = true;
+    }
+
+    private void SelectSave(string fileName)
+    {
+        CloseLoadSetup();
+        LoadRequested?.Invoke(fileName);
+    }
+
+    public override void _Input(InputEvent input)
+    {
+        if (_loadPage?.Visible == true && input is InputEventKey
+            { Keycode: Key.Escape, Pressed: true, Echo: false })
+        {
+            CloseLoadSetup();
+            GetViewport().SetInputAsHandled();
+        }
     }
 
     private static void AddRandomLabel(GridContainer form, string text)

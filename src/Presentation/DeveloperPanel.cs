@@ -142,7 +142,7 @@ public partial class DeveloperPanel : CanvasLayer
         legend.AddThemeColorOverride("font_color", Muted);
         legend.AddThemeFontSizeOverride("font_size", 11);
         _body.AddChild(legend);
-        var shortcuts = new Label { Name = "ShortcutHelp", Text = "P 暂停 / 继续    F4 路径    F5 快存    F9 快读" };
+        var shortcuts = new Label { Name = "ShortcutHelp", Text = "P 选兵巡逻 / 未选兵暂停    F4 路径    F5 快存    F9 快读" };
         shortcuts.AddThemeColorOverride("font_color", Muted); shortcuts.AddThemeFontSizeOverride("font_size", 11); _body.AddChild(shortcuts);
         _notice = new Label { Name = "Notice", Text = "", AutowrapMode = TextServer.AutowrapMode.WordSmart };
         _notice.AddThemeColorOverride("font_color", Lime); _notice.AddThemeFontSizeOverride("font_size", 12); _body.AddChild(_notice);

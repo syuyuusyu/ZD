@@ -14,6 +14,7 @@ public partial class MapHud
         {
             CommandMode.ForceMove => CursorIcon.Move,
             CommandMode.AttackMove => CursorIcon.Attack,
+            CommandMode.Patrol => CursorIcon.Move,
             CommandMode.Normal when HoveredDoom != null => CursorIcon.Attack,
             CommandMode.Build when _tool != null => _placement == CommandResult.Success ? CursorIcon.Place : CursorIcon.Blocked,
             CommandMode.Normal when _building != null => CursorIcon.Building,

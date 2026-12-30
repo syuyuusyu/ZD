@@ -137,21 +137,31 @@ public partial class DeveloperTests : Node
             Tool("Fill");
             Tool("Unlock");
             ((CheckButton)panel.FindChild("Instant", true, false)).ButtonPressed = true;
+            var guard = game.World.Units.Values.First(u => u.CanControl(1));
+            game.Orders.SelectMembers([guard.Id]);
+            game.Orders.Hold();
             game.Orders.Place(BuildingKind.Tent, new(61, 61));
+            var site = game.World.Buildings.Values.SingleOrDefault(b => b.Origin == new Vector2I(61, 61));
+            Check(site != null && site.ProgressTicks == 0 && game.World.Tick == tick && !guard.Holding,
+                "Paused placement did not reserve an unstarted site immediately");
             game._PhysicsProcess(0.05);
             Check(game.World.Tick == tick && game.World.Economy(1).Oil == 50, "Paused commands or tools failed");
             KeyPress(Key.F5);
             Check(File.Exists(path), "F5 did not save to disk");
             Tool("Step");
-            Check(game.World.Tick == tick + 1 && game.World.Buildings.Count == 2, "Single-step did not advance");
+            Check(game.World.Tick == tick + 1 && game.World.Buildings.Count == 2 && guard.Holding,
+                "Single-step did not advance the pending unit order");
             var previous = game.World;
             KeyPress(Key.F9);
             game._PhysicsProcess(0.05);
             Check(game.World != previous && game.World.Tick == tick && game.World.InstantProduction &&
-                  game.World.Buildings.Count == 1, "Quick load did not restore a paused trial");
+                  game.World.Buildings.Count == 2 && game.World.Buildings[site.Id].ProgressTicks == 0 &&
+                  !game.World.Units[guard.Id].Holding,
+                "Quick load did not restore the paused worksite");
             game.Orders.Place(BuildingKind.Tent, new(63, 61));
             KeyPress(Key.Period);
-            Check(game.World.Buildings.Count == 3 && game.World.Buildings.Values.All(b => b.Complete),
+            Check(game.World.Buildings.Count == 3 && game.World.Buildings.Values.All(b => b.Complete) &&
+                  game.World.Units[guard.Id].Holding,
                 "Paused order or the next input sequence was lost after loading");
             Tool("Save");
             Tool("Load");

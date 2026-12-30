@@ -21,6 +21,7 @@ public partial class LanTests : Node
         try
         {
             Synchronization();
+            PatrolOrders();
             SharedFog();
             CustomRules();
             AbilitySnapshots();
@@ -86,20 +87,56 @@ public partial class LanTests : Node
         return buffer.ToArray();
     }
 
+    private static void PatrolOrders()
+    {
+        using var host = LanSession.Host(0);
+        var origin = new Vector2(10.5f, 10.5f);
+        var guard = host.World.Spawn(2, origin);
+        using var guest = LanSession.Join("127.0.0.1", host.Port);
+        Sync(host, guest);
+        var target = origin + Vector2.Right * 2;
+        guest.Submit(new MoveCommand(2, 1, [guard.Id], target, Kind: UnitOrderKind.Patrol));
+        Until(() => host.RemoteSequence == 1, host.Pump);
+        bool returned = false;
+        for (int i = 0; i < 60; i++)
+        {
+            host.StepHost();
+            Sync(host, guest);
+            var remote = guest.World.Units[guard.Id];
+            Check(remote.CurrentOrder == UnitOrderKind.Patrol && remote.Destination == guard.Destination,
+                "Patrol command or waypoint diverged on the guest");
+            if (remote.Destination == origin) returned = true;
+            else if (returned && remote.Destination == target) return;
+        }
+        throw new Exception("LAN patrol did not start its next lap");
+    }
+
     private static void SharedFog()
     {
         using var host = LanSession.Host(0, EconomyMatch.WideGrid, economy: true);
         var world = host.World;
         world.EnableFog();
-        var corner = new Vector2I(10, 10);
+        var corner = new Vector2I(10, 6);
         var scout = world.Spawn(2, new Vector2(10.5f, 10.5f));
         world.Step();
+        var outpostWall = new Vector2I(12, 10);
+        Check(world.CheckPlacement(1, BuildingKind.Wall, outpostWall) == CommandResult.Success,
+            "Scout did not reveal the initial outpost wall site");
+        world.Enqueue(new BuildCommand(1, 1, BuildAction.Place, BuildingKind.Wall, outpostWall));
+        world.Step();
+        Check(host.Map.BuildingAt(outpostWall) != 0, "Could not build the remote vision outpost");
         world.Destroy(scout.Id);
         world.Step();
+        var buildingSight = outpostWall + Vector2I.Right * 4;
+        var outsideBuildingSight = buildingSight + Vector2I.Right;
+        Check(world.Fog.IsExplored(corner) && !world.Fog.IsVisible(corner) &&
+            world.Fog.IsVisible(buildingSight) && !world.Fog.IsVisible(outsideBuildingSight),
+            "An unfinished outpost wall did not publish its four-cell vision after its scout left");
         using var guest = LanSession.Join("127.0.0.1", host.Port);
         Sync(host, guest);
         var fog = guest.World.Fog;
-        Check(fog != null && fog.IsExplored(corner) && !fog.IsVisible(corner) &&
+        Check(fog != null && fog.IsExplored(corner) && !fog.IsVisible(corner) && fog.IsVisible(buildingSight) &&
+            !fog.IsVisible(outsideBuildingSight) &&
             world.Fog.Pixels.SequenceEqual(fog.Pixels), "Initial frame lost explored terrain");
         CommandResult? reply = null;
         guest.Confirmed += (_, _, result) => reply = result;
@@ -107,19 +144,42 @@ public partial class LanTests : Node
         Until(() => host.RemoteSequence == 1, host.Pump);
         host.StepHost();
         Sync(host, guest);
-        Check(reply == CommandResult.NotVisible && host.Map.BuildingAt(corner) == 0,
-            "Host allowed a guest to build in remembered terrain");
+        Check(reply == CommandResult.Success && host.Map.BuildingAt(corner) != 0 &&
+            fog.IsVisible(corner) && world.Fog.Pixels.SequenceEqual(fog.Pixels),
+            "Guest construction in remembered terrain did not restore shared vision");
+        guest.Submit(new BuildCommand(2, 2, BuildAction.Place, BuildingKind.Wall, buildingSight));
+        Until(() => host.RemoteSequence == 2, host.Pump);
+        host.StepHost();
+        Sync(host, guest);
+        Check(reply == CommandResult.Success && host.Map.BuildingAt(buildingSight) != 0 &&
+            fog.IsVisible(outsideBuildingSight) && world.Fog.Pixels.SequenceEqual(fog.Pixels),
+            "A guest could not build in a host building's shared local vision");
+        var black = new Vector2I(22, 10);
+        Check(!fog.IsExplored(black), "The remote wall site should start unexplored");
+        var preview = guest.World.CheckPlacement(2, BuildingKind.Wall, black);
+        Check(preview == CommandResult.Success, $"Unexplored wall preview failed with {preview}");
+        Check(!fog.IsExplored(black), "Preview revealed an unexplored site");
+        guest.Submit(new BuildCommand(2, 3, BuildAction.Place, BuildingKind.Wall, black));
+        Until(() => host.RemoteSequence == 3, host.Pump);
+        host.StepHost();
+        Sync(host, guest);
+        Check(reply == CommandResult.Success && host.Map.BuildingAt(black) != 0 &&
+            guest.Map.BuildingAt(black) == host.Map.BuildingAt(black) && fog.IsVisible(black) &&
+            world.Fog.Pixels.SequenceEqual(fog.Pixels), "Guest construction in black terrain did not sync");
+
+        var scoutOnly = new Vector2I(6, 12);
+        Check(!fog.IsVisible(scoutOnly), "The outposts unexpectedly covered the scout's test cell");
         world.Spawn(1, new Vector2(10.5f, 10.5f));
         host.StepHost();
         Sync(host, guest);
-        Check(fog.IsVisible(corner) && world.Fog.Pixels.SequenceEqual(fog.Pixels),
+        Check(fog.IsVisible(scoutOnly) && world.Fog.Pixels.SequenceEqual(fog.Pixels),
             "Guest did not gain the host scout's sight on a delta frame");
 
         var hq = world.Buildings[world.BaseId];
         var edge = new Vector2I(125, 125);
         world.IndustryTestSetTech(1, Product.ObserverResearch);
         world.IndustryTestSetStock(EconomyRules.Item(Product.Observer).Cost);
-        host.Submit(new ProductionCommand(1, 1, hq.Id, ProductionAction.Queue, Product.Observer));
+        host.Submit(new ProductionCommand(1, 2, hq.Id, ProductionAction.Queue, Product.Observer));
         host.StepHost();
         Sync(host, guest);
         Check(!fog.IsExplored(edge), "Observer revealed the map before installation finished");

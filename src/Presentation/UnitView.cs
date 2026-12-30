@@ -44,10 +44,12 @@ public partial class UnitView : Node2D
     private readonly List<(Unit Unit, Vector2 Feet)> _actors = new();
     private readonly Dictionary<int, Pose> _poses = new();
     internal UnitType KnownType(int id) => _poses.TryGetValue(id, out var pose) ? pose.Type : default;
+    internal int KnownOwner(int id) => _poses.TryGetValue(id, out var pose) ? pose.OwnerId : 0;
     private int _lastObservedId;
     private struct Pose
     {
         public UnitType Type;
+        public int OwnerId;
         public Vector2 Direction;
         public UnitArt.Facing Facing;
         public UnitArt.Gait Gait;
@@ -128,6 +130,7 @@ public partial class UnitView : Node2D
                 if (source.Garrisoned) slot = _world.GarrisonSlot(source);
                 _poses.TryGetValue(e.SourceId, out var pose);
                 pose.Type = source.Definition.Type;
+                pose.OwnerId = source.OwnerId;
                 pose.Direction = e.To - e.From;
                 pose.FastFire = weapon.AttackTicks - weapon.WindupTicks < 6 || weapon.AttackTicks < 8;
                 pose.FireTick = e.Tick;
@@ -176,7 +179,7 @@ public partial class UnitView : Node2D
         _poses.EnsureCapacity(world.Units.Count);
         foreach (var unit in world.Units.Values)
         {
-            _poses[unit.Id] = new Pose { Type = unit.Definition.Type };
+            _poses[unit.Id] = new Pose { Type = unit.Definition.Type, OwnerId = unit.OwnerId };
             _lastObservedId = Mathf.Max(_lastObservedId, unit.Id);
         }
         _actors.Clear();
@@ -304,7 +307,7 @@ public partial class UnitView : Node2D
         {
             if (unit.Id > _lastObservedId)
             {
-                _poses.TryAdd(unit.Id, new Pose { Type = unit.Definition.Type });
+                _poses.TryAdd(unit.Id, new Pose { Type = unit.Definition.Type, OwnerId = unit.OwnerId });
                 lastId = Mathf.Max(lastId, unit.Id);
             }
             if (unit.IsZombie && _world.Fog?.IsVisible((Vector2I)unit.Position) == false) continue;
@@ -408,6 +411,7 @@ public partial class UnitView : Node2D
     {
         _poses.TryGetValue(unit.Id, out var pose);
         pose.Type = unit.Definition.Type;
+        pose.OwnerId = unit.OwnerId;
         int tick = _world.Tick;
         int frame = UnitArt.Frame(unit, tick, pose.Gait.Sample(unit, tick, fraction));
         // A vaulter can already be winding up again one tick after landing a hit.
@@ -659,6 +663,7 @@ public partial class UnitView : Node2D
     {
         UnitOrderKind.ForceMove => _highlight,
         UnitOrderKind.AttackMove => new Color("ffad55"),
+        UnitOrderKind.Patrol => new Color("b49cff"),
         _ => _selected
     };
 

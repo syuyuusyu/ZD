@@ -22,7 +22,7 @@ public partial class MapHud
     }
     public void ResetBuildPage() { _buildPage = 0; QueueRedraw(); }
 
-    internal void InvalidateEconomy() => _economyTick = -1;
+    internal void InvalidateEconomy() => _economyTick = _miniTick = -1;
 
     public void UpdateEconomy(UnitWorld world, int player, int selectedBuildingId)
     {
@@ -109,6 +109,8 @@ public partial class MapHud
 
     private string BuildEconomyHint()
     {
+        if (_economyWorld.IsNewPausedSite(_building))
+            return $"{EconomyBuildingName(_building.Definition.Kind)} · 本次暂停放置 · 按 X 免费取消";
         if (_tool == null) return _buildPage == 0 ? "选择建造分类 · 1～7 或点击图标 · B 关闭" :
             "按键帽选择建筑 · Esc 返回分类 · B 关闭";
         string label = EconomyBuildingName(_tool.Kind);
@@ -116,7 +118,7 @@ public partial class MapHud
         if (_tool.AllowsFriendlyPassage) placement += " · 友军可通过";
         if (_cell is not Vector2I cell) return $"{label}{placement} · Esc 返回";
         string result = _placement == CommandResult.Success ? "左键放置" : Reason(_placement, _tool.Kind);
-        if (_placement is CommandResult.OilMargin or CommandResult.NotVisible) return result;
+        if (_placement is CommandResult.OilMargin or CommandResult.CollectionOverlap) return result;
         if (_tool.IsGate || _tool.IsWatchtower || _tool.IsWall)
             return $"{label}{placement} · {result}{CollectionLossHint(cell)}";
         if (_placement == CommandResult.TentTooDeep) return result;
@@ -296,6 +298,7 @@ public partial class MapHud
     private string ConstructionHint(Building building)
     {
         if (building.OwnerId != _economyPlayer) return "队友工地 · 仅所有者可管理";
+        if (_economyWorld.IsNewPausedSite(building)) return "本次暂停放置 · 按 X 免费取消";
         if (building.Clearing) return building.Paused
             ? "让位已暂停 · Shift+空格 继续 · X 取消退款"
             : "等待部队让位 · 不会堵住唯一出口";

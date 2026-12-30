@@ -143,14 +143,14 @@ public partial class TuningTests : Node
                 game.World.Units.Values.Single(u => u.Definition.Type == UnitType.Soldier).Health == 201,
                 "Economy startup ignored the user's roster or starting army");
             for (int i = 0; i < EconomyRules.Period; i++) game.World.Step();
-            Check(game.World.CheckPlacement(1, BuildingKind.Relay, relay) == CommandResult.NotVisible,
-                "Grid coverage alone should not reveal the remote relay cell");
-            var scout = game.World.Spawn(1, (Vector2)relay + Vector2.One / 2);
-            game.World.Step();
+            Check(!game.World.Fog.IsVisible(relay) &&
+                game.World.CheckPlacement(1, BuildingKind.Relay, relay) == CommandResult.Success &&
+                !game.World.Fog.IsVisible(relay),
+                "An unseen powered relay site should be legal without preview revealing it");
             game.Orders.Place(BuildingKind.Relay, relay);
             for (int i = 0; i < EconomyRules.Period; i++) game.World.Step();
-            game.World.Destroy(scout.Id);
-            Check(game.World.IsPowered(relay + Vector2I.Right * 6) && !game.World.IsPowered(relay + Vector2I.Right * 7),
+            Check(game.World.Fog.IsVisible(relay) && game.World.IsPowered(relay + Vector2I.Right * 6) &&
+                !game.World.IsPowered(relay + Vector2I.Right * 7),
                 "The relay ignored the saved custom radius");
             game._UnhandledInput(new InputEventKey { Keycode = Key.T, ShiftPressed = true, Pressed = true });
             Check(game.World.EconomyEnabled, "The trial shortcut discarded the economy match");

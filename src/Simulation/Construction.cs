@@ -15,6 +15,7 @@ public sealed partial class UnitWorld
     private readonly Dictionary<int, Exit> _exits = new();
 
     public IReadOnlyDictionary<int, Building> Buildings { get; }
+    internal Dictionary<int, Building>.ValueCollection BuildingValues => _buildings.Values;
     public event Action<BuildCommand, CommandResult> BuildResolved;
     public int Points(int playerId) => _points.GetValueOrDefault(playerId);
     public void Enqueue(BuildCommand command) => _commands.Enqueue(command);
@@ -41,9 +42,6 @@ public sealed partial class UnitWorld
 
         if (definition.IsGate && (!area.HasPoint(origin - definition.GateAxis) || !area.HasPoint(origin + definition.GateAxis)))
             return CommandResult.Outside;
-        if (Fog != null)
-            for (int i = 0; i < definition.CellCount; i++)
-                if (!Fog.IsVisible(definition.CellAt(origin, i))) return CommandResult.NotVisible;
         bool keepOilClear = EconomyEnabled && kind is not (BuildingKind.Relay or BuildingKind.OilPlatform);
         for (int i = 0; i < definition.CellCount; i++)
         {

@@ -54,7 +54,7 @@ public partial class Main
             Orders.Place(kind, origin);
             count++;
         }
-        _developer.Notice($"已提交 {count} 处空位" + (_simulationSpeed == 0 ? " · 按句点单步建造" : ""));
+        _developer.Notice($"已提交 {count} 处空位" + (_simulationSpeed == 0 ? " · 按句点推进施工" : ""));
     }
 
     private void OpenDeveloperTools()
@@ -107,6 +107,7 @@ public partial class Main
         UpdateMatchClock();
         if (speed > 0) _resumeSpeed = speed;
         _simulationSpeed = speed;
+        Orders.SetPaused(speed == 0);
         _view.InterpolateMovement = speed != 0;
         if (_developer != null) SyncDeveloperPanel();
     }
@@ -132,7 +133,9 @@ public partial class Main
                 _developer.Notice(_trialTheme.Title);
                 return true;
             case Key.F9: QuickLoad(); return true;
-            case Key.P: SetDeveloperSpeed(_simulationSpeed == 0 ? _resumeSpeed : 0); return true;
+            case Key.P when Orders.Selected.Count == 0:
+                SetDeveloperSpeed(_simulationSpeed == 0 ? _resumeSpeed : 0);
+                return true;
             case Key.Escape when _spawnCount > 0: CancelSpawn(); return true;
         }
         if (!key.IsActionPressed("debug_paths")) return false;

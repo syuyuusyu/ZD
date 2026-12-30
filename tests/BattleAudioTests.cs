@@ -13,7 +13,9 @@ public partial class BattleAudioTests : Node
             VerifyUnitCues();
             VerifyEventFiltering();
             VerifyAudioAssets();
-            await VerifyVolley();
+            var audio = new BattleAudio(this);
+            if (DisplayServer.GetName() != "headless") await VerifyConstructionStart(audio);
+            await VerifyVolley(audio);
             GD.Print("ZD_BATTLE_AUDIO_OK cues=18 unit_types=15 hit_death_assets=30");
             GetTree().Quit();
         }
@@ -89,6 +91,7 @@ public partial class BattleAudioTests : Node
 
     private static void VerifyAudioAssets()
     {
+        VerifyClip("res://assets/audio/ConstructionStart.wav");
         var cues = Enum.GetValues<BattleCue>().Where(cue => cue != BattleCue.None).ToArray();
         Check(cues.Length == 18, $"Expected 18 non-empty cues, found {cues.Length}");
         foreach (var cue in cues) VerifyClip($"res://assets/audio/combat/{cue}.wav");
@@ -99,6 +102,36 @@ public partial class BattleAudioTests : Node
         }
     }
 
+    private async System.Threading.Tasks.Task VerifyConstructionStart(BattleAudio audio)
+    {
+        var world = new UnitWorld(new TestMap());
+        var player = GetNode<AudioStreamPlayer>("ConstructionStart");
+        var place = new BuildCommand(1, 1, BuildAction.Place, BuildingKind.Wall, new(65, 82));
+        audio.Bind(world, 1);
+        world.BuildResolved += audio.OnBuild;
+        audio.OnBuild(place with { PlayerId = 2 }, CommandResult.Success);
+        audio.OnBuild(place, CommandResult.Invalid);
+        audio.OnBuild(place with { Action = BuildAction.Cancel }, CommandResult.Success);
+        Check(!player.Playing, "Rejected or non-local construction started audio");
+        world.Enqueue(place);
+        world.ResolvePausedConstruction();
+        Check(world.Tick == 0 && player.Playing && player.Stream.ResourcePath == "res://assets/audio/ConstructionStart.wav",
+            "Successful paused placement did not play the construction start cue");
+        await ToSignal(GetTree().CreateTimer(0.25), SceneTreeTimer.SignalName.Timeout);
+        audio.OnBuild(place with { Sequence = 2 }, CommandResult.Success);
+        await ToSignal(GetTree().CreateTimer(0.38), SceneTreeTimer.SignalName.Timeout);
+        Check(!player.Playing, "Rapid placement restarted the construction cue");
+        audio.OnBuild(place, CommandResult.Success);
+        audio.Toggle();
+        audio.OnBuild(place with { Sequence = 3 }, CommandResult.Success);
+        Check(!player.Playing, "Muted construction start cue played");
+        audio.Toggle();
+        audio.OnBuild(place with { Sequence = 4 }, CommandResult.Success);
+        audio.Bind(new UnitWorld(new TestMap()), 1);
+        Check(!player.Playing, "Rebinding the world did not stop construction audio");
+        GD.Print("ZD_CONSTRUCTION_START_OK");
+    }
+
     private static void VerifyClip(string path)
     {
         var wav = GD.Load<AudioStreamWav>(path);
@@ -107,7 +140,7 @@ public partial class BattleAudioTests : Node
         Check(wav.GetLength() > 0 && wav.Data.Any(sample => sample != 0), $"{path} is empty or silent");
     }
 
-    private async System.Threading.Tasks.Task VerifyVolley()
+    private async System.Threading.Tasks.Task VerifyVolley(BattleAudio audio)
     {
         var world = new UnitWorld(new TestMap());
         var center = new Vector2(66.5f, 84.5f);
@@ -125,7 +158,6 @@ public partial class BattleAudioTests : Node
         AddChild(camera);
         var view = new UnitView();
         view.Setup(world, camera, new UnitOrders(world, camera, 1));
-        var audio = new BattleAudio(this);
         var players = GetChildren().OfType<AudioStreamPlayer2D>().ToArray();
         world.Step();
         Check(world.Events.Count(e => e.Kind == CombatEventKind.Shot) == 108 &&

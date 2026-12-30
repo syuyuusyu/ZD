@@ -34,6 +34,17 @@ public partial class MapHud : Node2D
     private static readonly Color Warning = new("ff9066");
     private int _version;
     private double _refused;
+    private double _saveNoticeTime;
+    private string _saveNotice;
+    private bool _saveError;
+
+    internal void ShowSaveNotice(string message, bool error = false)
+    {
+        _saveNotice = message;
+        _saveError = error;
+        _saveNoticeTime = 4;
+        QueueRedraw();
+    }
     private string _reason;
     private int _points;
     private BuildingDefinition _tool;
@@ -48,6 +59,7 @@ public partial class MapHud : Node2D
 
     public override void _Process(double delta)
     {
+        if (_saveNoticeTime > 0 && (_saveNoticeTime -= delta) <= 0) QueueRedraw();
         if (_economyNoticeTime > 0 && (_economyNoticeTime = Math.Max(0, _economyNoticeTime - delta)) == 0) QueueRedraw();
         if (_refused > 0 && (_refused -= delta) <= 0) QueueRedraw();
     }
@@ -123,7 +135,6 @@ public partial class MapHud : Node2D
         CommandResult.BankLimit => $"每位玩家最多建 {EconomyRules.BankLimit} 座银行",
         CommandResult.NeedsOil => "油井必须完整覆盖 2×2 油田",
         CommandResult.OilMargin => "油田四周须留 1 格（含斜角），输电塔可贴建",
-        CommandResult.NotVisible => "建造区域须完全在视野内，请先派兵侦察",
         CommandResult.NeedFoundry => "需要已完工、已接网的铸造厂",
         CommandResult.NeedEngineeringCenter => "需要已完工、已接网的工程中心",
         CommandResult.OilShortage => "石油净产量不足",
@@ -280,6 +291,7 @@ public partial class MapHud : Node2D
         UnitOrderKind.ForceMove => "强制移动",
         UnitOrderKind.Move => "移动",
         UnitOrderKind.AttackMove => "攻击移动",
+        UnitOrderKind.Patrol => "巡逻",
         _ => "待命"
     };
 
@@ -334,6 +346,7 @@ public partial class MapHud : Node2D
         if (_mode == CommandMode.Edit) return "左键  放岩 / 挖岩 / 架桥 / 拆桥      右键 / Esc  退出";
         if (_mode == CommandMode.ForceMove) return "左键  强制移动    Shift  追加    右键 / Esc  退出";
         if (_mode == CommandMode.AttackMove) return "左键  攻击移动    Shift  追加    右键 / Esc  退出";
+        if (_mode == CommandMode.Patrol) return "左键  往返巡逻    Shift + 左键  追加巡逻点    右键 / Esc  退出选点";
         if (_mode == CommandMode.Build && _tool == null) return _phase == DefensePhase.Sandbox
             ? "按 1～3 或点击建筑     右键 / Esc  退出建造" : "2  围墙      3  防御塔       右键 / Esc  退出建造";
         if (_building != null)
@@ -409,19 +422,50 @@ public partial class MapHud : Node2D
                 }
             }
         }
+        else if (_mode == CommandMode.Build && _tool != null && _cell is Vector2I origin &&
+            _economyWorld?.Fog is { } fog)
+        {
+            // The world preview is under the fog. Show only the intended footprint above it.
+            var tint = _placement == CommandResult.Success ? new Color("81ed8e") : new Color("ff6659");
+            for (int i = 0; i < _tool.CellCount; i++)
+            {
+                var tile = _tool.CellAt(origin, i);
+                if (fog.IsVisible(tile)) continue;
+                if (_tool.IsGate) DrawMapOutline(tile, 1, tint);
+                else
+                {
+                    DrawMapOutline(origin, _tool.Size, tint);
+                    break;
+                }
+            }
+        }
         else if (_mode == CommandMode.Edit && _cell is Vector2I cell)
         {
             var accent = _building != null || _terrain is Terrain.Water or Terrain.Rock or Terrain.Gold ? new Color("ffb86b") : _lime;
-            Vector2 Project(Vector2 offset) => _canvas * _camera.Projection.ToWorld((Vector2)cell + offset);
-            Vector2[] corners = [Project(Vector2.Zero), Project(Vector2.Right), Project(Vector2.One), Project(Vector2.Down)];
-            DrawColoredPolygon(corners, accent with { A = 0.4f });
-            Vector2[] outline = [.. corners, corners[0]];
-            DrawPolyline(outline, _ink, 5, true);
-            DrawPolyline(outline, accent, 2.5f, true);
+            DrawMapOutline(cell, 1, accent);
         }
 
         DrawDeck(size);
         if (_phase is DefensePhase.Victory or DefensePhase.Defeat) DrawResult(size);
+        if (_saveNoticeTime > 0)
+        {
+            float scale = ScaleFor(size);
+            DrawSetTransform(new Vector2(size.X / 2, 0), 0, Vector2.One * scale);
+            float half = _font.GetStringSize(_saveNotice, fontSize: 19).X / 2;
+            Panel(new Rect2(-half - 22, 100, 2 * half + 44, 44));
+            Text(-half, 129, _saveNotice, _saveError ? Warning : MatchMint, 19);
+            DrawSetTransform(Vector2.Zero, 0, Vector2.One);
+        }
+    }
+
+    private void DrawMapOutline(Vector2I origin, int size, Color accent)
+    {
+        Vector2 Project(Vector2 offset) => _canvas * _camera.Projection.ToWorld((Vector2)origin + offset * size);
+        Vector2[] corners = [Project(Vector2.Zero), Project(Vector2.Right), Project(Vector2.One), Project(Vector2.Down)];
+        DrawColoredPolygon(corners, accent with { A = 0.4f });
+        Vector2[] outline = [.. corners, corners[0]];
+        DrawPolyline(outline, _ink, 5, true);
+        DrawPolyline(outline, accent, 2.5f, true);
     }
 
     private string WaveFront => (_waveDirection, _camera.Projection.Isometric) switch

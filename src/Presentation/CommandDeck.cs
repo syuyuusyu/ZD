@@ -25,7 +25,8 @@ public partial class MapHud
     private static readonly (int Slot, string Icon, string Name, string Key)[] DeckActions =
     [
         (1, "move", "移动", "M"), (4, "attack", "攻击移动", "A"),
-        (2, "stop", "停止", "S"), (5, "hold", "坚守", "H")
+        (2, "stop", "停止", "S"), (5, "hold", "坚守", "H"),
+        (6, "", "巡逻", "P")
     ];
     private static readonly (string Icon, string Name)[] UnsupportedDefense =
     [
@@ -167,10 +168,26 @@ public partial class MapHud
             {
                 var a = DeckActions[i];
                 bool active = slot == 1 && _mode == CommandMode.ForceMove || slot == 4 && _mode == CommandMode.AttackMove ||
-                    slot == 5 && _holding && !_mixed;
-                Cell(r, slot, a.Icon, a.Name, a.Key, a.Key + " · " + a.Name, active);
+                    slot == 5 && _holding && !_mixed || slot == 6 && _mode == CommandMode.Patrol;
+                string tip = slot == 6
+                    ? "P · 往返巡逻，遇敌交战 · Shift + 左键追加巡逻点"
+                    : a.Key + " · " + a.Name;
+                Cell(r, slot, a.Icon, a.Name, a.Key, tip, active);
+                if (slot == 6) DrawPatrolIcon(r.GetCenter() - new Vector2(0, 10), active ? MatchMint : MatchGold);
             }
         }
+    }
+
+    private void DrawPatrolIcon(Vector2 center, Color color)
+    {
+        // Two opposing arrows make the repeated trip readable at command-button size.
+        var left = center + new Vector2(-10, 1);
+        var right = center + new Vector2(10, 1);
+        DrawLine(left, right, color, 2, true);
+        DrawLine(right, right + new Vector2(-5, -4), color, 2, true);
+        DrawLine(right, right + new Vector2(-5, 4), color, 2, true);
+        DrawLine(left, left + new Vector2(5, -4), color, 2, true);
+        DrawLine(left, left + new Vector2(5, 4), color, 2, true);
     }
 
     private void Cell(Rect2 r, int slot, string icon, string label, string key, string tip,
@@ -178,7 +195,7 @@ public partial class MapHud
     {
         Panel(r, active);
         var iconRect = new Rect2(r.GetCenter().X - 17, r.Position.Y + 3, 34, 34);
-        HudIcon(iconRect, icon);
+        if (icon.Length > 0) HudIcon(iconRect, icon);
         if (label == "阿特拉斯转换器") label = "转换器";
         int font = label.Length > 4 ? 11 : 14;
         Text(r.GetCenter().X - _font.GetStringSize(label, fontSize: font).X / 2, r.End.Y - 5, label, _white, font);

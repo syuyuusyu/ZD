@@ -15,6 +15,8 @@ public partial class CommandTests : Node
         try
         {
             TestOrders();
+            TestPatrolOrders();
+            TestPausedOrders();
             TestStopWaiting();
             TestControls();
             TestEnemyInspection();
@@ -68,6 +70,165 @@ public partial class CommandTests : Node
         world.Enqueue(new MoveCommand(1, 8, [unit.Id], second, true, UnitOrderKind.ForceMove));
         world.Step();
         Check(unit.Destination == second && unit.Orders.Count == 1, "Move after stop in the same tick");
+    }
+
+    private static void TestPatrolOrders()
+    {
+        var world = new UnitWorld(new TestMap());
+        var unit = world.Spawn(1, new Vector2(60.5f, 80.5f));
+        var orders = new UnitOrders(world, null, 1);
+        var start = unit.Position;
+        var first = new Vector2(64.5f, 80.5f);
+        var second = new Vector2(64.5f, 84.5f);
+        var third = new Vector2(60.5f, 84.5f);
+
+        orders.SelectMembers([unit.Id]);
+        orders.MoveTo(first, append: false, kind: UnitOrderKind.Patrol);
+        orders.MoveTo(second, append: true, kind: UnitOrderKind.Patrol);
+        orders.MoveTo(third, append: true, kind: UnitOrderKind.Patrol);
+        world.Step();
+        Check(unit.CurrentOrder == UnitOrderKind.Patrol && unit.Destination is Vector2 outbound &&
+            outbound.IsEqualApprox(first), "P patrol did not start at its selected point");
+
+        bool visitedFirst = false, visitedSecond = false, visitedThird = false;
+        int startReturns = 0;
+        Vector2? previousDestination = unit.Destination;
+        for (int i = 0; i < 1500 && !(visitedSecond && visitedThird && startReturns >= 2); i++)
+        {
+            world.Step();
+            visitedFirst |= unit.Position.DistanceTo(first) < 0.25f;
+            visitedSecond |= unit.Position.DistanceTo(second) < 0.25f;
+            visitedThird |= unit.Position.DistanceTo(third) < 0.25f;
+            if (previousDestination is Vector2 prior && unit.Destination is Vector2 current &&
+                !current.IsEqualApprox(prior) && current.DistanceTo(start) < 0.25f)
+                startReturns++;
+            previousDestination = unit.Destination;
+        }
+        Check(visitedFirst && visitedSecond && visitedThird && startReturns >= 2 &&
+            unit.CurrentOrder == UnitOrderKind.Patrol,
+            "Patrol did not repeatedly return to its start and visit Shift-appended points");
+
+        orders.Stop();
+        world.Step();
+        Check(unit.CurrentOrder == null && unit.Destination == null,
+            "Stop did not exit patrol mode");
+        orders.MoveTo(unit.Position, append: false, kind: UnitOrderKind.Patrol);
+        world.Step();
+        int searches = world.SearchCount;
+        for (int i = 0; i < 10; i++) world.Step();
+        Check(world.SearchCount == searches && unit.Waiting, "An idle patrol kept replanning the same point");
+        orders.MoveTo(first, append: true, kind: UnitOrderKind.Patrol);
+        world.Step();
+        Check(unit.CurrentOrder == UnitOrderKind.Patrol && unit.Destination == first && !unit.Waiting,
+            "A new waypoint did not wake the stationary patrol");
+        orders.MoveTo(second, append: true, kind: UnitOrderKind.Move);
+        for (int i = 0; i < 300 && unit.CurrentOrder != null; i++) world.Step();
+        Check(unit.CurrentOrder == null && unit.Position == second,
+            "A queued one-way move could not finish after a patrol");
+
+        orders.MoveTo(first, append: false, kind: UnitOrderKind.Patrol);
+        world.Step();
+        var replacement = new Vector2(56.5f, 80.5f);
+        orders.MoveTo(replacement, append: false, kind: UnitOrderKind.Move);
+        world.Step();
+        Check(unit.CurrentOrder == UnitOrderKind.Move && unit.Destination is Vector2 moved &&
+            moved.IsEqualApprox(replacement), "A replacement move did not exit and overwrite patrol");
+
+        var pausedWorld = new UnitWorld(new TestMap());
+        var pausedUnit = pausedWorld.Spawn(1, new Vector2(60.5f, 80.5f));
+        var pausedOrders = new UnitOrders(pausedWorld, null, 1);
+        var pausedPosition = pausedUnit.Position;
+        int pausedTick = pausedWorld.Tick;
+        pausedOrders.SetPaused(true);
+        pausedOrders.SelectMembers([pausedUnit.Id]);
+        pausedOrders.MoveTo(first, append: false, kind: UnitOrderKind.Patrol);
+        Check(pausedWorld.Tick == pausedTick && pausedUnit.Position == pausedPosition &&
+            pausedUnit.CurrentOrder == null && pausedUnit.Destination == null,
+            "A paused patrol started before the world resumed");
+        pausedOrders.SetPaused(false);
+        pausedWorld.Step();
+        Check(pausedWorld.Tick == pausedTick + 1 && pausedUnit.CurrentOrder == UnitOrderKind.Patrol &&
+            pausedUnit.Destination is Vector2 pausedDestination && pausedDestination.IsEqualApprox(first),
+            "A queued paused patrol did not begin on the first resumed step");
+    }
+
+    private static void TestPausedOrders()
+    {
+        var map = new TestMap(new MapLayout(1, new Terrain[TestMap.Size, TestMap.Size], MapSites.Empty));
+        var world = new UnitWorld(map);
+        world.StartDeveloperTrial();
+        world.SetFreeBuild(true);
+        world.SetInstantProduction(true);
+        world.UnlockDeveloperTech();
+
+        var mover = world.Spawn(1, new Vector2(30.5f, 30.5f));
+        var holder = world.Spawn(1, new Vector2(34.5f, 30.5f));
+        var stopper = world.Spawn(1, new Vector2(38.5f, 30.5f));
+        var garrisoned = world.Spawn(1, new Vector2(42.5f, 30.5f));
+        var attacker = world.Spawn(1, new Vector2(46.5f, 30.5f));
+
+        var towerOrigin = new Vector2I(64, 58);
+        world.Enqueue(new BuildCommand(1, 1, BuildAction.Place, BuildingKind.WoodWatchtower, towerOrigin));
+        world.Step();
+        var tower = world.Buildings.Values.Single(building => building.Origin == towerOrigin);
+        Check(tower.Complete, "Paused-order fixture tower did not finish");
+
+        var oldStopTarget = new Vector2(40.5f, 34.5f);
+        world.Enqueue(new MoveCommand(1, 2, [stopper.Id], oldStopTarget));
+        world.Step();
+        Check(stopper.CurrentOrder == UnitOrderKind.Move && stopper.Destination.HasValue,
+            "Paused-order stop fixture did not start moving");
+        var oldStopDestination = stopper.Destination;
+
+        var zombie = world.SpawnZombie(new Vector2(47.5f, 30.5f));
+        var orders = new UnitOrders(world, null, 1);
+        int tick = world.Tick;
+        var first = new Vector2(32.5f, 34.5f);
+        var second = new Vector2(35.5f, 36.5f);
+        var buildOrigin = new Vector2I(65, 58);
+        var resolved = new List<int>();
+        world.Resolved += (command, _) =>
+        {
+            if (command is not BuildCommand) resolved.Add(command.Sequence);
+        };
+
+        orders.SetPaused(true);
+        orders.SelectMembers([mover.Id]);
+        orders.MoveTo(first, append: false, kind: UnitOrderKind.Move);
+        orders.MoveTo(second, append: true, kind: UnitOrderKind.ForceMove);
+        orders.SelectMembers([holder.Id]);
+        orders.Hold();
+        orders.SelectMembers([stopper.Id]);
+        orders.Stop();
+        orders.SelectMembers([garrisoned.Id]);
+        orders.Garrison(tower.Id);
+        orders.SelectMembers([attacker.Id]);
+        orders.MoveTo(new Vector2(50.5f, 30.5f), append: false, kind: UnitOrderKind.AttackMove);
+
+        orders.Place(BuildingKind.Wall, buildOrigin);
+        var pausedWall = world.Buildings.Values.Single(building =>
+            building.Origin == buildOrigin && building.Definition.Kind == BuildingKind.Wall);
+        Check(world.Tick == tick && pausedWall.ProgressTicks == 0,
+            "A wall placed during pause advanced the world or its construction");
+        orders.Manage(BuildAction.Cancel, pausedWall.Id);
+
+        Check(world.Tick == tick && resolved.Count == 0 && !world.Buildings.ContainsKey(pausedWall.Id) &&
+            mover.CurrentOrder == null && !mover.Destination.HasValue && mover.Orders.Count == 0 &&
+            !holder.Holding && holder.CurrentOrder == null &&
+            stopper.CurrentOrder == UnitOrderKind.Move && stopper.Destination == oldStopDestination &&
+            garrisoned.GarrisonId == 0 && !garrisoned.Garrisoned &&
+            attacker.CurrentOrder == null && attacker.TargetId == 0 && zombie.Health == zombie.Definition.MaxHealth,
+            "A queued battle order, stop, hold, garrison, or combat result executed during pause");
+
+        orders.SetPaused(false);
+        world.Step();
+        Check(world.Tick == tick + 1 && mover.CurrentOrder == UnitOrderKind.Move &&
+            mover.Destination == first && mover.Orders.Count == 2 && mover.Orders.Last().Target == second &&
+            mover.Orders.Last().Kind == UnitOrderKind.ForceMove && resolved.SequenceEqual([3, 4, 5, 6, 7, 8]),
+            "Resume did not execute the first move while preserving the appended Shift waypoint");
+        Check(holder.Holding && holder.CurrentOrder == null && stopper.CurrentOrder == null &&
+            stopper.Destination == null && garrisoned.GarrisonId == tower.Id && attacker.CurrentOrder == UnitOrderKind.AttackMove,
+            "Resume did not apply the queued hold, stop, garrison, and attack-move commands in order");
     }
 
     private static void TestStopWaiting()
@@ -133,6 +294,32 @@ public partial class CommandTests : Node
         KeyPress(Key.S);
         game.World.Step();
         Check(units[0].CurrentOrder == null && units[0].Destination == null, "S did not stop");
+
+        KeyPress(Key.P);
+        var patrolPoint = new Vector2(72.5f, 71.5f);
+        Click(ScreenPoint(patrolPoint));
+        game.World.Step();
+        Check(units[0].CurrentOrder == UnitOrderKind.Patrol &&
+            units[0].Destination is Vector2 patrolDestination && patrolDestination.IsEqualApprox(patrolPoint),
+            "P plus map click did not issue a patrol order");
+        KeyPress(Key.P);
+        var extra = patrolPoint + Vector2.Right;
+        Click(ScreenPoint(extra), shift: true);
+        game.World.Step();
+        Check(units[0].Orders.Count == 3 && units[0].Orders.ElementAt(1).Target.IsEqualApprox(extra),
+            "Shift-click replaced the patrol or appended after the return leg");
+        KeyPress(Key.Escape);
+        KeyPress(Key.S);
+        game.World.Step();
+        Click(HudTests.Cell(viewport.GetVisibleRect().Size, 4));
+        var panelPatrolPoint = new Vector2(74.5f, 72.5f);
+        Click(ScreenPoint(panelPatrolPoint));
+        game.World.Step();
+        Check(units[0].CurrentOrder == UnitOrderKind.Patrol &&
+            units[0].Destination is Vector2 panelDestination && panelDestination.IsEqualApprox(panelPatrolPoint),
+            "The unit command panel did not submit its selected patrol point");
+        KeyPress(Key.S);
+        game.World.Step();
 
         foreach (var cancel in new[] { false, true })
         {
@@ -348,14 +535,16 @@ public partial class CommandTests : Node
             "Top-down double click did not select same-kind gates with different directions");
         Click(Screen(thirdWall), twice: true);
         Check(game.SelectedBuildings.SetEquals(visibleWalls), "Top-down double click missed a visible same-kind worksite");
+        game.Orders.SetPaused(true);
+        int pausedTick = world.Tick;
         Click(HudTests.Cell(size, 11));
-        world.Step();
         Check(visibleWalls.All(world.Buildings.ContainsKey), "A new selection reused an earlier confirmation");
         PressDelete();
-        world.Step();
-        Check(world.Buildings.Keys.ToHashSet().SetEquals([headquarters.Id, offscreenWall.Id, tower.Id,
+        Check(world.Tick == pausedTick && game.SelectedBuildings.Count == 0 &&
+            world.Buildings.Keys.ToHashSet().SetEquals([headquarters.Id, offscreenWall.Id, tower.Id,
                 gate.Id, crosswiseGate.Id]),
-            "Confirmed batch Delete should remove visible walls and preserve other kinds and offscreen buildings");
+            "Confirmed paused batch Delete did not immediately remove just the selected walls and worksite");
+        game.Orders.SetPaused(false);
 
         world.SetInstantProduction(true);
         var firstTent = Place(BuildingKind.Tent, new Vector2I(57, 41));

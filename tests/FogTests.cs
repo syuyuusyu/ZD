@@ -1,6 +1,7 @@
 using Godot;
 using System;
 using System.IO;
+using System.Linq;
 
 public partial class FogTests : Node
 {
@@ -15,11 +16,13 @@ public partial class FogTests : Node
     {
         try
         {
-            TestRockAndForestOcclusion();
+            TestTerrainSightPenalty();
+            TestForestEdgeSight();
             TestHiddenTarget();
             TestSharedVisionMemoryAndOrders();
             TestTowerVisionAndObserver();
             TestFoggedPlacement();
+            TestBuildingVision();
             TestSnapshotRefresh();
             GD.Print("ZD_FOG_OK");
             GetTree().Quit(0);
@@ -31,38 +34,98 @@ public partial class FogTests : Node
         }
     }
 
-    private static TestMap MapWithWall(Terrain wall)
+    private static TestMap MapWithStrip(Terrain terrain, int width = 1)
     {
         var cells = new Terrain[TestMap.Size, TestMap.Size];
-        for (int y = 0; y < TestMap.Size; y++) cells[61, y] = wall;
+        for (int i = 0; i < width; i++) cells[61 + i, 60] = terrain;
         return new TestMap(new MapLayout(1, cells, MapSites.Empty));
     }
 
-    private static void TestRockAndForestOcclusion()
+    private static void TestTerrainSightPenalty()
     {
         foreach (var terrain in new[] { Terrain.Rock, Terrain.Forest })
         {
-            var world = new UnitWorld(MapWithWall(terrain));
-            world.Spawn(1, new Vector2(60.5f, 60.5f), UnitType.Ranger);
+            var world = new UnitWorld(MapWithStrip(terrain));
+            world.Spawn(1, new Vector2(60.5f, 60.5f), UnitType.Soldier);
             Check(world.Fog == null, "A fresh world enabled fog without a game start");
             world.EnableFog();
             Check(world.Fog.IsVisible(new Vector2I(60, 60)) && world.Fog.IsVisible(new Vector2I(61, 60)) &&
-                !world.Fog.IsVisible(new Vector2I(62, 60)),
-                $"A normal unit saw through a {terrain} wall or could not see its near face");
-            Check(world.Fog.Pixels[60 * TestMap.Size + 62] == 0 && world.Fog.Version > 0,
+                world.Fog.IsVisible(new Vector2I(65, 60)) && !world.Fog.IsVisible(new Vector2I(66, 60)),
+                $"A {terrain} tile did not reduce sight by exactly one cell");
+            Check(world.Fog.Pixels[60 * TestMap.Size + 66] == 0 && world.Fog.Version > 0,
                 "Unseen terrain was not black or fog version was not initialized");
+            var dense = new UnitWorld(MapWithStrip(terrain, 4));
+            dense.Spawn(1, new Vector2(60.5f, 60.5f), UnitType.Soldier);
+            dense.EnableFog();
+            Check(dense.Fog.IsVisible(new Vector2I(63, 60)) && !dense.Fog.IsVisible(new Vector2I(64, 60)),
+                $"Crossing multiple {terrain} cells did not accumulate distance penalties");
         }
+    }
+
+    private static void TestForestEdgeSight()
+    {
+        var cells = new Terrain[TestMap.Size, TestMap.Size];
+        cells[116, 107] = Terrain.Forest;
+        // A connected canopy behind the partly exposed forest corner.
+        for (int y = 105; y <= 106; y++)
+        for (int x = 117; x <= 120; x++)
+            cells[x, y] = Terrain.Forest;
+        // The diagonal to (112, 112) grazes both of these cells.
+        cells[115, 108] = Terrain.Forest;
+        cells[116, 109] = Terrain.Forest;
+
+        var world = new UnitWorld(new TestMap(new MapLayout(7, cells, MapSites.Empty)), rules: EconomyMatch.WideGrid);
+        world.StartEconomy();
+        world.IndustryTestSetStock(EconomyRules.Building(BuildingKind.Sawmill).Cost);
+        var soldier = world.Spawn(1, new Vector2(116.5f, 108.5f), UnitType.Soldier);
+        world.EnableFog();
+
+        Vector2I[] foundation =
+        [
+            new(117, 107), new(118, 107),
+            new(117, 108), new(118, 108)
+        ];
+        Check(foundation.All(world.Fog.IsVisible),
+            "A single forest tile touching the soldier at a corner hid the adjacent building foundation");
+        var placement = world.CheckPlacement(1, BuildingKind.Sawmill, foundation[0]);
+        Check(placement == CommandResult.Success, $"A visible forest-edge sawmill site was rejected: {placement}");
+
+        var visibleCanopy = new[]
+        {
+            new Vector2I(117, 105),
+            new Vector2I(117, 106), new Vector2I(118, 106), new Vector2I(119, 106)
+        };
+        Check(visibleCanopy.All(world.Fog.IsVisible),
+            "The connected forest canopy within the terrain-adjusted range was not visible");
+        var inner = new Vector2I(118, 105);
+        Check(!world.Fog.IsVisible(inner),
+            "A distant tree beyond the terrain-adjusted range was visible");
+        Check(world.Fog.IsVisible(new Vector2I(112, 112)),
+            "Forest tiles touched only at a corner incorrectly reduced sight range");
+
+        world.Enqueue(new MoveCommand(1, 1, [soldier.Id], new Vector2(117.5f, 108.5f)));
+        for (int tick = 0; tick < 20; tick++) world.Step();
+        Check(world.Fog.IsVisible(inner) && world.Fog.Pixels[inner.Y * TestMap.Size + inner.X] == 255,
+            "Stepping closer did not clear the fog on an inner tree");
+        world.Enqueue(new MoveCommand(1, 2, [soldier.Id], new Vector2(125.5f, 120.5f)));
+        world.Step();
+        for (int tick = 0; tick < 300 && soldier.Destination.HasValue; tick++) world.Step();
+        Check(!soldier.Destination.HasValue, "Soldier did not leave the forest sight test site");
+        Check(world.Fog.Pixels[inner.Y * TestMap.Size + inner.X] == 128 &&
+            foundation.All(cell => !world.Fog.IsVisible(cell) && world.Fog.IsExplored(cell)) &&
+            visibleCanopy.All(cell => !world.Fog.IsVisible(cell) && world.Fog.IsExplored(cell)),
+            "Moving away did not retain the foundation and tree canopy as explored memory");
     }
 
     private static void TestHiddenTarget()
     {
-        var world = new UnitWorld(MapWithWall(Terrain.Forest));
-        var guard = world.Spawn(1, new Vector2(60.5f, 60.5f), UnitType.Ranger);
-        var zombie = world.SpawnZombie(new Vector2(63.5f, 60.5f));
+        var world = new UnitWorld(MapWithStrip(Terrain.Forest, 3));
+        var guard = world.Spawn(1, new Vector2(60.5f, 60.5f), UnitType.Soldier);
+        var zombie = world.SpawnZombie(new Vector2(64.5f, 60.5f));
         world.EnableFog();
         world.Step();
-        Check(guard.TargetId == 0 && zombie.Health == zombie.Definition.MaxHealth,
-            "A defender attacked a hidden enemy through forest");
+        Check(!world.Fog.IsVisible(new Vector2I(64, 60)) && guard.TargetId == 0 && zombie.Health == zombie.Definition.MaxHealth,
+            "A defender saw or attacked a target beyond the forest-adjusted range");
         world.Spawn(2, new Vector2(67.5f, 60.5f), UnitType.Ranger);
         world.Step();
         Check(guard.TargetId == zombie.Id, "A teammate's shared vision failed to expose a target in range");
@@ -173,20 +236,40 @@ public partial class FogTests : Node
 
     private static void TestFoggedPlacement()
     {
-        var map = new TestMap(new MapLayout(4, new Terrain[TestMap.Size, TestMap.Size], MapSites.Empty));
+        var cells = new Terrain[TestMap.Size, TestMap.Size];
+        cells[112, 110] = Terrain.Rock;
+        var map = new TestMap(new MapLayout(4, cells, MapSites.Empty));
         var world = new UnitWorld(map, rules: EconomyMatch.WideGrid);
         world.StartEconomy();
         world.EnableFog();
         var hidden = new Vector2I(110, 110);
+        var badBlack = new Vector2I(112, 110);
         Check(world.Fog.Pixels[hidden.Y * map.Extent + hidden.X] == 0 &&
-            world.CheckPlacement(1, BuildingKind.Wall, hidden) == CommandResult.NotVisible,
-            "Building placement was allowed in black unexplored terrain");
+            world.CheckPlacement(1, BuildingKind.Wall, hidden) == CommandResult.Success &&
+            !world.Fog.IsExplored(hidden),
+            "Previewing a legal black-zone wall was blocked or revealed the map");
+        Check(world.Fog.Pixels[badBlack.Y * map.Extent + badBlack.X] == 0 &&
+            world.CheckPlacement(1, BuildingKind.Wall, badBlack) == CommandResult.BadTerrain &&
+            !world.Fog.IsExplored(badBlack),
+            "Black-zone placement skipped the normal terrain validation or exposed its preview");
+        var blackWall = StartBuilding(world, BuildingKind.Wall, hidden);
+        Check(world.Buildings.ContainsKey(blackWall.Id) && world.Fog.IsVisible(hidden) &&
+            world.Fog.IsVisible(hidden + Vector2I.Right),
+            "A wall placed in black terrain did not immediately provide its own vision");
         var wall = StartBuilding(world, BuildingKind.Wall, new Vector2I(76, 62));
         Check(world.Fog.IsVisible(wall.Origin + Vector2I.Right), "A low wall blinded the defenders behind it");
         var gate = new Vector2I(82, 62);
-        Check(world.Fog.IsVisible(gate) && !world.Fog.IsVisible(gate + Vector2I.Right) &&
-            world.CheckPlacement(1, BuildingKind.WoodGate, gate, GateDirection.AlongX) == CommandResult.NotVisible,
-            "A gate was allowed when only part of its footprint was currently visible");
+        var unseenGateCell = gate + Vector2I.Right;
+        Check(world.Fog.IsVisible(gate) && !world.Fog.IsVisible(unseenGateCell) &&
+            !world.Fog.IsExplored(unseenGateCell) &&
+            world.CheckPlacement(1, BuildingKind.WoodGate, gate, GateDirection.AlongX) == CommandResult.Success &&
+            !world.Fog.IsExplored(unseenGateCell),
+            "A gate axis crossing from visible ground to black terrain was rejected or previewed through fog");
+        var darkSpanningGate = StartBuilding(world, BuildingKind.WoodGate, gate);
+        Check(darkSpanningGate.Definition.CellCount == 3 &&
+            Enumerable.Range(0, darkSpanningGate.Definition.CellCount)
+                .All(i => world.Fog.IsVisible(darkSpanningGate.Definition.CellAt(darkSpanningGate.Origin, i))),
+            "A gate placed across the fog boundary did not reveal all three occupied cells");
         var ranger = System.Linq.Enumerable.First(world.Units.Values, unit => unit.OwnerId == 1);
         world.Enqueue(new MoveCommand(1, ++_sequence, [ranger.Id], (Vector2)hidden + Vector2.One * 0.5f));
         world.Step();
@@ -200,8 +283,14 @@ public partial class FogTests : Node
         world.Enqueue(new MoveCommand(1, ++_sequence, [ranger.Id], home));
         for (int i = 0; i < 300; i++) world.Step();
         Check(!world.Fog.IsVisible(remembered) && world.Fog.IsExplored(remembered) &&
-            world.CheckPlacement(1, BuildingKind.Wall, remembered) == CommandResult.NotVisible,
-            "Explored but currently obscured terrain remained available for construction");
+            world.CheckPlacement(1, BuildingKind.Wall, remembered) == CommandResult.Success,
+            "An otherwise legal wall could not be placed on explored gray terrain");
+        var grayWall = StartBuilding(world, BuildingKind.Wall, remembered);
+        Check(world.Fog.IsVisible(remembered), "A wall placed in gray terrain did not reveal its footprint");
+        world.RemoveBuilding(grayWall);
+        world.Step();
+        Check(!world.Fog.IsVisible(remembered) && world.Fog.IsExplored(remembered),
+            "Removing a gray-zone construction did not return its footprint to dim memory");
     }
 
     private static void TestSnapshotRefresh()
@@ -227,5 +316,53 @@ public partial class FogTests : Node
         Check(replica.Fog.IsVisible(new Vector2I(30, 30)) &&
             !replica.Fog.IsExplored(new Vector2I(TestMap.Size - 1, TestMap.Size - 1)),
             "Reading a world snapshot did not rebuild local fog from its current units");
+    }
+
+    private static void TestBuildingVision()
+    {
+        var cells = new Terrain[TestMap.Size, TestMap.Size];
+        for (int x = 35; x <= 46; x++) cells[x, 58] = Terrain.Forest;
+        var map = new TestMap(new MapLayout(6, cells, MapSites.Empty));
+        var world = new UnitWorld(map, rules: EconomyMatch.WideGrid);
+        world.StartEconomy();
+        var scout = world.Spawn(1, new Vector2(38.5f, 60.5f), UnitType.Ranger);
+        world.EnableFog();
+        var tent = StartBuilding(world, BuildingKind.Tent, new Vector2I(40, 60));
+        world.Destroy(scout.Id);
+        world.Step();
+
+        // Four cells from the left side of a 2x2 foundation, five from its center cell.
+        var edge = new Vector2I(36, 61);
+        Check(!tent.Complete && world.Fog.IsVisible(edge) && !world.Fog.IsVisible(edge + Vector2I.Left) &&
+            !world.Fog.IsVisible(edge + Vector2I.Down), "Construction sight did not follow the footprint radius");
+        Check(world.Fog.IsVisible(new Vector2I(40, 57)) && !world.Fog.IsVisible(new Vector2I(40, 56)),
+            "Construction sight did not subtract each crossed forest tile from its radius");
+
+        var gate = StartBuilding(world, BuildingKind.WoodGate, new Vector2I(44, 61));
+        var gateEdge = gate.Origin + Vector2I.Right * 5;
+        Check(!gate.Complete && world.Fog.IsVisible(gateEdge) && !world.Fog.IsVisible(gateEdge + Vector2I.Right),
+            "An unfinished gate did not reveal four cells beyond its end");
+        var wall = StartBuilding(world, BuildingKind.Wall, gateEdge);
+        world.RemoveBuilding(gate);
+        world.Step();
+        Check(world.Fog.IsVisible(gateEdge + Vector2I.Right * 4),
+            "The new wall lost its own coverage when the gate was removed");
+        world.RemoveBuilding(wall);
+        world.Step();
+        Check(!world.Fog.IsVisible(gateEdge) && world.Fog.IsExplored(gateEdge) &&
+            world.CheckPlacement(1, BuildingKind.Wall, gateEdge) == CommandResult.Success,
+            "Removing the last construction site did not return the site to gray placement state");
+
+        tent.ProgressTicks = tent.Definition.BuildTicks;
+        tent.Powered = false;
+        world.Step();
+        Check(world.Fog.IsVisible(edge), "A disconnected tent lost basic sight");
+        tent.Infected = true;
+        world.Step();
+        Check(world.Fog.IsVisible(tent.Origin) && !world.Fog.IsVisible(edge) && world.Fog.IsExplored(edge),
+            "An infected building should only reveal its own footprint");
+        tent.Infected = false;
+        world.Step();
+        Check(world.Fog.IsVisible(edge), "Disinfection did not restore local sight");
     }
 }

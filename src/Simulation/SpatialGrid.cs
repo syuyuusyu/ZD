@@ -74,6 +74,19 @@ internal sealed class SpatialGrid
     public IReadOnlyList<Unit> At(Vector2I cell) =>
         _cells[cell.X, cell.Y] ?? (IReadOnlyList<Unit>)System.Array.Empty<Unit>();
 
+    internal void RestoreBucketOrder(Vector2I cell, IReadOnlyList<Unit> order)
+    {
+        var bucket = _cells[cell.X, cell.Y];
+        var soldiers = _soldiers[cell.X, cell.Y];
+        bucket.Clear();
+        soldiers?.Clear();
+        foreach (var unit in order)
+        {
+            bucket.Add(unit);
+            if (!unit.IsZombie) soldiers.Add(unit);
+        }
+    }
+
     // Once the entire map joins the assault, no enhanced listeners remain.
     internal void ClearEnhancedListeners()
     {

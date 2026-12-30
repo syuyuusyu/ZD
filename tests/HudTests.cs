@@ -15,6 +15,7 @@ public partial class HudTests : Node
             game.RulesPath = rulesPath;
             AddChild(game);
             ((Button)game.FindChild("Economy", true, false)).EmitSignal(Button.SignalName.Pressed);
+            ((LineEdit)game.FindChild("MapSeed", true, false)).Text = "731";
             ((Button)game.FindChild("StartRandom", true, false)).EmitSignal(Button.SignalName.Pressed);
             Check(game.GetNode<MapCamera>("Camera").Projection.Extent == 216, "Default economy map size");
             Check(game.World.EconomyEnabled && game.World.Tick == 0, "Economy match did not start");
@@ -90,25 +91,33 @@ public partial class HudTests : Node
         Check(game.World.Tick == beforePause, "Space did not pause simulation time");
 
         Key(Godot.Key.B);
-        Check(Mode(game) == CommandMode.Build, "B did not open the build menu while paused");
+        Check(Mode(game) == CommandMode.BuildMenu && hud.BuildPage == 0 &&
+            Field<BuildingDefinition>(game, "_tool") == null,
+            "B entered placement mode before a building was selected");
+        TestBuildMenuSelection(game);
         Key(Godot.Key.Key5);
-        Check(hud.BuildPage == 5, "Build category 5 did not open");
+        Check(Mode(game) == CommandMode.BuildMenu && hud.BuildPage == 5 &&
+            Field<BuildingDefinition>(game, "_tool") == null,
+            "Opening a build category entered placement mode before selecting a building");
+        TestBuildMenuSelection(game);
         Key(Godot.Key.Key1);
         var tool = Field<BuildingDefinition>(game, "_tool");
-        Check(tool?.Kind == BuildingKind.Barracks, "Build category 5, item 1 did not choose a barracks");
+        Check(tool?.Kind == BuildingKind.Barracks && Mode(game) == CommandMode.Build,
+            "Selecting a barracks did not enter placement mode");
         Check(game.World.Tick == beforePause, "Building menu advanced simulation while paused");
 
         Key(Godot.Key.Escape);
-        Check(Mode(game) == CommandMode.Build && hud.BuildPage == 5 &&
+        Check(Mode(game) == CommandMode.BuildMenu && hud.BuildPage == 5 &&
             Field<BuildingDefinition>(game, "_tool") == null,
             "First Escape did not clear the selected building while paused");
         Key(Godot.Key.Escape);
-        Check(Mode(game) == CommandMode.Build && hud.BuildPage == 0,
+        Check(Mode(game) == CommandMode.BuildMenu && hud.BuildPage == 0,
             "Second Escape did not return to build categories while paused");
         Key(Godot.Key.Escape);
         Check(Mode(game) == CommandMode.Normal, "Third Escape did not close the build menu");
         Check(game.World.Tick == beforePause, "Returning through the build menu advanced simulation");
 
+        TestUnexploredWall(game, Key);
         Key(Godot.Key.Space);
         game._PhysicsProcess(0.05);
         Check(game.World.Tick == beforePause + 1, "Space did not resume simulation time");
@@ -117,6 +126,19 @@ public partial class HudTests : Node
         var view = hud.GetViewportRect().Size;
         var pausePoint = new Vector2(view.X / 2 - 218 * MapHud.ScaleFor(view), 40 * MapHud.ScaleFor(view));
         Check(!hud.InCommandBar(new Vector2(10, 10)), "Top-left should be clear");
+        var camera = game.GetNode<MapCamera>("Camera");
+        var top = new Vector2(view.X / 2, 1);
+        Check(hud.InCommandBar(top), "Expected the clock at the top edge");
+        var start = camera.GlobalPosition;
+        camera._Input(new InputEventMouseMotion { Position = top });
+        camera._Process(0.05);
+        Check(camera.GlobalPosition.Y < start.Y, "The clock blocked upward edge scrolling");
+        var afterScroll = camera.GlobalPosition;
+        camera._Input(new InputEventMouseMotion { Position = new Vector2(top.X, 16) });
+        camera._Process(0.05);
+        Check(camera.GlobalPosition.IsEqualApprox(afterScroll), "Scrolling continued outside the top edge");
+        camera.ResetPointer();
+        camera.CenterOn(start);
         Check(hud.BarSlot(pausePoint, CommandMode.Normal) == 106, "Missing pause button");
         Click(game, pausePoint);
         game._PhysicsProcess(0.05);
@@ -124,6 +146,210 @@ public partial class HudTests : Node
         Click(game, pausePoint);
         game._PhysicsProcess(0.05);
         Check(game.World.Tick == beforeButton + 1, "Top-center pause button did not resume simulation time");
+
+        TestPausedPlacement(game, Key);
+    }
+
+    private static void TestBuildMenuSelection(Main game)
+    {
+        var hud = game.GetNode<MapHud>("Overlay/Hud");
+        int page = hud.BuildPage;
+        var units = game.World.Units.Values.Where(unit => unit.OwnerId == 1).OrderBy(unit => unit.Id).Take(2).ToArray();
+        Check(units.Length == 2, "Build-menu drag fixture requires two friendly guards");
+        var camera = game.GetNode<MapCamera>("Camera");
+        int tick = game.World.Tick;
+        int buildingCount = game.World.Buildings.Count;
+
+        void DragSelect(Unit unit, MouseButton button)
+        {
+            var center = camera.Projection.ToWorld(unit.Position);
+            camera.CenterOn(center);
+            var screen = game.GetCanvasTransform() * center;
+            var start = screen - new Vector2(14, 12);
+            var end = screen + new Vector2(14, 12);
+            game._UnhandledInput(new InputEventMouseButton
+                { Position = start, ButtonIndex = button, Pressed = true });
+            game._UnhandledInput(new InputEventMouseMotion { Position = end });
+            Check(game.Orders.SelectionBox.HasValue,
+                $"{button} drag did not show a selection box from the build menu");
+            game._UnhandledInput(new InputEventMouseButton
+                { Position = end, ButtonIndex = button, Pressed = false });
+            Check(Mode(game) == CommandMode.BuildMenu && hud.BuildPage == page &&
+                game.Orders.Selected.Contains(unit.Id) && !unit.Destination.HasValue &&
+                unit.CurrentOrder == null && game.World.Buildings.Count == buildingCount && game.World.Tick == tick,
+                $"{button} drag did not select a guard without issuing a world command");
+        }
+
+        DragSelect(units[0], MouseButton.Right);
+        DragSelect(units[1], MouseButton.Right);
+        DragSelect(units[0], MouseButton.Left);
+    }
+
+    private static void TestUnexploredWall(Main game, Action<Key> key)
+    {
+        var world = game.World;
+        var camera = game.GetNode<MapCamera>("Camera");
+        var hud = game.GetNode<MapHud>("Overlay/Hud");
+        var balance = world.Economy(1);
+        var initialCenter = camera.GlobalPosition;
+        int tick = world.Tick;
+        int span = world.MapExtent / 3;
+        var origin = (from y in Enumerable.Range(span, span)
+                      from x in Enumerable.Range(span, span)
+                      let cell = new Vector2I(x, y)
+                      where !world.Fog.IsExplored(cell) &&
+                          world.CheckPlacement(1, BuildingKind.Tent, cell) == CommandResult.NoCoverage &&
+                          world.CheckPlacement(1, BuildingKind.Wall, cell) == CommandResult.Success
+                      select cell).First();
+        key(Godot.Key.B);
+        key(Godot.Key.Key6);
+        key(Godot.Key.Key1);
+        var point = camera.Projection.ToWorld((Vector2)origin + Vector2.One * 0.5f);
+        camera.CenterOn(point);
+        var screen = game.GetCanvasTransform() * point;
+        camera._Input(new InputEventMouseMotion { Position = screen });
+        game._Process(0);
+        Check(Field<BuildingDefinition>(hud, "_tool")?.Kind == BuildingKind.Wall &&
+            Field<CommandResult>(hud, "_placement") == CommandResult.Success &&
+            !world.Fog.IsExplored(origin), "Wall preview blocked or revealed the unexplored cell");
+        Click(game, screen);
+        Check(world.Fog.IsVisible(origin) && world.Buildings.Values.Any(site =>
+            site.Origin == origin && site.Definition.IsWall && site.ProgressTicks == 0),
+            "Clicking an unexplored cell while paused did not place a wall and reveal it");
+        foreach (bool pressed in new[] { true, false })
+            game._UnhandledInput(new InputEventMouseButton
+                { ButtonIndex = MouseButton.Right, Pressed = pressed, Position = screen });
+        Check(Mode(game) == CommandMode.Normal && hud.BuildPage == 0 &&
+            Field<BuildingDefinition>(game, "_tool") == null && game.Orders.DragStart == null &&
+            game.SelectedBuildings.Count == 0,
+            "A single right-click after placing a wall did not return to selection mode");
+        key(Godot.Key.X);
+        Check(world.Tick == tick && world.Economy(1) == balance && world.Buildings.Count == 1 &&
+            world.Fog.IsExplored(origin) && !world.Fog.IsVisible(origin),
+            "Cancelling the wall did not restore funds and leave remembered terrain");
+        camera.ResetPointer();
+        camera.CenterOn(initialCenter);
+    }
+
+    private static void TestPausedPlacement(Main game, Action<Key> key)
+    {
+        var world = game.World;
+        var camera = game.GetNode<MapCamera>("Camera");
+        int tick = world.Tick;
+        var beforeEconomy = world.Economy(1);
+        var cost = EconomyRules.Building(BuildingKind.Tent).Cost;
+        var origin = FindPausedBuildable(world);
+        var outOfSight = origin + new Vector2I(5, 0);
+        var mover = world.Units.Values.First(unit => unit.OwnerId == 1);
+        var start = mover.Position;
+        key(Godot.Key.Space);
+        game._PhysicsProcess(0.05);
+        Check(world.Tick == tick, "Pausing before construction advanced the simulation");
+
+        game.Orders.SelectMembers([mover.Id]);
+        game.Orders.MoveTo(start + new Vector2(5, 0), false, UnitOrderKind.Move);
+        Check(!mover.Destination.HasValue, "A paused move command executed before resuming");
+
+        key(Godot.Key.B);
+        key(Godot.Key.Key1);
+        key(Godot.Key.Key1);
+        Check(Field<BuildingDefinition>(game, "_tool")?.Kind == BuildingKind.Tent,
+            "Paused build input did not select a tent");
+        var point = camera.Projection.ToWorld((Vector2)origin + Vector2.One * 0.5f);
+        camera.CenterOn(point);
+        var placement = game.GetCanvasTransform() * point;
+        Click(game, placement);
+
+        var site = world.Buildings.Values.SingleOrDefault(building =>
+            building.OwnerId == 1 && building.Origin == origin && building.Definition.Kind == BuildingKind.Tent);
+        Check(site != null && site.ProgressTicks == 0 && world.Tick == tick,
+            "Paused placement did not immediately occupy the site without advancing construction");
+        var afterEconomy = world.Economy(1);
+        Check(afterEconomy.Gold == beforeEconomy.Gold - cost.Gold &&
+            afterEconomy.Wood == beforeEconomy.Wood - cost.Wood &&
+            afterEconomy.Stone == beforeEconomy.Stone - cost.Stone &&
+            afterEconomy.Iron == beforeEconomy.Iron - cost.Iron,
+            "Paused placement did not immediately charge the tent cost");
+        Check(world.Fog.IsVisible(outOfSight), "A paused construction did not immediately provide its local vision");
+        game._Process(0);
+        var hud = game.GetNode<MapHud>("Overlay/Hud");
+        Check(Field<EconomyStatus>(hud, "_economy") == afterEconomy, "Paused HUD kept the prior balance");
+
+        camera._Input(new InputEventMouseMotion { Position = placement });
+        key(Godot.Key.X);
+        Check(!world.Buildings.ContainsKey(site.Id) &&
+            world.CheckPlacement(1, BuildingKind.Tent, origin) == CommandResult.Success,
+            "Cancelling a paused tent did not immediately free its footprint");
+        var afterCancel = world.Economy(1);
+        Check(afterCancel == beforeEconomy, "Cancelling a paused tent did not refund its full cost immediately");
+        Check(!world.Fog.IsVisible(outOfSight) && world.Fog.IsExplored(outOfSight),
+            "Cancelling a paused tent did not restore the prior explored fog state");
+        game._Process(0);
+        Check(Field<EconomyStatus>(hud, "_economy") == afterCancel,
+            "Paused HUD did not show the refunded balance immediately");
+
+        key(Godot.Key.X);
+        Check(world.Economy(1) == afterCancel && world.Buildings.Count == 1,
+            "Repeating cancel on an empty paused site refunded resources or left a tent");
+        Click(game, placement);
+        site = world.Buildings.Values.SingleOrDefault(building =>
+            building.OwnerId == 1 && building.Origin == origin && building.Definition.Kind == BuildingKind.Tent);
+        Check(site != null && site.ProgressTicks == 0 && world.Economy(1) == afterEconomy &&
+            world.Fog.IsVisible(outOfSight),
+            "A cancelled paused tent could not be rebuilt with its occupancy and vision");
+        game._Process(0);
+        Check(Field<EconomyStatus>(hud, "_economy") == afterEconomy,
+            "Paused HUD did not show the rebuilt tent cost immediately");
+
+        key(Godot.Key.Escape);
+        Check(Field<BuildingDefinition>(game, "_tool") == null && world.Buildings.ContainsKey(site.Id),
+            "Exiting the build tool removed the paused construction site");
+        key(Godot.Key.Key1);
+        Click(game, placement);
+        Check(world.Economy(1) == afterEconomy && mover.Position == start && !mover.Destination.HasValue &&
+            world.Buildings.Count == 2,
+            "Clicking the occupied tile again submitted a duplicate tent");
+
+        var guard = world.Units.Values.First(unit => unit.CanControl(1) && unit != mover);
+        var center = UnitView.DisplayFeet(world, guard, camera.Projection, game.Orders.DisplayFraction) + Vector2.Up * 8;
+        camera.CenterOn(center);
+        var target = game.GetCanvasTransform() * center;
+        var padding = Vector2.One * 6;
+        game._UnhandledInput(new InputEventMouseButton
+            { Position = target - padding, ButtonIndex = MouseButton.Right, Pressed = true });
+        game._UnhandledInput(new InputEventMouseMotion { Position = target + padding });
+        Check(Mode(game) == CommandMode.Normal && game.Orders.SelectionBox.HasValue,
+            "Right-dragging out of build mode did not immediately show the selection box");
+        game._UnhandledInput(new InputEventMouseButton
+            { Position = target + padding, ButtonIndex = MouseButton.Right, Pressed = false });
+        Check(game.Orders.Selected.Contains(guard.Id) && !game.Orders.Selected.Contains(mover.Id) &&
+            game.Orders.DragStart == null && world.Buildings.ContainsKey(site.Id),
+            "Right-dragging after placement did not select the new guard and preserve the site");
+        key(Godot.Key.Space);
+        game._PhysicsProcess(0.05);
+        Check(world.Tick == tick + 1 && mover.Destination.HasValue && site.ProgressTicks == 1 &&
+            world.Buildings.Count == 2 && world.Economy(1).Gold == afterEconomy.Gold,
+            "Resuming did not execute the queued move and advance exactly one tent worksite");
+        key(Godot.Key.Space);
+        game.Orders.Manage(BuildAction.Cancel, site.Id);
+        Check(!world.Buildings.ContainsKey(site.Id) && world.Economy(1) == beforeEconomy &&
+            !world.Fog.IsVisible(outOfSight), "Paused cancellation did not free the site, refund or revoke sight");
+        key(Godot.Key.Space);
+    }
+
+    private static Vector2I FindPausedBuildable(UnitWorld world)
+    {
+        for (int y = 0; y < world.MapExtent; y++)
+        for (int x = 0; x < world.MapExtent - 5; x++)
+        {
+            var origin = new Vector2I(x, y);
+            var farEdge = origin + new Vector2I(5, 0);
+            if (world.Fog.IsVisible(origin) && !world.Fog.IsVisible(farEdge) &&
+                world.CheckPlacement(1, BuildingKind.Tent, origin) == CommandResult.Success &&
+                Enumerable.Range(2, 3).All(dx => TestMap.IsBuildable(world.TerrainAt(origin + Vector2I.Right * dx))))
+                return origin;
+        }
+        throw new Exception("No legal tent site with an unseen vision edge");
     }
 
     private static void TestDayAndIncome(Main game)
@@ -327,10 +553,10 @@ public partial class HudTests : Node
 
     private static CommandMode Mode(Main game) => Field<CommandMode>(game, "_mode");
 
-    private static T Field<T>(Main game, string name)
+    private static T Field<T>(Node game, string name)
     {
-        var field = typeof(Main).GetField(name, BindingFlags.Instance | BindingFlags.NonPublic)
-            ?? throw new Exception($"Main field {name} was not found");
+        var field = game.GetType().GetField(name, BindingFlags.Instance | BindingFlags.NonPublic)
+            ?? throw new Exception($"{game.GetType().Name} field {name} was not found");
         return (T)field.GetValue(game);
     }
 

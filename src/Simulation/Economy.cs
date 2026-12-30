@@ -127,7 +127,7 @@ public sealed partial class UnitWorld
         return CommandResult.Success;
     }
 
-    private void ChangeStock(int playerId, Price amount, int direction = 1)
+    private void ChangeStock(int playerId, Price amount, int direction = 1, Price restoreTo = default)
     {
         var stock = _stock[playerId];
         int cap = StorageCapacity(playerId);
@@ -135,11 +135,11 @@ public sealed partial class UnitWorld
         int Adjust(int value, int change, int limit) =>
             Math.Clamp(value + direction * change, 0, Math.Max(value, limit));
         _stock[playerId] = new Price(
-            Adjust(stock.Gold, amount.Gold, cap * EconomyRules.GoldStorageFactor),
-            Adjust(stock.Wood, amount.Wood, cap),
-            Adjust(stock.Stone, amount.Stone, cap),
-            Adjust(stock.Iron, amount.Iron, cap),
-            Oil: Adjust(stock.Oil, amount.Oil, cap));
+            Adjust(stock.Gold, amount.Gold, Math.Max(cap * EconomyRules.GoldStorageFactor, restoreTo.Gold)),
+            Adjust(stock.Wood, amount.Wood, Math.Max(cap, restoreTo.Wood)),
+            Adjust(stock.Stone, amount.Stone, Math.Max(cap, restoreTo.Stone)),
+            Adjust(stock.Iron, amount.Iron, Math.Max(cap, restoreTo.Iron)),
+            Oil: Adjust(stock.Oil, amount.Oil, Math.Max(cap, restoreTo.Oil)));
     }
 
     private CommandResult CheckEconomyPlacement(int playerId, BuildingKind kind, Vector2I origin)
@@ -189,7 +189,9 @@ public sealed partial class UnitWorld
         int player = building.OwnerId;
         if (building.Complete)
             cost = new Price(cost.Gold / 2, cost.Wood / 2, cost.Stone / 2, cost.Iron / 2, Oil: cost.Oil / 2);
-        if (!building.FreeConstruction) ChangeStock(player, cost);
+        // Undoing a paid placement can restore pre-existing excess, without increasing storage.
+        if (!building.FreeConstruction)
+            ChangeStock(player, cost, restoreTo: IsNewPausedSite(building) ? _pauseStart.Value.Stock : default);
         for (int i = 0; i < building.Jobs.Count; i++)
             if ((building.FreeJobs & (1 << i)) == 0)
                 ChangeStock(player, EconomyRules.Item(building.Jobs[i]).Cost);

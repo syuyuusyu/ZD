@@ -18,6 +18,8 @@ public partial class EconomyTests : Node
             TestWorkerAndFoodLimits();
             TestEnergyLimit();
             TestSameStepDeductionAndRefunds();
+            TestPausedRefunds();
+            TestPausedDemolition();
             TestFixedProductionAndSnapshotResume();
             TestOpeningPace(OpeningDefense.Stay);
             TestOpeningPace(OpeningDefense.Deploy);
@@ -75,6 +77,69 @@ public partial class EconomyTests : Node
 
         Check(one.Workers == 5 && one.Food == 19 && one.Energy == 30 && one.Population == 10 &&
             one.GoldRate == 193, "Opening workforce, upkeep, or HQ yield");
+    }
+
+    private static void TestPausedRefunds()
+    {
+        var world = Start();
+        // A lost warehouse can leave paid resources above the current capacity.
+        world.IndustryTestSetStock(new Price(EconomyRules.GoldCap + 100, EconomyRules.Capacity + 10));
+        var before = world.Economy(1);
+        var orders = new UnitOrders(world, null, 1);
+        orders.SetPaused(true);
+        orders.Place(BuildingKind.Wall, new(90, 54));
+        orders.Place(BuildingKind.Wall, new(91, 54));
+        var walls = world.Buildings.Values.Where(b => b.Definition.IsWall).OrderBy(b => b.Id).ToArray();
+        Check(walls.Length == 2 && world.Economy(1).Wood < before.Wood, "Missing paid wall reservations");
+        orders.Manage(BuildAction.Cancel, walls[0].Id);
+        orders.Manage(BuildAction.Cancel, walls[0].Id);
+        orders.Manage(BuildAction.Cancel, walls[1].Id);
+        Check(world.Tick == 0 && world.Economy(1) == before && world.Buildings.Count == 1,
+            "Canceling both sites in the same pause lost over-cap stock");
+        orders.Place(BuildingKind.Wall, new(90, 54));
+        var old = world.Buildings.Values.Single(b => b.Definition.IsWall);
+        var paid = world.Economy(1);
+        orders.SetPaused(false);
+        orders.SetPaused(true);
+        orders.Manage(BuildAction.Cancel, old.Id);
+        Check(world.Economy(1).Wood == paid.Wood && world.Economy(1).Gold == paid.Gold,
+            "A subsequent pause bypassed the ordinary refund limit");
+    }
+
+    private static void TestPausedDemolition()
+    {
+        var map = new TestMap();
+        var world = new UnitWorld(map, rules: EconomyMatch.WideGrid);
+        world.StartEconomy();
+        world.EnableFog();
+        var orders = new UnitOrders(world, null, 1);
+        var origin = new Vector2I(90, 54);
+        orders.Place(BuildingKind.Tent, origin);
+        Advance(world, EconomyRules.Building(BuildingKind.Tent).Definition.BuildTicks);
+        var tent = world.Buildings[map.BuildingAt(origin)];
+        Check(tent.Complete && world.Fog.IsVisible(origin), "Missing completed outpost");
+        int tick = world.Tick;
+        var before = world.Economy(1);
+        var guard = world.Units.Values.First(u => u.CanControl(1));
+        orders.SetPaused(true);
+        orders.SelectMembers([guard.Id]);
+        orders.Hold();
+        orders.Manage(BuildAction.Demolish, tent.Id);
+        Check(!world.Buildings.ContainsKey(tent.Id) && map.BuildingAt(origin) == 0 &&
+            world.Tick == tick && !guard.Holding && !world.Fog.IsVisible(origin) &&
+            world.Economy(1).Gold == before.Gold + 15 && world.Economy(1).Workers == before.Workers - 2,
+            "Paused demolition did not immediately release the site, sight and half-price refund");
+        orders.Manage(BuildAction.Demolish, tent.Id);
+        orders.Manage(BuildAction.Demolish, world.BaseId);
+        orders.Place(BuildingKind.Tent, origin);
+        int rebuilt = map.BuildingAt(origin);
+        Check(rebuilt != 0 && rebuilt != tent.Id && world.Buildings[rebuilt].ProgressTicks == 0 &&
+            world.Buildings.ContainsKey(world.BaseId) && world.Economy(1).Gold == before.Gold - 15 &&
+            world.Tick == tick && !guard.Holding, "Paused rebuilding repeated a refund or executed a unit order");
+        orders.SetPaused(false);
+        world.Step();
+        Check(guard.Holding && world.Buildings[rebuilt].ProgressTicks == 1,
+            "Resuming after demolition lost an order or advanced the replacement twice");
     }
 
     private static void TestSameStepDeductionAndRefunds()

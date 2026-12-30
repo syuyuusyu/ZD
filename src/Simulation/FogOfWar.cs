@@ -5,6 +5,8 @@ using System.Collections.Generic;
 public sealed class FogOfWar
 {
     private const byte Visible = 255, Explored = 128;
+    private const int BuildingSight = 4;
+    private const float TerrainSightPenalty = 1f;
     private readonly TestMap _map;
     private readonly Dictionary<int, Building> _buildings;
     private readonly int[] _coverage;
@@ -77,6 +79,11 @@ public sealed class FogOfWar
         {
             if (building.Health == 0) continue;
             var def = building.Definition;
+            // Every occupied cell can see past the site's own footprint, including both gate ends.
+            // Construction and power affect advanced detection, not this local sight.
+            float local = building.Infected ? 0 : BuildingSight;
+            float centerRange = local;
+            bool elevated = false;
             if (UnitWorld.Operating(building))
             {
                 if (building.HasObserver)
@@ -85,22 +92,23 @@ public sealed class FogOfWar
                     if (publish) Publish();
                     return;
                 }
-                float radius = def.Kind switch
+                elevated = def.Kind is BuildingKind.LookoutTower or BuildingKind.RadarTower;
+                centerRange = def.Kind switch
                 {
                     BuildingKind.Headquarters => 12,
                     BuildingKind.LookoutTower or BuildingKind.RadarTower => EconomyRules.VisionRange(def.Kind),
                     BuildingKind.Relay => 8,
                     BuildingKind.WoodWatchtower => 8,
                     BuildingKind.StoneWatchtower => 10,
-                    BuildingKind.Wall or BuildingKind.StoneWall or BuildingKind.WoodGate or BuildingKind.StoneGate => 0,
-                    _ => Math.Max(4, def.Weapon?.AttackRange ?? 0)
+                    _ => Math.Max(local, def.Weapon?.AttackRange ?? 0)
                 };
-                if (radius > 0)
-                    _next.Add(new Source((Vector2I)building.Center, radius, building.Id,
-                        def.Kind is BuildingKind.LookoutTower or BuildingKind.RadarTower));
             }
+            var center = (Vector2I)building.Center;
             for (int i = 0; i < def.CellCount; i++)
-                _next.Add(new Source(def.CellAt(building.Origin, i), 0));
+            {
+                var cell = def.CellAt(building.Origin, i);
+                _next.Add(new Source(cell, cell == center ? centerRange : local, building.Id, elevated && cell == center));
+            }
         }
         foreach (var guard in _guards)
         {
@@ -179,14 +187,17 @@ public sealed class FogOfWar
         for (int x = Math.Max(0, origin.X - extent); x <= Math.Min(_map.Extent - 1, origin.X + extent); x++)
         {
             var cell = new Vector2I(x, y);
-            if ((cell - origin).LengthSquared() > radiusSquared ||
-                !source.Elevated && !RayClear(origin, cell, source.BuildingId)) continue;
+            int distanceSquared = (cell - origin).LengthSquared();
+            if (distanceSquared > radiusSquared ||
+                !source.Elevated && !RayClear(source, cell, distanceSquared)) continue;
             cells.Add(Index(cell));
         }
     }
 
-    private bool RayClear(Vector2I cell, Vector2I target, int sourceBuilding)
+    private bool RayClear(Source source, Vector2I target, int distanceSquared)
     {
+        var cell = source.Cell;
+        float range = source.Radius;
         var distance = (target - cell).Abs();
         var horizontal = new Vector2I(Math.Sign(target.X - cell.X), 0);
         var vertical = new Vector2I(0, Math.Sign(target.Y - cell.Y));
@@ -195,8 +206,9 @@ public sealed class FogOfWar
         {
             if (crossX == crossY)
             {
-                // Include both cells touched at the corner, as the movement grid does.
-                if (Opaque(cell + horizontal, sourceBuilding) || Opaque(cell + vertical, sourceBuilding)) return false;
+                // Buildings block at corners. Terrain only costs sight when crossed.
+                if (BuildingBlocks(cell + horizontal, source.BuildingId) ||
+                    BuildingBlocks(cell + vertical, source.BuildingId)) return false;
                 cell += horizontal + vertical;
                 crossX += 2 * distance.Y;
                 crossY += 2 * distance.X;
@@ -211,17 +223,22 @@ public sealed class FogOfWar
                 cell += vertical;
                 crossY += 2 * distance.X;
             }
-            // Include the front face of an obstacle in the visible area.
-            if (cell != target && Opaque(cell, sourceBuilding)) return false;
+            if (cell == target) break;
+            if (BuildingBlocks(cell, source.BuildingId)) return false;
+            if (_map[cell] is Terrain.Rock or Terrain.Forest)
+            {
+                range -= TerrainSightPenalty;
+                if (range <= 0 || distanceSquared > range * range) return false;
+            }
         }
         return true;
     }
 
-    private bool Opaque(Vector2I cell, int sourceBuilding)
+    private bool BuildingBlocks(Vector2I cell, int sourceBuilding)
     {
-        int occupant = _map.BuildingAt(cell);
         // Ranged defenders can see and shoot over low walls.
-        return _map[cell] is Terrain.Rock or Terrain.Forest || occupant != 0 && occupant != sourceBuilding &&
+        int occupant = _map.BuildingAt(cell);
+        return occupant != 0 && occupant != sourceBuilding &&
             (!_buildings.TryGetValue(occupant, out var building) || !building.Definition.IsWall);
     }
 }

@@ -25,8 +25,9 @@ public partial class Main
 
     private void HandleSelection(InputEvent input)
     {
-        if (input is not InputEventMouseButton { ButtonIndex: MouseButton.Left } left ||
-            (left.Pressed ? !left.DoubleClick : Orders.DragStart == null))
+        if (input is not InputEventMouseButton button ||
+            (button.Pressed ? button.ButtonIndex != MouseButton.Left || !button.DoubleClick
+                            : Orders.DragButton != button.ButtonIndex))
         {
             Orders.Handle(input);
             return;
@@ -34,14 +35,16 @@ public partial class Main
 
         // A building under the press can still be the starting point of a drag.
         bool inspectingAlly = World.Buildings.TryGetValue(_selectedBuilding, out var selected) && selected.OwnerId != PlayerId;
-        bool append = left.ShiftPressed && Orders.InspectedEnemy == null && !inspectingAlly;
-        if (!left.Pressed && Orders.BoxTo(left.Position) is Rect2 box)
+        bool append = button.ShiftPressed && Orders.InspectedEnemy == null && !inspectingAlly;
+        if (!button.Pressed && Orders.BoxTo(button.Position) is Rect2 box)
             SelectBox(box, append);
-        else if (ClickedSite(left.Pressed ? left.Position : Orders.DragStart.Value) is { } site)
-            SelectBuilding(site, left.Pressed && left.DoubleClick, append);
+        else if (button.ButtonIndex == MouseButton.Right)
+            SetMode(CommandMode.Normal); // A click closes the menu without dispatching an order.
+        else if (ClickedSite(button.Pressed ? button.Position : Orders.DragStart.Value) is { } site)
+            SelectBuilding(site, button.Pressed && button.DoubleClick, append);
         else
         {
-            Orders.Handle(left);
+            Orders.Handle(button);
             if (!append || Orders.InspectedEnemy != null) _selectedBuildings.Clear();
             RefreshSelection(reset: true);
         }

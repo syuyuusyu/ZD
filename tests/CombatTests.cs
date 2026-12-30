@@ -32,6 +32,7 @@ public partial class CombatTests : Node
             TestCooldownAndDeath();
             TestTowerCompletion();
             TestOrders();
+            TestPatrolEngagement();
             GD.Print("ZD_COMBAT_OK");
             GetTree().Quit(0);
         }
@@ -475,5 +476,41 @@ public partial class CombatTests : Node
         }
         Check(soldier.Holding && soldier.Position == start && heldShot, "Hold failed to fire in place");
         Check(!other.Holding, "Hold affected another player's unit");
+    }
+
+    private static void TestPatrolEngagement()
+    {
+        var world = new UnitWorld(new TestMap());
+        var soldier = world.Spawn(1, new Vector2(60.5f, 82.5f), UnitType.Sniper);
+        var zombie = world.SpawnZombie(new Vector2(65.5f, 82.5f));
+        zombie.Health = 1;
+        var patrolPoint = new Vector2(72.5f, 82.5f);
+        world.Enqueue(new MoveCommand(1, 1, [soldier.Id], patrolPoint, Kind: UnitOrderKind.Patrol));
+
+        bool engaged = false;
+        for (int i = 0; i < 150 && world.ZombieCount > 0; i++)
+        {
+            world.Step();
+            engaged |= soldier.TargetId == zombie.Id ||
+                world.Events.Any(e => e.Kind == CombatEventKind.Shot && e.SourceId == soldier.Id && e.TargetId == zombie.Id);
+            if (engaged)
+                Check(soldier.CurrentOrder == UnitOrderKind.Patrol,
+                    "Patrol engagement discarded the active patrol order");
+        }
+        Check(engaged && world.ZombieCount == 0,
+            "A patrol unit did not automatically engage and defeat an encountered enemy");
+
+        var positionAfterFight = soldier.Position;
+        var destinationAfterFight = soldier.Destination;
+        bool resumedPatrol = false;
+        for (int i = 0; i < 120 && !resumedPatrol; i++)
+        {
+            world.Step();
+            resumedPatrol = soldier.Position.DistanceTo(positionAfterFight) > 0.5f ||
+                soldier.Destination is Vector2 destination && destinationAfterFight is Vector2 previous &&
+                !destination.IsEqualApprox(previous);
+        }
+        Check(resumedPatrol && soldier.CurrentOrder == UnitOrderKind.Patrol && soldier.TargetId == 0,
+            "The patrol did not resume its route after the encountered enemy was killed");
     }
 }

@@ -5,12 +5,13 @@ using System.Collections.ObjectModel;
 using System.Linq;
 using System.Diagnostics;
 
-public enum UnitOrderKind { Move, ForceMove, AttackMove }
+public enum UnitOrderKind { Move, ForceMove, AttackMove, Patrol }
 
 // Members can start a leg on different ticks. Share its landing slots and flow until the map changes.
 internal sealed class UnitOrder(UnitOrderKind kind, Vector2 target, int[] members)
 {
     internal DoomBuilding Focus { get; init; }
+    internal bool PatrolOrigin { get; init; }
     public UnitOrderKind Kind { get; } = kind;
     public Vector2 Target { get; } = target;
     public int[] Members { get; } = members;
@@ -92,8 +93,50 @@ public sealed class Unit
         // A unit already waiting at a temporary stop has finished that leg.
         if (!append || Waiting)
             Stop();
+        else if (Orders.Count > 1 && Orders.Last().Kind == UnitOrderKind.Patrol)
+        {
+            // Keep earlier one-way moves, or the current leg if already on patrol.
+            var queued = Orders.ToArray();
+            int keep = queued.Length;
+            while (keep > 1 && queued[keep - 1].Kind == UnitOrderKind.Patrol) keep--;
+            Orders.Clear();
+            for (int i = 0; i < keep; i++) Orders.Enqueue(queued[i]);
+        }
         Holding = false;
         Orders.Enqueue(order);
+    }
+
+    internal void PatrolTo(UnitOrder order, bool append)
+    {
+        if (append && Orders.Count > 0)
+        {
+            var queued = Orders.ToArray();
+            // A patrol is the final part of the queue, after any one-way moves.
+            for (int i = queued.Length - 1; i >= 0 && queued[i].Kind == UnitOrderKind.Patrol; i--)
+            {
+                if (!queued[i].PatrolOrigin) continue;
+                // An in-progress return remains in progress. Insert before the next return.
+                int insertAt = i == 0 ? queued.Length : i;
+                Orders.Clear();
+                for (int j = 0; j < queued.Length; j++)
+                {
+                    if (j == insertAt) Orders.Enqueue(order);
+                    Orders.Enqueue(queued[j]);
+                }
+                if (insertAt == queued.Length) Orders.Enqueue(order);
+                if (Waiting) RouteVersion = -1;
+                return;
+            }
+        }
+
+        Vector2 origin = Position;
+        if (!append || Waiting)
+            Stop();
+        else if (Orders.Count > 0)
+            origin = Orders.Last().Target;
+        Holding = false;
+        Orders.Enqueue(order);
+        Orders.Enqueue(new UnitOrder(UnitOrderKind.Patrol, origin, [Id]) { PatrolOrigin = true });
     }
 
     internal void Stop()
@@ -113,11 +156,16 @@ public sealed class Unit
         {
             Route.Dequeue();
             if (Route.Count == 0 && (!HasTemporarySlot || Orders.Count > 1))
-            {
-                Orders.Dequeue();
-                RouteVersion = -1;
-            }
+                FinishLeg();
         }
+    }
+
+    internal void FinishLeg()
+    {
+        var finished = Orders.Dequeue();
+        if (finished.Kind == UnitOrderKind.Patrol && Orders.TryPeek(out var next) && next.Kind == UnitOrderKind.Patrol)
+            Orders.Enqueue(finished);
+        RouteVersion = -1;
     }
 
     internal void FinishFocus()
@@ -168,6 +216,8 @@ public sealed partial class UnitWorld
     private readonly Queue<(Vector2I Cell, TerrainEdit Edit)> _edits = new();
     private readonly Dictionary<int, Unit> _units = new();
     private readonly Queue<IWorldCommand> _commands = new();
+    // These orders have passed the sequence check, but have not touched a unit yet.
+    private readonly Queue<IWorldCommand> _pausedUnitOrders = new();
     private readonly Dictionary<int, int> _lastSequence = new();
     private int _lastEntityId;
 
@@ -279,35 +329,86 @@ public sealed partial class UnitWorld
     // The queued selection must remain stable even if the caller changes its array.
     private static int[] CopyUnitIds(int[] ids) => ids == null ? Array.Empty<int>() : (int[])ids.Clone();
 
-    public void Step()
+    // Local only. IDs increase monotonically, even for several placements at the same tick.
+    private (int LastId, Price Stock)? _pauseStart;
+
+    internal bool IsNewPausedSite(Building site) => _pauseStart is { } start &&
+        site is { OwnerId: 1, Complete: false } && site.Id > start.LastId;
+
+    internal void EndConstructionPause() => _pauseStart = null;
+
+    internal static bool IsPausedConstruction(IWorldCommand command) =>
+        command is BuildCommand { Action: BuildAction.Place or BuildAction.Cancel or BuildAction.Demolish };
+
+    // A local pause can start between a click and its physics frame, or on loading a save.
+    // Consume sequence numbers through the last construction edit, deferring intervening unit orders.
+    internal void ResolvePausedConstruction()
     {
-        if (MatchFinished) return;
-        Tick++;
-        BeginCombatStep();
-        if (_commands.Count > 0) Fog?.Update(publish: false);
-        List<(IWorldCommand Command, CommandResult Result)> results = null;
-        while (_commands.TryDequeue(out var command))
+        if (MatchFinished || SecondBaseId != 0) return;
+        _pauseStart ??= (_lastEntityId, _stock[1]);
+        int count = 0, through = 0;
+        foreach (var command in _commands)
+        {
+            count++;
+            if (IsPausedConstruction(command)) through = count;
+        }
+        if (through == 0) return;
+        var results = ApplyQueuedCommands(through);
+        Fog?.Update();
+        foreach (var (command, result) in results) Report(command, result);
+    }
+
+    private static bool IsUnitOrder(IWorldCommand command) =>
+        command is MoveCommand or StopCommand or HoldCommand or GarrisonCommand;
+
+    private CommandResult ApplyCommand(IWorldCommand command) => command switch
+    {
+        BuildCommand build => ApplyBuild(build),
+        ProductionCommand production when EconomyEnabled => ApplyProduction(production),
+        ReadyCommand ready => ApplyReady(ready),
+        MoveCommand move when ApplyMove(move) => CommandResult.Success,
+        StopCommand stop when ApplyStop(stop) => CommandResult.Success,
+        HoldCommand hold when ApplyHold(hold) => CommandResult.Success,
+        GarrisonCommand garrison => ApplyGarrison(garrison),
+        _ => CommandResult.Invalid
+    };
+
+    private List<(IWorldCommand Command, CommandResult Result)> ApplyQueuedCommands(int? pausedPrefix = null)
+    {
+        if (_commands.Count == 0 && _pausedUnitOrders.Count == 0) return null;
+        Fog?.Update(publish: false);
+        var results = new List<(IWorldCommand, CommandResult)>();
+        if (!pausedPrefix.HasValue)
+            while (_pausedUnitOrders.TryDequeue(out var order))
+                results.Add((order, ApplyCommand(order)));
+
+        int limit = pausedPrefix ?? int.MaxValue;
+        while (limit-- > 0 && _commands.TryDequeue(out var command))
         {
             var result = CommandResult.Duplicate;
             if (command.Sequence > _lastSequence.GetValueOrDefault(command.PlayerId))
             {
                 // Failed commands also consume a sequence, across all command types.
                 _lastSequence[command.PlayerId] = command.Sequence;
-                result = command switch
+                if (pausedPrefix.HasValue && IsUnitOrder(command))
                 {
-                    BuildCommand build => ApplyBuild(build),
-                    ProductionCommand production when EconomyEnabled => ApplyProduction(production),
-                    ReadyCommand ready => ApplyReady(ready),
-                    MoveCommand move when ApplyMove(move) => CommandResult.Success,
-                    StopCommand stop when ApplyStop(stop) => CommandResult.Success,
-                    HoldCommand hold when ApplyHold(hold) => CommandResult.Success,
-                    GarrisonCommand garrison => ApplyGarrison(garrison),
-                    _ => CommandResult.Invalid
-                };
+                    _pausedUnitOrders.Enqueue(command);
+                    continue;
+                }
+                result = ApplyCommand(command);
             }
-            (results ??= new()).Add((command, result));
+            results.Add((command, result));
         }
+        return results;
+    }
 
+    public void Step()
+    {
+        if (MatchFinished) return;
+        EndConstructionPause();
+        Tick++;
+        BeginCombatStep();
+        var results = ApplyQueuedCommands();
         AdvanceConstruction();
         if (EconomyEnabled) AdvanceEconomy();
         while (_edits.TryDequeue(out var edit))
@@ -336,8 +437,11 @@ public sealed partial class UnitWorld
             {
                 while (unit.Orders.TryPeek(out var order) && order.Focus is { Health: 0 })
                     unit.FinishFocus();
-                if (unit.Destination.HasValue && unit.RouteVersion != _map.Version)
-                    PlanOrder(unit);
+                if (unit.Orders.TryPeek(out var walkingOrder) && unit.RouteVersion != _map.Version)
+                {
+                    if (walkingOrder.Kind == UnitOrderKind.Patrol) PlanPatrol(unit);
+                    else PlanOrder(unit);
+                }
 
                 if (unit.Route.TryPeek(out var waypoint)) next = Steer(unit, waypoint);
             }
@@ -423,7 +527,7 @@ public sealed partial class UnitWorld
 
     private bool ApplyMove(MoveCommand command)
     {
-        if (command.Kind is not (UnitOrderKind.Move or UnitOrderKind.ForceMove or UnitOrderKind.AttackMove) ||
+        if (command.Kind is not (UnitOrderKind.Move or UnitOrderKind.ForceMove or UnitOrderKind.AttackMove or UnitOrderKind.Patrol) ||
             !InBounds(command.Target, _map.Extent))
             return false;
 
@@ -439,7 +543,8 @@ public sealed partial class UnitWorld
         foreach (var unit in units)
         {
             if (unit.GarrisonId != 0) LeaveGarrison(unit);
-            unit.MoveTo(order, command.Append);
+            if (command.Kind == UnitOrderKind.Patrol) unit.PatrolTo(order, command.Append);
+            else unit.MoveTo(order, command.Append);
         }
         return true;
     }
@@ -472,6 +577,28 @@ public sealed partial class UnitWorld
                 units.Add(unit);
         }
         return units;
+    }
+
+    private void PlanPatrol(Unit unit)
+    {
+        int remaining = unit.Orders.Count;
+        do
+        {
+            PlanOrder(unit);
+            if (unit.Route.Count > 1 || unit.Route.TryPeek(out var point) && point != unit.Position ||
+                unit.Orders.Count < 2)
+                return;
+            unit.Route.Clear();
+            unit.FinishLeg();
+            if (unit.Orders.Peek().Kind != UnitOrderKind.Patrol)
+            {
+                PlanOrder(unit);
+                return;
+            }
+        } while (--remaining > 0);
+
+        // When every point resolves to the same position, retry after a map or order change.
+        unit.RouteVersion = _map.Version;
     }
 
     private void PlanOrder(Unit unit)

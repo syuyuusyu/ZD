@@ -11,10 +11,12 @@ public sealed class UnitOrders(UnitWorld world, MapCamera camera, int playerId, 
 	private readonly Dictionary<int, HashSet<int>> _groups = new();
 	private Vector2? _start;
 	private Vector2 _end;
-	private int _sequence = world.DeveloperEnabled ? world.DeveloperSequence : 0;
+	// A single-player save may already contain processed and still queued commands.
+	private int _sequence = send == null && playerId == 1 ? world.DeveloperSequence : 0;
 	private int _lastRecallGroup;
 	private ulong _lastRecallTime;
 	private int _inspectedEnemyId;
+	private bool _paused;
 
 	public IReadOnlySet<int> Selected => _selected;
 	internal event System.Action<UnitType, UnitReply> Reply;
@@ -42,16 +44,41 @@ public sealed class UnitOrders(UnitWorld world, MapCamera camera, int playerId, 
 	internal float DisplayFraction { get; set; } = 1;
 	public int ActiveGroup { get; private set; }
 	internal Vector2? DragStart => _start;
+	internal MouseButton? DragButton { get; private set; }
 	public Rect2? SelectionBox => BoxTo(_end);
 	internal Rect2? BoxTo(Vector2 end) => _start is Vector2 origin && origin.DistanceSquaredTo(end) >= 25
 		? new Rect2(origin, end - origin).Abs() : null;
 
-	public void CancelDrag() => _start = null;
+	internal void BeginDrag(Vector2 position, MouseButton button)
+	{
+		_start = _end = position;
+		DragButton = button;
+	}
+
+	public void CancelDrag()
+	{
+		_start = null;
+		DragButton = null;
+	}
+
+	internal void SetPaused(bool paused)
+	{
+		if (send != null) return;
+		_paused = paused;
+		if (_paused) world.ResolvePausedConstruction();
+		else world.EndConstructionPause();
+	}
 
 	private void Submit(IWorldCommand command)
 	{
-		if (send == null) world.Submit(command);
-		else send(command);
+		if (send != null)
+		{
+			send(command);
+			return;
+		}
+		world.Submit(command);
+		if (_paused && UnitWorld.IsPausedConstruction(command))
+			world.ResolvePausedConstruction();
 	}
 
 	public void ConfirmWave() => Submit(new ReadyCommand(playerId, ++_sequence, world.Wave));
@@ -79,6 +106,15 @@ public sealed class UnitOrders(UnitWorld world, MapCamera camera, int playerId, 
 
 	internal IEnumerable<int> GroupMembers(int number) =>
 		_groups.TryGetValue(number, out var group) ? group : System.Array.Empty<int>();
+
+	internal void RestoreSelection(int[][] groups, int activeGroup)
+	{
+		// Restore without issuing selection replies or triggering double-tap centering.
+		for (int i = 1; i <= 9; i++)
+			if (groups[i].Length > 0) _groups[i] = new HashSet<int>(groups[i]);
+		_selected.UnionWith(groups[0]);
+		ActiveGroup = activeGroup;
+	}
 
 	internal void SelectMembers(IEnumerable<int> ids)
 	{
@@ -195,8 +231,8 @@ public sealed class UnitOrders(UnitWorld world, MapCamera camera, int playerId, 
 			if (button.Pressed && button.DoubleClick && SelectMatching(button.ShiftPressed))
 				CancelDrag();
 			else if (button.Pressed)
-				_start = _end;
-			else if (_start.HasValue)
+				BeginDrag(_end, MouseButton.Left);
+			else if (DragButton == MouseButton.Left)
 			{
 				if (SelectionBox is Rect2 box) SelectBox(box, button.ShiftPressed);
 				else SelectAt(button.ShiftPressed);

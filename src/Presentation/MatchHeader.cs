@@ -44,7 +44,8 @@ public partial class MapHud
         DrawRect(new Rect2(595, 29, 40, 20), HeaderDivider, false);
         HeaderCentered(615, 44, canPause ? "空格" : "联机", _muted, 13);
         AddSlot(MatchPauseRect, canPause ? 106 : 0,
-            canPause ? "空格切换暂停和继续" : "联机对局持续运行");
+            !canPause ? "联机对局持续运行" : _overviewMap.RandomEconomy
+                ? "空格 暂停或继续   ·   F5 保存新存档   ·   F9 读取最新存档" : "空格切换暂停和继续");
 
         string elapsed = $"{_realSeconds / 3600:00}:{_realSeconds / 60 % 60:00}:{_realSeconds % 60:00}";
         var clockColor = _matchPaused ? MatchGold : MatchMint;

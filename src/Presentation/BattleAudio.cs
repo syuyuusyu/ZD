@@ -10,14 +10,16 @@ internal enum BattleCue
 // Local order replies and committed combat events never feed back into the simulation.
 public sealed class BattleAudio
 {
-    private readonly AudioStreamPlayer _hammer;
+    private readonly AudioStreamPlayer _constructionStart;
     private readonly AudioStreamPlayer _voice = new() { Name = "UnitVoice", VolumeDb = -5 };
+    private readonly MatchAnnouncements _announcements = new();
+    private readonly Dictionary<Announcement, AudioStream> _reports = new();
     private readonly Dictionary<(UnitType, UnitReply), Queue<AudioStream>> _lines = new();
     private bool _selecting;
     private (UnitType Type, UnitReply Reply)? _pendingOrder;
     private ulong _nextReply;
     private readonly Voices _attacks, _hits, _deaths, _steps;
-    private int _nextHammer;
+    private int _playerId;
     public bool Muted { get; private set; }
 
     public BattleAudio(Node scene)
@@ -27,11 +29,18 @@ public sealed class BattleAudio
         _hits = new Voices(scene, "hits", units, 2, -14);
         _deaths = new Voices(scene, "deaths", units, 3, -11);
         _steps = new Voices(scene, "steps/left", units, 3, -17, "steps/right");
-        _hammer = Effect(scene, 560, 0.08f, 0.25f);
         scene.AddChild(_voice);
-        // The headless dummy mixer never finishes non-positional voice playback.
+        // The headless dummy mixer never finishes non-positional playback.
         if (DisplayServer.GetName() == "headless") return;
-        _voice.Finished += FinishReply;
+        _constructionStart = new AudioStreamPlayer
+        {
+            Name = "ConstructionStart", VolumeDb = -9,
+            Stream = GD.Load<AudioStream>("res://assets/audio/ConstructionStart.wav")
+        };
+        scene.AddChild(_constructionStart);
+        _voice.Finished += PlayNextVoice;
+        foreach (var cue in System.Enum.GetValues<Announcement>())
+            _reports.Add(cue, GD.Load<AudioStream>($"res://assets/audio/voices/en/Announcer/{cue}.wav"));
         foreach (var type in MapHud.UnitRank)
         foreach (var reply in System.Enum.GetValues<UnitReply>())
         {
@@ -57,8 +66,31 @@ public sealed class BattleAudio
             PlayReply(type, reply);
     }
 
-    private void FinishReply()
+    internal void Bind(UnitWorld world, int playerId)
     {
+        Stop();
+        _playerId = playerId;
+        _announcements.Bind(world, playerId);
+    }
+
+    // Placement is confirmed even while paused. Periodic simulation noise is for infected hearing.
+    internal void OnBuild(BuildCommand command, CommandResult result)
+    {
+        if (_constructionStart != null && !Muted && command.PlayerId == _playerId && command.Action == BuildAction.Place &&
+            result == CommandResult.Success && !_constructionStart.Playing)
+            _constructionStart.Play();
+    }
+
+    private void PlayNextVoice()
+    {
+        if (_announcements.Take() is { } cue)
+        {
+            _pendingOrder = null;
+            _selecting = false;
+            _voice.Stream = _reports[cue];
+            _voice.Play();
+            return;
+        }
         if (_pendingOrder is not { } order) return;
         _pendingOrder = null;
         PlayReply(order.Type, order.Reply);
@@ -83,15 +115,16 @@ public sealed class BattleAudio
 
     public void Stop()
     {
+        _announcements.Clear();
         _pendingOrder = null;
+        _selecting = false;
         _nextReply = 0;
         _voice.Stop();
-        _nextHammer = 0;
+        _constructionStart?.Stop();
         _attacks.Stop();
         _hits.Stop();
         _deaths.Stop();
         _steps.Stop();
-        _hammer.Stop();
     }
 
     // Footfalls are collected by the visible gait pass, even on quiet ticks
@@ -136,6 +169,13 @@ public sealed class BattleAudio
 
     public void Play(UnitWorld world, MapCamera camera, UnitView view)
     {
+        // Completions may have no combat events. Keep the baseline current while muted.
+        if (_reports.Count != 0)
+        {
+            _announcements.Capture(world, view, Time.GetTicksMsec());
+            if (Muted) _announcements.Clear();
+            else if (!_voice.Playing) PlayNextVoice();
+        }
         if (Muted || world.Events.Count == 0) return;
         var center = camera.GetScreenCenterPosition();
         float radius = camera.GetViewportRect().Size.Length() * 0.85f / camera.Zoom.X;
@@ -148,12 +188,6 @@ public sealed class BattleAudio
         {
             var e = world.Events[i];
             if (world.Fog is { } fog && (!fog.IsVisible((Vector2I)e.From) || !fog.IsVisible((Vector2I)e.To))) continue;
-            if (e.Kind == CombatEventKind.Noise && world.Tick >= _nextHammer &&
-                world.Buildings.TryGetValue(e.SourceId, out var site) && !site.Complete)
-            {
-                _hammer.Play();
-                _nextHammer = world.Tick + 5;
-            }
             if (e.Kind == CombatEventKind.Death)
             {
                 // The victim is already gone. UnitView still knows its type
@@ -276,27 +310,5 @@ public sealed class BattleAudio
                 _nearest[best].DistanceSquared = -1;
             }
         }
-    }
-
-    private static AudioStreamPlayer Effect(Node scene, int pitch, float seconds, float noise)
-    {
-        const int rate = 22050;
-        var pcm = new byte[(int)(rate * seconds) * 2];
-        var random = new System.Random(pitch);
-        for (int i = 0; i < pcm.Length / 2; i++)
-        {
-            float t = (float)i / rate;
-            float pulse = Mathf.Sin(Mathf.Tau * pitch * t);
-            float sample = Mathf.Lerp(pulse, random.NextSingle() * 2 - 1, noise) * Mathf.Exp(-5 * t / seconds);
-            var value = (short)(sample * 10000);
-            pcm[2 * i] = (byte)value;
-            pcm[2 * i + 1] = (byte)(value >> 8);
-        }
-        var player = new AudioStreamPlayer
-        {
-            Stream = new AudioStreamWav { Format = AudioStreamWav.FormatEnum.Format16Bits, MixRate = rate, Data = pcm }
-        };
-        scene.AddChild(player);
-        return player;
     }
 }

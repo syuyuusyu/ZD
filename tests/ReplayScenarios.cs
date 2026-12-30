@@ -341,6 +341,11 @@ internal static class ReplayScenarios
                 if (tick == 90) submit(new StopCommand(1, seq + 1, soldiers));
                 if (tick == 100)
                     submit(new BuildCommand(1, seq + 1, BuildAction.Demolish, BuildingId: world.Buildings.Values.Single(b => b.Definition.Kind == BuildingKind.Wall).Id));
+                if (tick == 105)
+                {
+                    submit(new MoveCommand(1, seq + 1, soldiers, new Vector2(54.5f, 80.5f), Kind: UnitOrderKind.Patrol));
+                    submit(new MoveCommand(1, seq + 2, soldiers, new Vector2(55.5f, 82.5f), true, UnitOrderKind.Patrol));
+                }
                 if (tick == 120) edit(new Vector2I(59, 66), TerrainEdit.RemoveBridge);
                 if (tick == 130) edit(new Vector2I(40, 31), TerrainEdit.Dig);
                 if (tick == 155) edit(new Vector2I(44, 32), TerrainEdit.PlaceRock);

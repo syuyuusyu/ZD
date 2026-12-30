@@ -88,6 +88,15 @@ public sealed partial class TestMap
     // broken by it. The terrain-only assault field must route around them too.
     internal void SetDoomBuilding(DoomBuilding site, int tick)
     {
+        RestoreDoomSite(site);
+        bool destroyed = site.Health == 0;
+        Version++;
+        TerrainVersion++;
+        BuildingChanged?.Invoke(new(tick, Version, site.Origin, site.Size, destroyed ? site.Id : 0, destroyed ? 0 : site.Id));
+    }
+
+    internal void RestoreDoomSite(DoomBuilding site)
+    {
         _doomCells ??= new DoomBuilding[Extent, Extent];
         bool destroyed = site.Health == 0;
         for (int y = site.Origin.Y; y < site.Origin.Y + site.Size; y++)
@@ -96,9 +105,6 @@ public sealed partial class TestMap
             _doomCells[x, y] = destroyed ? null : site;
             _buildings[x, y] = destroyed ? 0 : site.Id;
         }
-        Version++;
-        TerrainVersion++;
-        BuildingChanged?.Invoke(new(tick, Version, site.Origin, site.Size, destroyed ? site.Id : 0, destroyed ? 0 : site.Id));
     }
 }
 

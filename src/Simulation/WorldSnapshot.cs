@@ -9,7 +9,6 @@ public sealed partial class UnitWorld
     private const int MaxSnapshotUnits = 100_000;
     private const int MaxSnapshotOrders = 100_000;
     private const int MaxSnapshotEvents = 1_000_000;
-    private const int MapCells = TestMap.Size * TestMap.Size;
     private const byte MeleeFlag = 1 << 6;
     private const byte BurnFlag = 1 << 7;
     private const byte ZombieRegenFlag = 1 << 5;
@@ -65,6 +64,7 @@ public sealed partial class UnitWorld
         _snapshotBuildings.Clear();
         _snapshotBuildings.AddRange(_buildings.Values);
         _snapshotBuildings.Sort((a, b) => a.Id.CompareTo(b.Id));
+        if (_map.RandomEconomy) WriteSavedDoomTown(writer);
         writer.Write7BitEncodedInt(_snapshotBuildings.Count);
         foreach (var building in _snapshotBuildings) WriteBuilding(writer, building);
         _snapshotBuildings.Clear();
@@ -132,7 +132,13 @@ public sealed partial class UnitWorld
             Array.Clear(_economyUnits);
             for (int player = 1; player <= 2; player++)
             {
-                const int limit = EconomyRules.MaxStorage;
+                int limit = EconomyRules.MaxStorage;
+                if (_map.RandomEconomy)
+                {
+                    int across = (_map.BuildArea.Size.X + EconomyRules.WarehouseMargin) /
+                        (EconomyRules.WarehouseSize + EconomyRules.WarehouseMargin);
+                    limit = EconomyRules.Capacity + EconomyRules.WarehouseStorage * across * across;
+                }
                 _stock[player] = new Price(ReadNumber(reader, limit * EconomyRules.GoldStorageFactor),
                     ReadNumber(reader, limit), ReadNumber(reader, limit), ReadNumber(reader, limit),
                     Oil: ReadNumber(reader, limit));
@@ -156,9 +162,9 @@ public sealed partial class UnitWorld
         AssaultBlocked = reader.ReadBoolean();
         for (int i = 0; i < _pendingFronts.Length; i++) _pendingFronts[i] = ReadNumber(reader);
 
-        ReadBuildings(reader, legacyRepair);
-        ReadOrders(reader);
-        ReadUnits(reader);
+        var doomSites = ReadBuildings(reader, legacyRepair);
+        ReadOrders(reader, doomSites);
+        ReadUnits(reader, doomSites);
         _snapshotOrders.Clear();
 
         _exits.Clear();
@@ -229,7 +235,7 @@ public sealed partial class UnitWorld
         writer.Write7BitEncodedInt(building.WorkTicks);
     }
 
-    private void ReadBuildings(BinaryReader reader, bool legacyRepair)
+    private Dictionary<int, DoomBuilding> ReadBuildings(BinaryReader reader, bool legacyRepair)
     {
         bool collectionsChanged = _collectionTerrainVersion != _map.TerrainVersion;
         bool gridChanged = false;
@@ -241,7 +247,8 @@ public sealed partial class UnitWorld
         _snapshotRemainingIds.Clear();
         _snapshotRemainingIds.UnionWith(_buildings.Keys);
         _map.ResetOccupancy();
-        int count = ReadNumber(reader, MapCells);
+        var doomSites = _map.RandomEconomy ? ReadSavedDoomTown(reader) : null;
+        int count = ReadNumber(reader, _map.Extent * _map.Extent);
         int lastId = 0;
         for (int i = 0; i < count; i++)
         {
@@ -251,8 +258,8 @@ public sealed partial class UnitWorld
             if (definition?.IsGate == true)
                 definition = DefinitionFor(definition.Kind, (GateDirection)ReadByte(reader, (byte)GateDirection.DiagonalUp));
             var origin = ReadCell(reader);
-            if (owner == 0 || (EconomyEnabled && owner > 2) || definition == null || origin.X + definition.Size > TestMap.Size ||
-                origin.Y + definition.Size > TestMap.Size)
+            if (owner == 0 || (EconomyEnabled && owner > 2) || definition == null || origin.X + definition.Size > _map.Extent ||
+                origin.Y + definition.Size > _map.Extent || doomSites?.ContainsKey(id) == true)
                 throw new InvalidDataException("Invalid building.");
 
             bool observerHost = EconomyEnabled && definition.Kind == BuildingKind.Headquarters && IsObserverHost(id, owner);
@@ -326,7 +333,7 @@ public sealed partial class UnitWorld
             for (int j = 0; j < definition.CellCount; j++)
             {
                 var cell = definition.CellAt(origin, j);
-                if (!TestMap.Contains(cell) || _map.BuildingAt(cell) != 0 || EconomyEnabled &&
+                if (!_map.InBounds(cell) || _map.BuildingAt(cell) != 0 || EconomyEnabled &&
                     CheckFoundation(definition.Kind, _map[cell], true) != CommandResult.Success)
                     throw new InvalidDataException("Invalid building footprint.");
             }
@@ -349,6 +356,7 @@ public sealed partial class UnitWorld
         if (EconomyEnabled && collectionsChanged) RebuildCollections();
         if (EconomyEnabled && gridChanged) RebuildPowerGrid(promoteAcademy: false);
         _collectionTerrainVersion = EconomyEnabled ? _map.TerrainVersion : -1;
+        return doomSites;
     }
 
     private void ReadProduction(BinaryReader reader, Building building)
@@ -393,22 +401,24 @@ public sealed partial class UnitWorld
         building.WorkTicks = ReadNumber(reader, workLimit);
     }
 
-    private static void WriteOrder(BinaryWriter writer, UnitOrder order)
+    private void WriteOrder(BinaryWriter writer, UnitOrder order)
     {
         writer.Write((byte)order.Kind);
         WritePoint(writer, order.Target);
         writer.Write7BitEncodedInt(order.Version);
         writer.Write7BitEncodedInt(order.Members.Length);
         foreach (int id in order.Members) writer.Write7BitEncodedInt(id);
+        if (_map.RandomEconomy) writer.Write7BitEncodedInt(order.Focus?.Id ?? 0);
+        if (order.Kind == UnitOrderKind.Patrol) writer.Write(order.PatrolOrigin);
     }
 
-    private void ReadOrders(BinaryReader reader)
+    private void ReadOrders(BinaryReader reader, Dictionary<int, DoomBuilding> doomSites)
     {
         _snapshotOrders.Clear();
         int count = ReadNumber(reader, MaxSnapshotOrders);
         for (int i = 0; i < count; i++)
         {
-            var kind = (UnitOrderKind)ReadByte(reader, (byte)UnitOrderKind.AttackMove);
+            var kind = (UnitOrderKind)ReadByte(reader, (byte)UnitOrderKind.Patrol);
             var target = ReadPosition(reader);
             int version = ReadVersion(reader);
             int memberCount = ReadNumber(reader, MaxSnapshotUnits);
@@ -416,7 +426,21 @@ public sealed partial class UnitWorld
             var members = new int[memberCount];
             for (int j = 0; j < members.Length; j++)
                 members[j] = ReadNumber(reader, _lastEntityId);
-            _snapshotOrders.Add(new UnitOrder(kind, target, members) { Version = version });
+            DoomBuilding focus = null;
+            if (doomSites != null)
+            {
+                int focusId = ReadNumber(reader, _lastEntityId);
+                if (focusId != 0 && (kind != UnitOrderKind.AttackMove || !doomSites.TryGetValue(focusId, out focus) ||
+                    !new Rect2I(focus.Origin, Vector2I.One * focus.Size).HasPoint((Vector2I)target)))
+                    throw new InvalidDataException("Invalid Doom Town attack order.");
+            }
+            bool patrolOrigin = kind == UnitOrderKind.Patrol && ReadByte(reader, 1) != 0;
+            if (patrolOrigin && memberCount != 1)
+                throw new InvalidDataException("A patrol return point must belong to one unit.");
+            _snapshotOrders.Add(new UnitOrder(kind, target, members)
+            {
+                Version = version, Focus = focus, PatrolOrigin = patrolOrigin
+            });
         }
     }
 
@@ -462,7 +486,7 @@ public sealed partial class UnitWorld
         }
     }
 
-    private void ReadUnits(BinaryReader reader)
+    private void ReadUnits(BinaryReader reader, Dictionary<int, DoomBuilding> doomSites)
     {
         _snapshotGarrisons.Clear();
         _snapshotRemainingIds.Clear();
@@ -489,7 +513,8 @@ public sealed partial class UnitWorld
             if ((state == ZombieState.Vaulting && definition.Type != UnitType.Vaulter) ||
                 (owner != 0 && (assault || state == ZombieState.Windup)) ||
                 (melee && definition.SecondaryWeapon == null) ||
-                (assault && definition.InitialMapOnly && ++initialMapAttackers > MobilizedCount) || _buildings.ContainsKey(id))
+                (assault && definition.InitialMapOnly && ++initialMapAttackers > MobilizedCount) ||
+                _buildings.ContainsKey(id) || doomSites?.ContainsKey(id) == true)
                 throw new InvalidDataException("Invalid unit.");
             int health = ReadNumber(reader, definition.MaxHealth * 100);
             if (health == 0) throw new InvalidDataException("Dead unit in active roster.");
@@ -545,7 +570,7 @@ public sealed partial class UnitWorld
             unit.Slot = ReadPoint(reader);
             unit.FormationCenter = ReadPoint(reader);
             unit.Route.Clear();
-            int routeCount = ReadNumber(reader, MapCells + 1);
+            int routeCount = ReadNumber(reader, _map.Extent * _map.Extent + 1);
             for (int j = 0; j < routeCount; j++) unit.Route.Enqueue(ReadPoint(reader));
             unit.Orders.Clear();
             int orderCount = ReadNumber(reader, _snapshotOrders.Count);
@@ -589,7 +614,7 @@ public sealed partial class UnitWorld
         return tick;
     }
 
-    private static void WriteZombie(BinaryWriter writer, Unit unit)
+    private void WriteZombie(BinaryWriter writer, Unit unit)
     {
         writer.Write7BitEncodedInt(unit.AssaultBaseId);
         writer.Write7BitEncodedInt(unit.NextWanderTick);
@@ -742,15 +767,26 @@ public sealed partial class UnitWorld
         return value;
     }
 
-    private static void WriteCell(BinaryWriter writer, Vector2I cell)
+    private void WriteCell(BinaryWriter writer, Vector2I cell)
     {
-        writer.Write((byte)cell.X);
-        writer.Write((byte)cell.Y);
+        if (_map.RandomEconomy)
+        {
+            writer.Write((ushort)cell.X);
+            writer.Write((ushort)cell.Y);
+        }
+        else
+        {
+            writer.Write((byte)cell.X);
+            writer.Write((byte)cell.Y);
+        }
     }
 
-    private static Vector2I ReadCell(BinaryReader reader)
+    private Vector2I ReadCell(BinaryReader reader)
     {
-        return new Vector2I(ReadByte(reader, TestMap.Size - 1), ReadByte(reader, TestMap.Size - 1));
+        var cell = _map.RandomEconomy ? new Vector2I(reader.ReadUInt16(), reader.ReadUInt16()) :
+            new Vector2I(reader.ReadByte(), reader.ReadByte());
+        if (!_map.InBounds(cell)) throw new InvalidDataException("Snapshot cell outside the map.");
+        return cell;
     }
 
     private static void WritePoint(BinaryWriter writer, Vector2 point)
@@ -766,10 +802,10 @@ public sealed partial class UnitWorld
         return point;
     }
 
-    private static Vector2 ReadPosition(BinaryReader reader)
+    private Vector2 ReadPosition(BinaryReader reader)
     {
         var position = ReadPoint(reader);
-        if (!InBounds(position)) throw new InvalidDataException("Snapshot position outside the map.");
+        if (!InBounds(position, _map.Extent)) throw new InvalidDataException("Snapshot position outside the map.");
         return position;
     }
 }

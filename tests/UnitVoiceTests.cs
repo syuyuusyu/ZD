@@ -19,9 +19,15 @@ public partial class UnitVoiceTests : Node
         {
             VerifyVoiceAssets();
             VerifyReplies();
-            // The headless dummy driver never mixes or finishes AudioStreamPlayer streams.
-            if (DisplayServer.GetName() != "headless") await VerifyPlayback();
-            GD.Print($"ZD_UNIT_VOICE_OK replies=6 voiced_types={VoicedTypes.Length} clips={VoicedTypes.Length * 15}");
+            var view = new UnitView();
+            try
+            {
+                VerifyAnnouncements(view);
+                // The headless dummy driver never mixes or finishes AudioStreamPlayer streams.
+                if (DisplayServer.GetName() != "headless") await VerifyPlayback(view);
+            }
+            finally { view.Free(); }
+            GD.Print($"ZD_UNIT_VOICE_OK replies=6 voiced_types={VoicedTypes.Length} clips={VoicedTypes.Length * 15} announcements=3");
             GetTree().Quit();
         }
         catch (Exception error)
@@ -48,6 +54,9 @@ public partial class UnitVoiceTests : Node
             foreach (var (reply, numbers) in variants)
                 foreach (int number in numbers)
                     VerifyClip($"res://assets/audio/voices/en/{type}/{reply}{number}.wav");
+
+        foreach (var announcement in new[] { "Construction", "Upgrade", "UnderAttack" })
+            VerifyClip($"res://assets/audio/voices/en/Announcer/{announcement}.wav");
     }
 
     private void VerifyReplies()
@@ -112,7 +121,111 @@ public partial class UnitVoiceTests : Node
         camera.Free();
     }
 
-    private async System.Threading.Tasks.Task VerifyPlayback()
+    private static void VerifyAnnouncements(UnitView view)
+    {
+        var world = new UnitWorld(new TestMap());
+        world.StartDeveloperTrial();
+        world.SetFreeBuild(true);
+        var reports = new MatchAnnouncements();
+        reports.Bind(world, 1);
+        int sequence = 0;
+        void Place(int x) => world.Enqueue(new BuildCommand(1, ++sequence, BuildAction.Place, BuildingKind.Tent, new(x, 61)));
+        void Step(ulong now)
+        {
+            world.Step();
+            reports.Capture(world, null, now);
+        }
+
+        Place(61);
+        Step(0);
+        var site = world.Buildings.Values.Single(b => !b.Complete);
+        world.Enqueue(new BuildCommand(1, ++sequence, BuildAction.Cancel, BuildingId: site.Id));
+        Step(100);
+        Check(!world.Buildings.ContainsKey(site.Id) && reports.Take() == null, "Reported HQ or cancelled site");
+
+        world.SetInstantProduction(true);
+        Place(61);
+        Place(63);
+        Step(1000);
+        Check(world.Buildings.Count == 3 && reports.Take() == Announcement.Construction && reports.Take() == null,
+            "Simultaneous completions must produce one report");
+        Place(65);
+        Step(3999);
+        world.Enqueue(new BuildCommand(1, ++sequence, BuildAction.Place, BuildingKind.Relay, new(70, 73)));
+        Step(5000);
+        Check(world.Buildings.Count == 5 && reports.Take() == null, "Chained completions escaped grouping");
+        var tent = world.Buildings.Values.First(b => b.Definition.Kind == BuildingKind.Tent);
+        world.Enqueue(new ProductionCommand(1, ++sequence, tent.Id, ProductionAction.Upgrade));
+        world.Enqueue(new BuildCommand(1, ++sequence, BuildAction.Place, BuildingKind.Barracks, new(69, 76)));
+        Step(8000);
+        Check(tent.Definition.Kind == BuildingKind.Cottage && reports.Take() == Announcement.Upgrade &&
+            reports.Take() == Announcement.Construction && reports.Take() == null, "Upgrade priority or group expiry");
+
+        world.FillDeveloperStock();
+        var workshop = (from y in Enumerable.Range(50, 24)
+                        from x in Enumerable.Range(58, 24)
+                        let cell = new Vector2I(x, y)
+                        where world.CheckPlacement(1, BuildingKind.Workshop, cell) == CommandResult.Success
+                        select cell).First();
+        world.Enqueue(new BuildCommand(1, ++sequence, BuildAction.Place, BuildingKind.Workshop, workshop));
+        Step(8100);
+        var lab = world.Buildings.Values.Single(b => b.Definition.Kind == BuildingKind.Workshop);
+        world.Enqueue(new ProductionCommand(1, ++sequence, lab.Id, ProductionAction.Queue, Product.Markets));
+        Step(11000);
+        Check(world.Economy(1).Unlocked(Product.Markets) && reports.Take() == Announcement.Upgrade &&
+            reports.Take() == null, "Research completion");
+        reports.Bind(world, 1);
+        Step(15000);
+        Check(reports.Take() == null, "Rebinding replayed existing technology or buildings");
+
+        // P2 consumes snapshots and must hear only hits to their own guards, including lethal hits.
+        var host = new UnitWorld(new TestMap());
+        var guest = new UnitWorld(new TestMap());
+        var guard = host.Spawn(2, new Vector2(65, 82.5f));
+        var zombie = host.SpawnZombie(new Vector2(64.5f, 82.5f));
+        guard.NextAttackTick = 1000;
+        var camera = new MapCamera();
+        void Sync()
+        {
+            using var data = new System.IO.MemoryStream();
+            using var writer = new System.IO.BinaryWriter(data);
+            host.WriteSnapshot(writer);
+            data.Position = 0;
+            using var reader = new System.IO.BinaryReader(data);
+            guest.ReadSnapshot(reader);
+        }
+        Sync();
+        view.Setup(guest, camera, new UnitOrders(guest, camera, 2));
+        reports.Bind(guest, 2);
+        var other = new MatchAnnouncements();
+        other.Bind(host, 1);
+        void Hit(ulong now)
+        {
+            int health = guard.Health;
+            for (int i = 0; i < 80 && guard.Health == health; i++) host.Step();
+            Check(guard.Health < health, "Expected a melee hit");
+            Sync();
+            reports.Capture(guest, view, now);
+            other.Capture(host, view, now);
+            Check(other.Take() == null, "Teammate hit triggered a warning");
+            view.CaptureEvents();
+        }
+        Hit(0);
+        Check(reports.Take() == Announcement.UnderAttack, "No attack warning for P2");
+        Hit(9999);
+        Check(reports.Take() == null, "Attack cooldown ignored");
+        guard.Health = 1;
+        Hit(10000);
+        Check(!guest.Units.ContainsKey(guard.Id) && reports.Take() == Announcement.UnderAttack,
+            "Lethal hit missed or repeated hits extended the cooldown");
+        host.Spawn(1, new Vector2(68.5f, 82.5f));
+        host.Step();
+        other.Capture(host, view, 20000);
+        Check(zombie.Health < zombie.Definition.MaxHealth && other.Take() == null, "Shooting a zombie triggered a warning");
+        camera.Free();
+    }
+
+    private async System.Threading.Tasks.Task VerifyPlayback(UnitView view)
     {
         var audio = new BattleAudio(this);
         var voice = GetNode<AudioStreamPlayer>("UnitVoice");
@@ -164,6 +277,7 @@ public partial class UnitVoiceTests : Node
             Check(peak is > 0.001f and < 1, $"{type} voice was silent or clipped");
             GD.Print($"ZD_VOICE_MIX type={type} frames={frames.Length} peak={peak:F4}");
         }
+        await VerifyReportPlayback(audio, voice, camera, capture, view);
         AudioServer.RemoveBusEffect(0, AudioServer.GetBusEffectCount(0) - 1);
 
         audio.Stop();
@@ -214,6 +328,51 @@ public partial class UnitVoiceTests : Node
         }
         camera.Free();
         await ToSignal(GetTree().CreateTimer(0.15), SceneTreeTimer.SignalName.Timeout);
+    }
+
+    private async System.Threading.Tasks.Task VerifyReportPlayback(BattleAudio audio, AudioStreamPlayer voice,
+        MapCamera camera, AudioEffectCapture capture, UnitView view)
+    {
+        var world = new UnitWorld(new TestMap());
+        world.StartDeveloperTrial();
+        world.SetFreeBuild(true);
+        world.SetInstantProduction(true);
+        view.Setup(world, camera, new UnitOrders(world, camera, 1));
+        camera.CenterOn(camera.Projection.ToWorld(Vector2.One * 10));
+        audio.Bind(world, 1);
+        void Step()
+        {
+            world.Step();
+            audio.Play(world, camera, view);
+        }
+        world.Enqueue(new BuildCommand(1, 1, BuildAction.Place, BuildingKind.Tent, new(61, 61)));
+        Step();
+        var tent = world.Buildings.Values.Single(b => b.Definition.Kind == BuildingKind.Tent);
+        world.Enqueue(new ProductionCommand(1, 2, tent.Id, ProductionAction.Upgrade));
+        Step();
+        foreach (var unit in world.Units.Values) unit.NextAttackTick = 1000;
+        var guard = world.Spawn(1, new Vector2(65, 82.5f));
+        guard.NextAttackTick = 1000;
+        world.SpawnZombie(new Vector2(64.5f, 82.5f));
+        for (int i = 0; i < 20 && guard.Health == guard.Definition.MaxHealth; i++) Step();
+        Check(guard.Health < guard.Definition.MaxHealth, "No off-screen hit in playback fixture");
+        foreach (var cue in new[] { "Construction", "UnderAttack", "Upgrade" })
+        {
+            Check(voice.Playing && voice.Stream.ResourcePath.EndsWith($"/Announcer/{cue}.wav"), $"Expected {cue}");
+            capture.ClearBuffer();
+            await ToSignal(voice, AudioStreamPlayer.SignalName.Finished);
+            var frames = capture.GetBuffer(capture.GetFramesAvailable());
+            float peak = frames.Max(f => Mathf.Max(Mathf.Abs(f.X), Mathf.Abs(f.Y)));
+            Check(peak is > 0.001f and < 1, $"{cue} silent or clipped");
+            GD.Print($"ZD_REPORT_MIX cue={cue} frames={frames.Length} peak={peak:F4}");
+        }
+        audio.Toggle();
+        world.Enqueue(new BuildCommand(1, 3, BuildAction.Place, BuildingKind.Tent, new(63, 61)));
+        Step();
+        audio.Toggle();
+        Step();
+        Check(!voice.Playing, "Muted construction replayed after unmuting");
+        audio.Stop();
     }
 
     private static bool IsRangerVoice(AudioStream stream, UnitReply reply) => IsVoice(stream, UnitType.Ranger, reply);

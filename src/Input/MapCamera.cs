@@ -82,7 +82,7 @@ public partial class MapCamera : Camera2D
 			Vector2 size = GetViewportRect().Size;
 			if (mouse.X < EdgeWidth) direction.X--;
 			if (mouse.X > size.X - EdgeWidth) direction.X++;
-			if (mouse.Y < EdgeWidth && OverHud?.Invoke(mouse) != true) direction.Y--;
+			if (mouse.Y < EdgeWidth) direction.Y--;
 			if (mouse.Y > size.Y - EdgeWidth) direction.Y++;
 		}
 

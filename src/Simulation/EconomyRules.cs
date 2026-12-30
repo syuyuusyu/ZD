@@ -309,6 +309,7 @@ public sealed partial class UnitWorld
 {
     private readonly Price[] _stock = new Price[3];
     private readonly int[] _tech = new int[3];
+    internal int ResearchMask(int playerId) => _tech[playerId];
     public bool EconomyEnabled { get; private set; }
 
     public BuildingDefinition DefinitionFor(BuildingKind kind, GateDirection direction = default)

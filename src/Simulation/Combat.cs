@@ -171,7 +171,7 @@ public sealed partial class UnitWorld
 
     private bool AttackMovePaused(Unit unit)
     {
-        if (unit.CurrentOrder != UnitOrderKind.AttackMove || unit.TargetId == 0) return false;
+        if (unit.CurrentOrder is not (UnitOrderKind.AttackMove or UnitOrderKind.Patrol) || unit.TargetId == 0) return false;
         if (_units.TryGetValue(unit.TargetId, out var target)) return CanShoot(unit, target, unit.Weapon);
         return DoomById(unit.TargetId) is { } site && CanHitDoom(unit.Position, 0, unit.OwnerId, unit.Weapon, site);
     }
@@ -195,7 +195,7 @@ public sealed partial class UnitWorld
         }
         // Attack-move interrupts its existing route without mutating the command queue.
         // Idle units and hold orders fire from their current position.
-        bool marching = unit.CurrentOrder == UnitOrderKind.AttackMove;
+        bool marching = unit.CurrentOrder is UnitOrderKind.AttackMove or UnitOrderKind.Patrol;
         bool ready = Tick >= unit.NextAttackTick;
         if (marching && unit.Orders.Peek().Focus is { } focus)
         {
