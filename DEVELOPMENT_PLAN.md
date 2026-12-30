@@ -4,7 +4,7 @@ ZD 是一款使用 Godot 4 .NET 和 C# 开发的 2D 合作生存 RTS。玩家指
 
 **单人正式游戏**　F5 → 开局设置右上角「正式游戏」→ 选择地图和尸潮数量 →「开始正式游戏」。使用内置单位与电网参数，忽略测试草稿和个人调参文件。默认 200 格、废土、最高数量。空格暂停，Enter 提前迎战，Shift + R 返回设置。下一步用正常运营长局复核百日生存难度。
 
-**战斗单位英文语音**　[游侠、士兵与狙击手](docs/TECHNICAL_DESIGN.md#英文单位语音)均为女性，各有 15 句英文短答。狙击手采用英式英语。F5 进入战斗测试地图，分别单选，右键移动，M 强制移动，A 攻击移动，S 停止，H 坚守，V 静音。三者混编由狙击手回应，游侠与士兵混编由士兵回应。下一步为其余守军分别选用英文声线。
+**战斗单位英文语音**　[七种守军](docs/TECHNICAL_DESIGN.md#英文单位语音)各有 15 句英文短答，共 105 句。游侠、士兵、狙击手和火箭兵为女性，喷火兵、机甲驾驶员和变种人为男性。F5 进入战斗测试地图，分别单选，右键移动，M 强制移动，A 攻击移动，S 停止，H 坚守，V 静音。混编按编队头像优先级只回应一次。下一步在跨机长局中试听密集交战时的指令清晰度。
 
 **战争迷雾与侦察**　正式单人和局域网[开局](docs/ui/fog-opening.png)只显示友方视野，探索过的地形与资源在[守军撤回](docs/ui/fog-memory.png)后变暗，试验地图保持全亮。派守军右键探路，整块地基可见后才能建造。经济局在木工坊按 Z、铸造厂按 C 分别研发瞭望塔和雷达塔，B → 6 → E / F 建造。两塔可越障侦察 24 / 40 格，观察者完工后全队共享实时全图。见[详细规则](docs/TECHNICAL_DESIGN.md#战争迷雾与共享视野)。下一步在双机长局中复测探索、补塔和失电后的防线。
 
@@ -1325,3 +1325,9 @@ bash tests/performance.sh
 - [x] 构建 0 警告、0 错误，`bash tests/smoke.sh` 通过。按上方命令复测 Fortification、Lan、Developer、Observer、Command、Hud 和 BuildingAnimation。1152×648 窗口覆盖 24 种建筑、进驻、维修、撤出和穿过石门。工坊 R 排入研究、Y 维修，保留原队列。
 - [x] `bash tests/replay.sh` 通过 19 组。`bash tests/lan-match.sh` 和追加 `--economy` 的同机双进程测试分别运行 6,445 和 62,620 步，时间线和终态两端一致，哈希前缀分别为 `7FDECCECC4D63F0C` 和 `4DEF0E5B1D2571B3`。未做跨设备测试。
 - [x] `bash tests/performance.sh` 通过 53 项终态校验。Apple M4 Pro、Godot 4.8 .NET Debug，30,000 丧尸与 100 名守军正面交战 120 步，模拟步 P95 / 最大值无窗口 51.965 / 66.320 ms，1152×648 正常绘制 50.137 / 55.929 ms，帧间隔 P95 / 最大值 58.008 / 65.929 ms。各分配 1117.7 KiB，GC 0。两种模式模拟步 P95 均略超 20 TPS 的 50 ms 预算。
+
+### 全守军英文语音验收
+
+- [x] 补齐喷火兵、火箭兵、重型机甲与变种人的 60 句英文语音。加载列表复用编队头像的兵种顺序。按兵种独立轮换，声音只响应本地操作。无模拟状态、协议或快照改动。
+- [x] 合并提交 `4b4d37a` 上接入全套语音，执行 `dotnet build ZD.csproj --no-restore -p:UseSharedCompilation=false` 0 警告、0 错误，`bash tests/smoke.sh` 通过。设置 `export GODOT_MCP_RUNTIME=0`，运行 `godot --headless --path . res://tests/UnitVoiceTests.tscn` 验证 105 个采样、七种编队优先级、每次拆包只回应一次。BattleAudio、Command、Roster、Fortification、Developer、Observer、Hud、BuildingAnimation、Fog、Combat、Lan 通过。
+- [x] `godot --windowed --path . --resolution 320x180 --fixed-fps 30 --write-movie /tmp/zd-voices.avi res://tests/UnitVoiceTests.tscn`。逐条试听最终剪辑，复核游戏内连续选中、命令切换、静音与停止。喷火兵、火箭兵、机甲、变种人的选中语音实录峰值分别为 0.3950、0.3860、0.3994、0.4048。仅本地审查，未做跨设备实战试听。

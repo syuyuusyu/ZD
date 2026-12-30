@@ -5,7 +5,11 @@ using System.Linq;
 
 public partial class UnitVoiceTests : Node
 {
-    private static readonly UnitType[] VoicedTypes = [UnitType.Ranger, UnitType.Soldier, UnitType.Sniper];
+    private static readonly UnitType[] VoicedTypes =
+    [
+        UnitType.Ranger, UnitType.Soldier, UnitType.Sniper, UnitType.Flamer,
+        UnitType.RocketTrooper, UnitType.Mech, UnitType.Mutant
+    ];
 
     public override void _Ready() => Callable.From(Run).CallDeferred();
 
@@ -17,7 +21,7 @@ public partial class UnitVoiceTests : Node
             VerifyReplies();
             // The headless dummy driver never mixes or finishes AudioStreamPlayer streams.
             if (DisplayServer.GetName() != "headless") await VerifyPlayback();
-            GD.Print("ZD_UNIT_VOICE_OK replies=6 voiced_types=3 clips=45");
+            GD.Print($"ZD_UNIT_VOICE_OK replies=6 voiced_types={VoicedTypes.Length} clips={VoicedTypes.Length * 15}");
             GetTree().Quit();
         }
         catch (Exception error)
@@ -51,26 +55,25 @@ public partial class UnitVoiceTests : Node
         var world = new UnitWorld(new TestMap());
         var camera = new MapCamera();
         AddChild(camera);
-        var ranger = world.Spawn(1, new Vector2(64.5f, 82.5f), UnitType.Ranger);
-        var soldier = world.Spawn(1, new Vector2(65.5f, 82.5f), UnitType.Soldier);
-        var sniper = world.Spawn(1, new Vector2(66.5f, 82.5f), UnitType.Sniper);
-        var flamer = world.Spawn(1, new Vector2(67.5f, 82.5f), UnitType.Flamer);
+        var guards = VoicedTypes.Select((type, i) => world.Spawn(1, new Vector2(64.5f + i, 82.5f), type)).ToArray();
+        var ranger = guards[0];
+        var walker = world.SpawnZombie(new Vector2(71.5f, 82.5f), type: UnitType.Walker);
         var sent = new List<IWorldCommand>();
         var orders = new UnitOrders(world, camera, 1, sent.Add);
         var replies = new List<(UnitType Type, UnitReply Reply)>();
         orders.Reply += (type, reply) => replies.Add((type, reply));
 
-        orders.SelectMembers([ranger.Id, soldier.Id]);
-        Check(replies.SequenceEqual([(UnitType.Soldier, UnitReply.Select)]),
-            "Soldier should still represent a Ranger and Soldier group");
-        replies.Clear();
-        orders.SelectMembers([ranger.Id, soldier.Id, sniper.Id]);
-        Check(replies.SequenceEqual([(UnitType.Sniper, UnitReply.Select)]),
-            "Three-way mixed selection should reply once using UnitRank priority");
-        replies.Clear();
-        orders.SelectMembers([ranger.Id, soldier.Id, sniper.Id, flamer.Id]);
-        Check(replies.SequenceEqual([(UnitType.Flamer, UnitReply.Select)]),
-            "Unvoiced higher-priority unit should not be replaced in the reply event");
+        var members = new List<int>();
+        foreach (var guard in guards)
+        {
+            members.Add(guard.Id);
+            orders.SelectMembers(members);
+            Check(replies.SequenceEqual([(guard.Definition.Type, UnitReply.Select)]),
+                $"Expected one reply from {guard.Definition.Type} for a selection of {members.Count}");
+            replies.Clear();
+        }
+        orders.SelectMembers([walker.Id]);
+        Check(replies.Count == 0, "Infected unit produced a guard voice reply");
 
         replies.Clear();
         orders.SelectMembers([ranger.Id]);
@@ -98,13 +101,13 @@ public partial class UnitVoiceTests : Node
         OneReply(orders.Stop, UnitReply.Stop);
         OneReply(orders.Hold, UnitReply.Hold);
 
-        orders.SelectMembers([ranger.Id, soldier.Id, sniper.Id]);
+        orders.SelectMembers(members);
         orders.StoreGroup(1);
         orders.ClearSelection();
         replies.Clear();
         orders.RecallGroup(1);
-        Check(replies.SequenceEqual([(UnitType.Sniper, UnitReply.Select)]),
-            "RecallGroup did not emit one three-way mixed selection reply");
+        Check(replies.SequenceEqual([(UnitType.Mutant, UnitReply.Select)]),
+            "RecallGroup did not emit one mixed reply using the highest priority type");
 
         camera.Free();
     }
@@ -116,21 +119,22 @@ public partial class UnitVoiceTests : Node
         var camera = new MapCamera();
         AddChild(camera);
         var world = new UnitWorld(new TestMap());
-        var ranger = world.Spawn(1, new Vector2(64.5f, 82.5f), UnitType.Ranger);
-        var soldier = world.Spawn(1, new Vector2(65.5f, 82.5f), UnitType.Soldier);
-        var sniper = world.Spawn(1, new Vector2(66.5f, 82.5f), UnitType.Sniper);
-        var flamer = world.Spawn(1, new Vector2(67.5f, 82.5f), UnitType.Flamer);
+        var guards = VoicedTypes.Select((type, i) => world.Spawn(1, new Vector2(64.5f + i, 82.5f), type)).ToArray();
+        var ranger = guards[0];
+        var walker = world.SpawnZombie(new Vector2(71.5f, 82.5f), type: UnitType.Walker);
         var orders = new UnitOrders(world, camera, 1);
         orders.Reply += audio.Respond;
 
-        var capture = new AudioEffectCapture { BufferLength = 4 };
-        AudioServer.AddBusEffect(0, capture);
-        orders.SelectMembers([ranger.Id, soldier.Id, sniper.Id]);
-        Check(voice.Playing && IsVoice(voice.Stream, UnitType.Sniper, UnitReply.Select, 1),
-            "Three-way mixed selection did not use the higher-priority Sniper voice");
+        var sniper = guards.Single(unit => unit.Definition.Type == UnitType.Sniper);
+        orders.SelectMembers(guards.Select(unit => unit.Id));
+        Check(voice.Playing && IsVoice(voice.Stream, UnitType.Mutant, UnitReply.Select, 1),
+            "Mixed selection did not use the highest-priority Mutant voice");
         audio.Stop();
-        orders.SelectMembers([flamer.Id]);
-        Check(!voice.Playing, "Unvoiced Flamer borrowed a voice line");
+        orders.SelectMembers([walker.Id]);
+        Check(!voice.Playing, "Walker borrowed a guard voice line");
+
+        var capture = new AudioEffectCapture { BufferLength = 12 };
+        AudioServer.AddBusEffect(0, capture);
         audio.Stop();
         orders.SelectMembers([ranger.Id]);
         var selectedClip = voice.Stream;
@@ -144,19 +148,29 @@ public partial class UnitVoiceTests : Node
         await ToSignal(voice, AudioStreamPlayer.SignalName.Finished);
         Check(voice.Playing && IsVoice(voice.Stream, UnitType.Sniper, UnitReply.Move, 1),
             "Latest Sniper order did not follow the Ranger greeting");
-        capture.ClearBuffer();
         await ToSignal(voice, AudioStreamPlayer.SignalName.Finished);
-        var frames = capture.GetBuffer(capture.GetFramesAvailable());
+
+        foreach (var type in VoicedTypes.Skip(3))
+        {
+            audio.Stop();
+            capture.ClearBuffer();
+            audio.Respond(type, UnitReply.Select);
+            int expectedSelect = type == UnitType.Mutant ? 2 : 1;
+            Check(voice.Playing && IsVoice(voice.Stream, type, UnitReply.Select, expectedSelect),
+                $"Missing {type} voice playback");
+            await ToSignal(voice, AudioStreamPlayer.SignalName.Finished);
+            var frames = capture.GetBuffer(capture.GetFramesAvailable());
+            float peak = frames.Max(f => Mathf.Max(Mathf.Abs(f.X), Mathf.Abs(f.Y)));
+            Check(peak is > 0.001f and < 1, $"{type} voice was silent or clipped");
+            GD.Print($"ZD_VOICE_MIX type={type} frames={frames.Length} peak={peak:F4}");
+        }
         AudioServer.RemoveBusEffect(0, AudioServer.GetBusEffectCount(0) - 1);
-        float peak = frames.Max(f => Mathf.Max(Mathf.Abs(f.X), Mathf.Abs(f.Y)));
-        Check(peak is > 0.001f and < 1, "Voice mix was silent or clipped");
-        GD.Print($"ZD_VOICE_MIX frames={frames.Length} peak={peak:F4}");
 
         audio.Stop();
         orders.Hold();
         Check(voice.Playing && IsVoice(voice.Stream, UnitType.Sniper, UnitReply.Hold), "Missing Sniper hold reply");
         audio.Toggle();
-        Check(!voice.Playing, "Mute did not stop the Sniper voice");
+        Check(!voice.Playing, "Mute did not stop the voice");
         audio.Respond(UnitType.Ranger, UnitReply.Move);
         Check(!voice.Playing, "Mute did not suppress a Ranger reply");
         audio.Toggle();
@@ -166,11 +180,11 @@ public partial class UnitVoiceTests : Node
         audio.Stop();
         Check(!voice.Playing, "Stop did not stop the Ranger voice");
         audio.Respond(UnitType.Sniper, UnitReply.Select);
-        Check(voice.Playing && IsVoice(voice.Stream, UnitType.Sniper, UnitReply.Select, 2),
-            "Sniper selection rotation did not advance from the mixed greeting");
+        Check(voice.Playing && IsVoice(voice.Stream, UnitType.Sniper, UnitReply.Select, 1),
+            "Sniper selection rotation should be independent from the mixed Mutant greeting");
         audio.Stop();
         audio.Respond(UnitType.Sniper, UnitReply.Select);
-        Check(voice.Playing && IsVoice(voice.Stream, UnitType.Sniper, UnitReply.Select, 3),
+        Check(voice.Playing && IsVoice(voice.Stream, UnitType.Sniper, UnitReply.Select, 2),
             "Sniper selection rotation did not advance");
         audio.Stop();
         audio.Respond(UnitType.Ranger, UnitReply.Select);
@@ -187,9 +201,9 @@ public partial class UnitVoiceTests : Node
         audio.Stop();
         audio.Respond(UnitType.Soldier, UnitReply.Select);
         Check(voice.Playing && IsVoice(voice.Stream, UnitType.Soldier, UnitReply.Select, 1),
-            "Soldier selection voice was not kept alongside the new Sniper voice");
+            "Soldier selection voice was not kept alongside the other guard voices");
         audio.Stop();
-        audio.Respond(UnitType.Flamer, UnitReply.Move);
+        audio.Respond(UnitType.Walker, UnitReply.Move);
         Check(!voice.Playing, "An unvoiced type borrowed a voice line");
         foreach (var type in VoicedTypes)
         foreach (var reply in Enum.GetValues<UnitReply>())

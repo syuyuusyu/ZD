@@ -32,7 +32,7 @@ public sealed class BattleAudio
         // The headless dummy mixer never finishes non-positional voice playback.
         if (DisplayServer.GetName() == "headless") return;
         _voice.Finished += FinishReply;
-        foreach (var type in new[] { UnitType.Ranger, UnitType.Soldier, UnitType.Sniper })
+        foreach (var type in MapHud.UnitRank)
         foreach (var reply in System.Enum.GetValues<UnitReply>())
         {
             int count = reply is UnitReply.Select or UnitReply.Move or UnitReply.AttackMove ? 3 : 2;

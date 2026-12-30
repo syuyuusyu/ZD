@@ -244,7 +244,18 @@ M3 仅有步行士兵。草地和桥梁的直行代价为 10 和 14，斜行为 
 | 停止 `Stop` | Stopping. / Right here. | Halting. / Copy. Stopping. | Stopping here. / That's far enough. |
 | 坚守 `Hold` | Holding position. / I've got this angle. | Digging in. / They don't get past me. | On overwatch. / I've got you covered. |
 
-[UnitOrders](../src/Input/UnitOrders.cs) 在本地选中或提交指令后按编队头像顺序选一名代表，同一次操作拆成多条指令也只回应一次。代表尚未配音时保持安静。双按编队键的第二次定位、自动射击、远端指令和回放不触发语音。回应表示收到指令，无法据此判断是否有路可走。
+工程中心四种守军各有 15 句，沿用上表的指令名和编号。[喷火兵](../assets/audio/voices/en/Flamer)是消防老兵，进攻前先提醒队友让开。[火箭兵](../assets/audio/voices/en/RocketTrooper)语气自信，拿近身拳套开玩笑。[机甲](../assets/audio/voices/en/Mech)由驾驶员通过耳机报出动力与双炮状态，用轻微的通话滤波表现驾驶舱。[变种人](../assets/audio/voices/en/Mutant)是曾经的矿工，用低沉的人声安抚队友。
+
+| 本地操作 | 喷火兵 | 火箭兵 | 机甲驾驶员 | 近战变种人 |
+| --- | --- | --- | --- | --- |
+| 选中或召回编队 | Tanks are full. / Pilot light's on. / Where's the fire? | Launcher ready. / Got a big one? / Point me at 'em. | Pilot here. / Both guns online. / How's my signal? | I'm here. / You need me? / These hands are ready. |
+| 右键移动 | Coming through. / Mind the hose. / Right behind you. | Changing lanes. / On the move. / Save me a spot. | Walking out. / Mind my feet. / Shifting position. | Heavy steps. / I'll go first. / Stay close. |
+| 强制移动 | Make a hole! / Straight through the smoke. | Clear a path! / Coming in hot! | Full power. / Pushing through. | Out of my way! / Through the rubble. |
+| 攻击移动 | Clear the front! / Turning up the heat. / Stand back, folks. | Watch the backblast! / Time to make some noise. / Too close? I'll punch 'em. | Cannons hot. / I'll cover the advance. / Bringing both guns. | Leave them to me. / I'll break the pack. / One good swing. |
+| 停止 | Stopping here. / Valve closed. | Brakes on. / Brakes! | All stop. / Drives idle. | I stop. / Here is fine. |
+| 坚守 | I'll hold the line. / Stay behind me. | Holding this corner. / First one's on me. | Bracing now. / Locking down this lane. | I won't budge. / You're safe with me. |
+
+[UnitOrders](../src/Input/UnitOrders.cs) 在本地选中或提交指令后按编队头像顺序选一名代表，同一次操作拆成多条指令也只回应一次。七种守军均可回应，进驻哨塔沿用移动语音，选中驻军沿用选中语音。双按编队键的第二次定位、自动射击、远端指令和回放不触发语音。回应表示收到指令，无法据此判断是否有路可走。
 
 [BattleAudio](../src/Presentation/BattleAudio.cs) 用一个居中声道播放，常规间隔至少 1.35 秒。选中后立即下令时例外，等招呼说完接最后一条命令。接令期间不叠播、不积压。V 静音和换局会清空待播内容。播放只依赖本地输入，不写入模拟噪声、随机数或网络快照。
 
