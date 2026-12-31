@@ -252,7 +252,7 @@ public sealed partial class UnitWorld
             return building.Jobs.Count < EconomyRules.QueueLimit ? CommandResult.Success : CommandResult.QueueFull;
 
         var balance = Economy(playerId);
-        if (item.Requires is Product tech && !balance.Unlocked(tech)) return CommandResult.Locked;
+        if (!item.PrerequisitesMet(balance.TechMask)) return CommandResult.Locked;
         if (item.Facility == BuildingKind.EngineeringCenter && !HasOperatingFacility(playerId, BuildingKind.Foundry))
             return CommandResult.NeedFoundry;
         if (item.Requires == Product.EngineeringCenters && !HasOperatingFacility(playerId, BuildingKind.EngineeringCenter))
@@ -311,6 +311,19 @@ public sealed partial class UnitWorld
         return CommandResult.Success;
     }
 
+    private CommandResult ApplyRally(RallyCommand command)
+    {
+        if (!EconomyEnabled || !HasEconomyAccount(command.PlayerId)) return CommandResult.Forbidden;
+        if (!_buildings.TryGetValue(command.BuildingId, out var building)) return CommandResult.Invalid;
+        if (building.OwnerId != command.PlayerId) return CommandResult.Forbidden;
+        if (!building.Complete || !building.Definition.SupportsRally) return CommandResult.Invalid;
+        if (building.Infected) return CommandResult.Infected;
+        if (command.Target is Vector2 target && !InBounds(target, _map.Extent)) return CommandResult.Outside;
+
+        building.RallyPoint = command.Target;
+        return CommandResult.Success;
+    }
+
     // Called for operating sites before this step's construction completions.
     private void AdvanceHarvest(Building building, bool atlasReady)
     {
@@ -349,6 +362,8 @@ public sealed partial class UnitWorld
                 var recruit = Spawn(building.OwnerId, position, unit);
                 if (recruit.Definition.VeteranThreshold > 0 && AcademyOperating)
                     recruit.Experience = recruit.Definition.VeteranThreshold;
+                if (building.RallyPoint is Vector2 target)
+                    recruit.MoveTo(CreateMoveOrder(UnitOrderKind.AttackMove, target, [recruit.Id]), append: false);
             }
             else if (job == Product.Observer)
             {

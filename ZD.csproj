@@ -3,6 +3,10 @@
     <TargetFramework>net10.0</TargetFramework>
     <EnableDynamicLoading>true</EnableDynamicLoading>
   </PropertyGroup>
+  <PropertyGroup Condition="'$(RuntimeIdentifier)' == 'win-x64' And ('$(Configuration)' == 'ExportRelease' Or '$(Configuration)' == 'ExportDebug')">
+    <!-- Godot uses Microsoft.NETCore.App. Avoid fetching unused desktop and web runtime packs. -->
+    <DisableTransitiveFrameworkReferenceDownloads>true</DisableTransitiveFrameworkReferenceDownloads>
+  </PropertyGroup>
   <ItemGroup>
     <EmbeddedResource Include="config/units.json" LogicalName="ZD.units.json" />
     <EmbeddedResource Include="config/building-motion.json" LogicalName="ZD.building-motion.json" />

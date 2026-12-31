@@ -66,11 +66,13 @@ public partial class BuildingView
         var lift = _isometric ? Vector2.Up * WallRise : Vector2.Zero;
         var tint = previewTint ?? Colors.White;
         var edge = previewTint ?? new Color("30201a");
+        // The corners of a diagonal leaf project beyond its axis. Leave room inside the end tiles.
+        float halfLength = !_isometric && step.X != 0 && step.Y != 0 ? 1.5f - depth.Length() / step.Length() : 1.5f;
         for (int side = -1; side <= 1; side += 2)
         {
             float travel = 0.79f * opening;
-            var start = center + step * (side * 1.5f * travel);
-            var end = center + step * (side * 1.5f);
+            var start = center + step * (side * halfLength * travel);
+            var end = center + step * (side * halfLength);
             float from = 0.5f, to = from + side * 0.5f * (1 - travel);
             if (_isometric && step.X != 0)
             {
@@ -168,13 +170,13 @@ public partial class BuildingView
     private void DrawReconTower(BuildingKind kind, Vector2[] c, int clock, bool active)
     {
         Vector2 center = At(c, 0.5f, 0.5f);
-        var sprite = SpriteFor(kind);
-        float side = _isometric ? 108 : 72;
-        var rect = new Rect2(center - new Vector2(side * 0.5f, side * 0.945f), Vector2.One * side);
+        var sprite = _isometric ? SpriteFor(kind) : TopSpriteFor(kind);
+        var rect = _isometric ? new Rect2(center - new Vector2(54, 108 * 0.945f), Vector2.One * 108)
+            : new Rect2(c[0], c[2] - c[0]);
         DrawTextureRect(sprite, rect, false, active ? Colors.White : new Color("879292"));
         if (!active || !AnimationsEnabled) return;
         float pulse = 0.5f + 0.5f * Mathf.Sin(clock * 0.12f);
-        var lamp = rect.Position + new Vector2(side * (kind == BuildingKind.RadarTower ? 0.72f : 0.61f), side * 0.3f);
+        var lamp = rect.Position + rect.Size * new Vector2(kind == BuildingKind.RadarTower ? 0.72f : 0.61f, 0.3f);
         Glow(lamp, 4 + pulse * 5, new Color("73e5d8") with { A = 0.18f + pulse * 0.68f });
     }
 

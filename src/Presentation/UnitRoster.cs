@@ -69,9 +69,10 @@ public partial class MapHud
             Text(308, y + 58, "未选中单位", _white, 24);
             Text(308, y + 100, "拖框优先选守军和防御建筑，双击选同类，Shift 追加，右键移动。", _muted, 17);
             Text(308, y + 139, "B 建造    Ctrl + 数字 编队    双按数字定位    Tab 切类型    F1 视角    按住 Alt 显示血条", MatchMint, 16);
-            string room = _overviewMap.RandomEconomy ? "Shift + R 返回设置" :
+            string room = LocalPlayer != 0 ? $"P{LocalPlayer} · F2 房间" :
+                _overviewMap.RandomEconomy ? "Shift + R 返回设置" :
                 _overviewMap.BattleLayout != null ? "Shift + R 重新部署" :
-                _economyWorld.DeveloperEnabled ? "Shift + F1 试玩工具" : LocalPlayer == 0 ? "F2 联机" : $"P{LocalPlayer} · F2 房间";
+                _economyWorld.DeveloperEnabled ? "Shift + F1 试玩工具" : "F2 联机";
             if (_overviewMap.RandomEconomy)
                 Text(308, y + 184, $"地图 {_overviewMap.BuildArea.Size.X} 格   ·   种子 {_overviewMap.BattleLayout.Seed}   ·   {room}", _muted, 15);
             else Text(308, y + 184, $"守军  {_unitCount}    ·    {(_mutedAudio ? "V 开启声音" : "V 静音")}    ·    {room}    ·    F11 全屏", _muted, 15);

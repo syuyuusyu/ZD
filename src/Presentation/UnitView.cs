@@ -60,6 +60,7 @@ public partial class UnitView : Node2D
 
     public int LocalPlayer { get; set; }
     private ulong _snapshotFrame;
+    private ulong _guestStepTime;
 
     private readonly record struct Effect(CombatEvent Data, WeaponDefinition Weapon, float Duration,
         UnitType Shooter, float Height, int TowerSlot, bool Ballista);
@@ -68,6 +69,7 @@ public partial class UnitView : Node2D
     public void CaptureEvents(BuildingView buildings = null, BattleAudio audio = null)
     {
         _snapshotFrame = Engine.GetPhysicsFrames();
+        if (LocalPlayer == 2) _guestStepTime = Time.GetTicksUsec();
         // Accumulate even when fast-forward or catch-up skips a draw. Only
         // track actors in the previous view, using the current snapshot.
         if (audio?.Muted == true) audio = null;
@@ -187,6 +189,7 @@ public partial class UnitView : Node2D
         _pulse = 0;
         _orderMarker?.QueueRedraw();
         _world = world;
+        _guestStepTime = 0;
         _camera = camera;
         _orders = orders;
         world.CommandResolved += OnMove;
@@ -238,9 +241,24 @@ public partial class UnitView : Node2D
         new((slot % 2 == 0 ? -1 : 1) * (projection.Isometric ? 12 : 10),
             (projection.Isometric ? -60 : -5) + (slot / 2) * 16);
 
-    internal static Vector2 DisplayFeet(UnitWorld world, Unit unit, MapProjection projection, float fraction = 1f) =>
-        unit.Garrisoned ? projection.ToWorld(unit.Position) + DeckOffset(world.GarrisonSlot(unit), projection)
-            : Feet(unit, projection, fraction);
+    internal static Vector2 DisplayFeet(UnitWorld world, Unit unit, MapProjection projection, float fraction = 1f)
+    {
+        if (unit.Garrisoned)
+            return projection.ToWorld(unit.Position) + DeckOffset(world.GarrisonSlot(unit), projection);
+        if (unit.State == ZombieState.Vaulting)
+        {
+            // Finish the approach during the first tick. The simulation still checks
+            // the real landing slot only when the vault completes.
+            float progress = VaultProgress(unit, world.Tick, fraction);
+            if (progress <= 0) return Feet(unit, projection, fraction);
+            var wall = (Vector2I)unit.Position + unit.VaultDirection;
+            var end = (Vector2)world.VaultLandingCell(wall, unit.VaultDirection) + Vector2.One * 0.5f;
+            return projection.ToWorld(unit.Position.Lerp(end, progress));
+        }
+        if (unit.VaultDirection != Vector2I.Zero && unit.PreviousPosition.DistanceSquaredTo(unit.Position) > 1f)
+            return projection.ToWorld(unit.Position);
+        return Feet(unit, projection, fraction);
+    }
 
     public override void _Process(double delta)
     {
@@ -269,18 +287,32 @@ public partial class UnitView : Node2D
         if (_camera == null || _world == null) return;
         var projection = _camera.Projection;
         // Hold both the feet and the gait while paused or waiting for a snapshot.
-        float fraction = !InterpolateMovement || _snapshotFrame != Engine.GetPhysicsFrames()
-            ? 1 : (float)Engine.GetPhysicsInterpolationFraction();
+        float fraction = 1;
+        if (InterpolateMovement)
+        {
+            // LAN steps may arrive between local physics ticks. Interpolate for one
+            // host step, then hold the last confirmed position until more data arrives.
+            if (LocalPlayer == 2 && _guestStepTime != 0)
+                fraction = Mathf.Min(1f, (Time.GetTicksUsec() - _guestStepTime) * (UnitWorld.TicksPerSecond / 1_000_000f));
+            else if (_snapshotFrame == Engine.GetPhysicsFrames())
+                fraction = (float)Engine.GetPhysicsInterpolationFraction();
+        }
         _orders.DisplayFraction = fraction;
         var viewport = VisibleArea();
         var visible = viewport.Grow(80);
         bool dense = Detail == DetailMode.Normal && _world.Units.Count > 600 && _camera.Zoom.X < 1.1f;
         int paths = 0;
+        int lockedTargetId = 0;
         Unit itinerary = null;
         foreach (int id in _orders.Selected)
         {
-            if (!_world.Units.TryGetValue(id, out var unit) || !unit.Destination.HasValue) continue;
+            if (!_world.Units.TryGetValue(id, out var unit) || !unit.Orders.TryPeek(out var current)) continue;
             if (unit.Orders.Count > (itinerary?.Orders.Count ?? 1)) itinerary = unit;
+            if (current.Kind == UnitOrderKind.AttackUnit)
+            {
+                if (lockedTargetId == 0) lockedTargetId = current.TargetUnitId;
+                if (unit.TargetId != 0) continue;
+            }
             if (unit.RouteVersion < 0) continue;
             DrawCircle(projection.ToWorld(unit.Slot), 2, unit.HasTemporarySlot ? new Color("ffb86b") : OrderColor(unit.CurrentOrder));
             if (!ShowPaths || unit.Waiting || paths >= 3) continue;
@@ -340,10 +372,22 @@ public partial class UnitView : Node2D
         var inspected = _orders.InspectedEnemy;
         if (inspected != null)
         {
-            var feet = Feet(inspected, projection, fraction);
+            var feet = DisplayFeet(_world, inspected, projection, fraction);
             DrawSetTransform(feet, 0, new Vector2(1, 0.52f) * UnitArt.Scale(inspected.Definition.Type));
             DrawArc(Vector2.Zero, 12, 0, Mathf.Tau, 32, _outline, 5, true);
             DrawArc(Vector2.Zero, 12, 0, Mathf.Tau, 32, _hurt, 3, true);
+            DrawSetTransform(Vector2.Zero, 0, Vector2.One);
+        }
+        if (lockedTargetId != 0 && _world.Units.TryGetValue(lockedTargetId, out var target) && target.IsZombie &&
+            _world.Fog?.IsVisible((Vector2I)target.Position) != false)
+        {
+            var feet = DisplayFeet(_world, target, projection, fraction);
+            DrawSetTransform(feet, 0, new Vector2(1, 0.52f) * UnitArt.Scale(target.Definition.Type));
+            DrawArc(Vector2.Zero, 16, 0, Mathf.Tau, 32, _outline, 5, true);
+            var color = OrderColor(UnitOrderKind.AttackUnit);
+            DrawArc(Vector2.Zero, 16, 0, Mathf.Tau, 32, color, 2.5f, true);
+            DrawLine(new Vector2(-21, 0), new Vector2(-12, 0), color, 2);
+            DrawLine(new Vector2(12, 0), new Vector2(21, 0), color, 2);
             DrawSetTransform(Vector2.Zero, 0, Vector2.One);
         }
         // Stable painter order, with only the on-screen population in the scratch list.
@@ -393,7 +437,7 @@ public partial class UnitView : Node2D
                 float ratio = Mathf.Clamp((float)unit.Health / unit.Definition.MaxHealth, 0, 1);
                 float width = Mathf.Max(20 * scale, 8 * barPixel);
                 var bar = feet - new Vector2(width / 2, 32 * scale + 4 * (barPixel - 1));
-                if (unit.State == ZombieState.Vaulting) bar.Y -= VaultLift(unit, _world.Tick);
+                if (unit.State == ZombieState.Vaulting) bar.Y -= VaultLift(unit, _world.Tick, fraction);
                 DrawRect(new Rect2(bar, new Vector2(width, 4 * barPixel)), _outline);
                 DrawRect(new Rect2(bar + Vector2.One * barPixel, new Vector2((width - 2 * barPixel) * ratio, 2 * barPixel)),
                     unit.IsZombie ? _hurt : _selected);
@@ -426,7 +470,7 @@ public partial class UnitView : Node2D
         if (unit.State == ZombieState.Vaulting)
         {
             pose.Direction = unit.VaultDirection;
-            feet.Y -= VaultLift(unit, tick);
+            feet.Y -= VaultLift(unit, tick, fraction);
         }
         else if (pose.FireTick > 0 && tick - pose.FireTick < (pose.FastFire ? 3 : 6) &&
                  (tick == pose.FireTick || !UnitArt.IsMoving(frame)))
@@ -499,12 +543,11 @@ public partial class UnitView : Node2D
         if (lean != Vector2.Zero) DrawSetTransform(Vector2.Zero, 0, Vector2.One);
     }
 
-    internal static float VaultLift(Unit unit, int tick)
-    {
-        float progress = Mathf.Clamp(1f - (unit.VaultEndTick - tick) / (float)UnitWorld.VaultTicks,
-            0f, 1f);
-        return Mathf.Sin(progress * Mathf.Pi) * 17f;
-    }
+    private static float VaultProgress(Unit unit, int tick, float fraction) =>
+        Mathf.Clamp(1f - (unit.VaultEndTick - tick - fraction) / (UnitWorld.VaultTicks - 1), 0f, 1f);
+
+    internal static float VaultLift(Unit unit, int tick, float fraction) =>
+        Mathf.Sin(VaultProgress(unit, tick, fraction) * Mathf.Pi) * 36f;
 
     private void DrawEffects(MapProjection projection, Rect2 visible, float fraction)
     {
@@ -662,7 +705,7 @@ public partial class UnitView : Node2D
     private Color OrderColor(UnitOrderKind? kind) => kind switch
     {
         UnitOrderKind.ForceMove => _highlight,
-        UnitOrderKind.AttackMove => new Color("ffad55"),
+        UnitOrderKind.AttackMove or UnitOrderKind.AttackUnit => new Color("ffad55"),
         UnitOrderKind.Patrol => new Color("b49cff"),
         _ => _selected
     };
@@ -674,7 +717,14 @@ public partial class UnitView : Node2D
         float scale = 1 / _camera.Zoom.X;
         foreach (var order in unit.Orders)
         {
-            var point = projection.ToWorld(order.Target);
+            var destination = order.Target;
+            if (order.Kind == UnitOrderKind.AttackUnit)
+            {
+                if (!_world.Units.TryGetValue(order.TargetUnitId, out var victim) ||
+                    _world.Fog?.IsVisible((Vector2I)victim.Position) == false) continue;
+                destination = victim.Position;
+            }
+            var point = projection.ToWorld(destination);
             var color = OrderColor(order.Kind);
             if (number > 0 && point.DistanceTo(previous) > 24 * scale)
             {

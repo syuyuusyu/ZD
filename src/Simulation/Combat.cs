@@ -111,6 +111,7 @@ public sealed partial class UnitWorld
         _combatUnits.Clear();
         _combatUnits.AddRange(_units.Values);
         _combatUnits.Sort((a, b) => a.Id.CompareTo(b.Id));
+        bool triggerTraps = _map.HasTraps && Tick % BuildingDefinition.TrapInterval == 0;
         foreach (var unit in _combatUnits)
         {
             if (unit.HealthHundredths == 0) continue;
@@ -119,7 +120,16 @@ public sealed partial class UnitWorld
                 AdvanceCombatStatus(unit);
                 if (unit.HealthHundredths == 0) continue;
             }
-            if (unit.IsZombie) ResolveZombie(unit);
+            if (unit.IsZombie)
+            {
+                if (triggerTraps && ActiveTrapUnder(unit) is { } trap)
+                {
+                    DamageUnit(trap.Id, trap.Center, unit, trap.Definition.TrapDamage, DamageType.Physical);
+                    DamageBuilding(trap.Id, trap.Center, trap, 1, allowInfection: false);
+                    if (unit.HealthHundredths == 0) continue;
+                }
+                ResolveZombie(unit);
+            }
             else ResolveDefender(unit);
         }
         foreach (var building in _buildings.Values)
@@ -187,6 +197,11 @@ public sealed partial class UnitWorld
 
     private void ResolveDefender(Unit unit)
     {
+        if (unit.Orders.TryPeek(out var order) && order.Kind == UnitOrderKind.AttackUnit)
+        {
+            ResolveFocusedAttack(unit, order);
+            return;
+        }
         if (unit.CurrentOrder is UnitOrderKind.Move or UnitOrderKind.ForceMove)
         {
             unit.TargetId = 0;
@@ -355,19 +370,29 @@ public sealed partial class UnitWorld
         unit.RegenAtTick = unit.HealthHundredths == maximum ? 0 : Tick + TicksPerSecond;
     }
 
-    private void DamageBuilding(int source, Vector2 from, Building target, int amount)
+    private void DamageBuilding(int source, Vector2 from, Building target, int amount, bool allowInfection = true)
     {
         int damage = Math.Min(target.Health, amount);
         if (damage <= 0) return;
         int previous = target.Health;
         target.Health -= damage;
         target.RepairAllowedTick = Tick + 5 * TicksPerSecond;
-        if (EconomyEnabled) TryInfect(target);
+        if (allowInfection && EconomyEnabled) TryInfect(target);
         EmitCombat(CombatEventKind.Damage, source, target.Id, from, target.Center, previous - target.Health);
         if (target.Health != 0) return;
         EmitCombat(CombatEventKind.Death, source, target.Id, target.Center, target.Center, 0);
         RemoveBuilding(target);
     }
+
+    private Building ActiveTrapUnder(Unit unit)
+    {
+        if (unit.State == ZombieState.Vaulting) return null;
+        int id = _map.TrapAt((Vector2I)unit.Position);
+        return id != 0 && _buildings.TryGetValue(id, out var trap) && Operating(trap) ? trap : null;
+    }
+
+    private float TrapSpeedMultiplier(Unit unit) => ActiveTrapUnder(unit) is { } trap
+        ? (100 - trap.Definition.TrapSlowPercent) / 100f : 1f;
 
     private void ResolveZombie(Unit unit)
     {
@@ -494,11 +519,17 @@ public sealed partial class UnitWorld
         Vector2.Left, Vector2.Right, Vector2.Up, Vector2.Down
     ];
 
-    private bool TryVaultLanding(Vector2I wall, Vector2I direction, out Vector2 landing)
+    internal Vector2I VaultLandingCell(Vector2I wall, Vector2I direction)
     {
         var cell = wall + direction;
         if (_buildings.TryGetValue(_map.BuildingAt(cell), out var next) &&
             next.Definition.IsWall) cell += direction;
+        return cell;
+    }
+
+    private bool TryVaultLanding(Vector2I wall, Vector2I direction, out Vector2 landing)
+    {
+        var cell = VaultLandingCell(wall, direction);
         var center = (Vector2)cell + Vector2.One * 0.5f;
         landing = center;
         if (!_map.IsWalkable(cell) || IsExit(cell)) return false;
@@ -593,7 +624,7 @@ public sealed partial class UnitWorld
             if (weapon.Shape == AttackShape.Cone) Sweep(attacker, defender.Position, weapon);
             else DamageUnit(attacker.Id, from, defender, weapon.Damage, weapon.DamageType);
         }
-        else if (_buildings.TryGetValue(attacker.TargetId, out var building))
+        else if (_buildings.TryGetValue(attacker.TargetId, out var building) && !building.Definition.IsTrap)
         {
             var point = BuildingEdge(from, building);
             if (!InReach(point)) return;
@@ -728,6 +759,7 @@ public sealed partial class UnitWorld
             int range = Mathf.CeilToInt(Rules.MaxZombieSightRange);
             foreach (var building in _buildings.Values)
             {
+                if (building.Definition.IsTrap) continue;
                 var gateExtent = building.Definition.IsGate ? building.Definition.GateAxis.Abs() : Vector2I.Zero;
                 var min = (building.Origin - gateExtent - Vector2I.One * range).Max(Vector2I.Zero) / Block;
                 var max = (building.Origin + gateExtent + Vector2I.One * (building.Definition.Size + range))
@@ -751,7 +783,7 @@ public sealed partial class UnitWorld
         {
             var cell = (Vector2I)from.Lerp(to, (float)i / steps);
             if (_map[cell] == Terrain.Rock) return false;
-            int id = _map.BuildingAt(cell);
+            int id = _map.BuildingAt(cell, includeTraps: false);
             if (id == 0 || id == sourceId || id == targetId) continue;
             if (!blocksOnWalls && _buildings.TryGetValue(id, out var building))
             {
@@ -803,7 +835,8 @@ public sealed partial class UnitWorld
                         break;
                     }
                 }
-                return unit.Position.MoveToward(unit.Approach, unit.Definition.WalkSpeed / TicksPerSecond);
+                float step = unit.Definition.WalkSpeed / TicksPerSecond * TrapSpeedMultiplier(unit);
+                return unit.Position.MoveToward(unit.Approach, step);
             default:
                 return unit.Position;
         }

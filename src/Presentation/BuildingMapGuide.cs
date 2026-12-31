@@ -15,10 +15,15 @@ public partial class BuildingMapGuide : Node2D
 
     internal void Setup(TestMap map, MapCamera camera)
     {
+        if (_map != null) _map.BuildingChanged -= OnBuildingChanged;
         _map = map;
+        _map.BuildingChanged += OnBuildingChanged;
         _camera = camera;
         QueueRedraw();
     }
+
+    // A trap reserves a building site without changing the navigation version.
+    private void OnBuildingChanged(BuildingChange change) => QueueRedraw();
 
     public override void _Process(double delta)
     {

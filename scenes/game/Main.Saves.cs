@@ -109,12 +109,12 @@ public partial class Main
             }
             finally { File.Delete(temp); }
             GD.Print($"ZD_SAVED {path}");
-            _hud.ShowSaveNotice($"已保存   {Path.GetFileName(path)}");
+            _hud.ShowNotice($"已保存   {Path.GetFileName(path)}");
         }
         catch (Exception e) when (SaveError(e))
         {
             GD.Print($"ZD_SAVE_FAILED {e.Message}");
-            _hud.ShowSaveNotice("保存失败，原有存档已保留。请检查磁盘空间和目录权限。", true);
+            _hud.ShowNotice("保存失败，原有存档已保留。请检查磁盘空间和目录权限。", true);
         }
     }
 
@@ -153,11 +153,7 @@ public partial class Main
 
             using var input = new BinaryReader(new MemoryStream(view, writable: false));
             formal = input.ReadBoolean();
-            theme = input.ReadByte() switch
-            {
-                0 => MapTheme.Default, 1 => MapTheme.City, 2 => MapTheme.LastLights,
-                _ => throw new InvalidDataException()
-            };
+            theme = MapTheme.FromId(input.ReadByte());
             elapsed = input.ReadUInt64();
             isometric = input.ReadBoolean();
             center = new Vector2(input.ReadSingle(), input.ReadSingle());
@@ -192,7 +188,7 @@ public partial class Main
                 : "无法读取存档，请检查文件是否损坏或版本不兼容。";
             GD.Print($"ZD_LOAD_FAILED {name} {e.Message}");
             if (_tuning != null) _tuning.ShowError(message);
-            else _hud.ShowSaveNotice(message + " 当前局未改变。", true);
+            else _hud.ShowNotice(message + " 当前局未改变。", true);
             return;
         }
 
@@ -212,7 +208,7 @@ public partial class Main
         SetDeveloperSpeed(0);
         _elapsedMs = elapsed;
         UpdateMatchClock();
-        _hud.ShowSaveNotice($"已读取第 {World.Tick} 步" + (World.MatchFinished ? "   ·   本局已结束" : "   ·   按空格继续"));
+        _hud.ShowNotice($"已读取第 {World.Tick} 步" + (World.MatchFinished ? "   ·   本局已结束" : "   ·   按空格继续"));
         GD.Print($"ZD_LOADED {name} tick={World.Tick} seed={map.BattleLayout.Seed} units={World.Units.Count}");
     }
 }

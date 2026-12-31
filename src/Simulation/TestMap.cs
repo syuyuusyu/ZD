@@ -22,7 +22,7 @@ public readonly record struct BuildingChange(int Tick, int Version, Vector2I Ori
 
 public sealed partial class TestMap
 {
-    // Existing scenarios and the LAN snapshot format use the original fixed size.
+    // Default for the original fixed scenarios. Generated maps use Extent.
     public const int Size = 128;
     public int Extent { get; }
     public Rect2I BuildArea { get; }
@@ -33,7 +33,9 @@ public sealed partial class TestMap
     private readonly Terrain[,] _cells;
     private readonly bool[,] _bridges;
     private readonly int[,] _buildings;
-    private readonly bool[,] _friendlyPassage;
+    private enum BuildingPassage : byte { None, Friendly, All }
+    private readonly BuildingPassage[,] _buildingPassage;
+    private int _trapCells;
 
     public int Version { get; private set; }
     public int TerrainVersion { get; private set; }
@@ -50,7 +52,7 @@ public sealed partial class TestMap
         _cells = battleLayout?.CopyCells() ?? (Terrain[,])Layout.Clone();
         _bridges = new bool[Extent, Extent];
         _buildings = new int[Extent, Extent];
-        _friendlyPassage = new bool[Extent, Extent];
+        _buildingPassage = new BuildingPassage[Extent, Extent];
     }
 
     static TestMap()
@@ -94,10 +96,30 @@ public sealed partial class TestMap
 
     public int BuildingAt(Vector2I cell) => InBounds(cell) ? _buildings[cell.X, cell.Y] : 0;
 
-    public int Cost(Vector2I cell) => BuildingAt(cell) != 0 ? int.MaxValue : TerrainCost(cell);
+    internal int BuildingAt(Vector2I cell, bool includeTraps)
+    {
+        int id = BuildingAt(cell);
+        return id != 0 && !includeTraps && _buildingPassage[cell.X, cell.Y] == BuildingPassage.All ? 0 : id;
+    }
 
-    public int Cost(Vector2I cell, bool friendly) =>
-        BuildingAt(cell) != 0 && !(friendly && _friendlyPassage[cell.X, cell.Y]) ? int.MaxValue : TerrainCost(cell);
+    internal bool HasTraps => _trapCells != 0;
+
+    internal int TrapAt(Vector2I cell) =>
+        HasTraps && InBounds(cell) && _buildingPassage[cell.X, cell.Y] == BuildingPassage.All
+            ? _buildings[cell.X, cell.Y] : 0;
+
+    public int Cost(Vector2I cell) => Cost(cell, friendly: false);
+
+    public int Cost(Vector2I cell, bool friendly)
+    {
+        if (BuildingAt(cell) != 0)
+        {
+            var passage = _buildingPassage[cell.X, cell.Y];
+            if (passage != BuildingPassage.All && !(friendly && passage == BuildingPassage.Friendly))
+                return int.MaxValue;
+        }
+        return TerrainCost(cell);
+    }
 
     public static bool IsBuildable(Terrain terrain) => terrain is Terrain.Grass or Terrain.Dirt;
 
@@ -117,19 +139,23 @@ public sealed partial class TestMap
         int before = _buildings[origin.X, origin.Y];
         if (before == buildingId) return;
         StampBuilding(origin, definition, buildingId);
-        Version++;
+        // Traps reserve construction space without invalidating paths or sight.
+        if (!definition.IsTrap) Version++;
         BuildingChanged?.Invoke(new BuildingChange(tick, Version, origin, definition.Size, before, buildingId,
             definition.IsGate ? definition.GateAxis : default));
     }
 
     private void StampBuilding(Vector2I origin, BuildingDefinition definition, int id)
     {
-        bool passable = id != 0 && definition.AllowsFriendlyPassage;
+        var passage = id == 0 ? BuildingPassage.None :
+            definition.IsTrap ? BuildingPassage.All :
+            definition.AllowsFriendlyPassage ? BuildingPassage.Friendly : BuildingPassage.None;
+        if (definition.IsTrap) _trapCells += id == 0 ? -definition.CellCount : definition.CellCount;
         for (int i = 0; i < definition.CellCount; i++)
         {
             var cell = definition.CellAt(origin, i);
             _buildings[cell.X, cell.Y] = id;
-            _friendlyPassage[cell.X, cell.Y] = passable;
+            _buildingPassage[cell.X, cell.Y] = passage;
         }
     }
 

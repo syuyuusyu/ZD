@@ -9,7 +9,7 @@ public sealed partial class UnitWorld
         if (!balance.Unlocked(tech)) return CommandResult.Locked;
         return tech switch
         {
-            Product.Cottages or Product.CrystalPalace or Product.LookoutTowers
+            Product.Cottages or Product.CrystalPalace or Product.LookoutTowers or Product.WoodenTraps
                 when !HasOperatingFacility(player, BuildingKind.Workshop) =>
                 CommandResult.NeedWorkshop,
             Product.StoneHouses or Product.PowerPlants or Product.ImmortalsAcademy or Product.VictoryMemorial
@@ -17,7 +17,7 @@ public sealed partial class UnitWorld
                 CommandResult.NeedStoneWorkshop,
             Product.AdvancedMills or Product.AdvancedFarms or Product.AdvancedQuarries or Product.OilPlatforms
                 or Product.EngineeringCenters or Product.SolarAirship or Product.AtlasConverter
-                or Product.RadarTowers
+                or Product.RadarTowers or Product.IronTraps
                 when !HasOperatingFacility(player, BuildingKind.Foundry) =>
                 CommandResult.NeedFoundry,
             _ => CommandResult.Success

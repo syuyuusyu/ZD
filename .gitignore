@@ -3,6 +3,8 @@
 /android/
 
 # .NET build output and local editor settings
+/build/windows/
+/build/*.zip
 bin/
 obj/
 .vs/

@@ -58,9 +58,17 @@ public sealed partial class UnitWorld
         }
     }
 
-    // N, E, S, W, N+S, all. Rotate the single fronts together for random maps.
-    public int WaveDirection => Survival && CurrentPlan.Direction < 4
-        ? (CurrentPlan.Direction + (_map.BattleLayout?.Seed ?? 0)) & 3 : CurrentPlan.Direction;
+    // N, E, S, W, N+S, all, E+W. Rotate the single fronts together for random maps.
+    public int WaveDirection
+    {
+        get
+        {
+            int direction = CurrentPlan.Direction;
+            if (!Survival || direction >= 4) return direction;
+            if (SecondBaseId != 0) return direction % 2 == 0 ? 4 : 6;
+            return (direction + (_map.BattleLayout?.Seed ?? 0)) & 3;
+        }
+    }
     public int WaveSize => CurrentPlan.Size;
     public bool WaveWarning => Survival && Phase == DefensePhase.Preparing &&
         WaveTicksLeft <= (Wave == WaveCount ? DayTicks : DayTicks / 3);

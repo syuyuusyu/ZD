@@ -1,3 +1,7 @@
+using Godot;
+
+internal enum CoopLayout : byte { Shared, Separate }
+
 // A completed layout owns its cells. Renderers only see terrain and logical footprints.
 internal sealed class MapLayout
 {
@@ -8,6 +12,9 @@ internal sealed class MapLayout
     internal int BuildMargin { get; }
     internal Terrain[,] CopyCells() => (Terrain[,])_cells.Clone();
     internal int Seed { get; }
+    internal CoopLayout? Layout { get; init; }
+    internal Vector2I FirstCenter { get; init; }
+    internal Vector2I SecondCenter { get; init; }
     internal MapSites Sites { get; }
     internal DoomTownLayout DoomTown { get; }
     internal WildSpawn[] WildZombies { get; init; } = [];

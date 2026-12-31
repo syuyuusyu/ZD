@@ -1,5 +1,7 @@
 # ZD 建筑美术与防御玩法交接
 
+**2026-12-31 正俯视更新**　F1 切换后使用[独立屋顶和废墟图集](building-roofs.md)。可对照[营地全景](building-roofs-overview.png)与[连排住宅](building-roofs-housing.png)核对实际占地。下方为早期等距贴图和试摆记录。
+
 2026-12-28 · 对应代码基线 `73cbf9d`。新会话先看[游戏整图](building-map-filled.png)、[防御页实拍](building-map-defense-menu.png)和[开发计划的交接记录](../../DEVELOPMENT_PLAN.md#新会话交接)。要改通行、攻击或存档时，再读[施工和占地规则](../TECHNICAL_DESIGN.md#建造与资源)。
 
 ## 目前画面里有什么
@@ -84,7 +86,7 @@ GODOT_MCP_RUNTIME=0 godot --path . --windowed
 | --- | --- | --- |
 | 墙与门 | [木墙](wooden-wall-1x1.png)、[石墙](stone-wall-1x1.png)、[木门](wooden-gate-1x3.png)、[石门](stone-gate-1x3.png)、[木墙拼接](wooden-gate-wall-assembly.png)、[石墙拼接](stone-gate-wall-assembly.png) | 木石墙均按 1×1 拼接，等距总高 64。门扇沿轴线滑动，纹理随开口裁切。 |
 | 哨塔与弩塔 | [木哨塔](watchtower.png)、[石哨塔](stone-watchtower.png)、[防御塔](defense-tower-v2.png)、[高级防御塔](advanced-defense-tower-v2.png) | 哨塔待战斗单位定稿后校准顶部护栏和驻军比例，避免抬高整座塔。防御塔底部不加门，现有弩塔能自动攻击，高级版仍是概念。 |
-| 陷阱 | [木质](wooden-trap-v3.png)、[铁质](iron-trap-v3.png) | 仅有概念稿。保持低矮，预留友军在上面移动和拉扯的空间。 |
+| 陷阱 | [木质](wooden-trap-v3.png)、[铁质](iron-trap-v3.png) | 等距和按钮取自[指令图集](../../assets/hud/command-deck.png)，正俯视使用[木桩与铁丝网](../../assets/buildings/traps-top.svg)。两种均可贴邻，友军可安全通过。 |
 | 侦察与能源 | [单望远镜瞭望塔](lookout-tower-v2.png)、[雷达塔](radar-tower.png)、[太阳能](solar-power-station.png)、[高级太阳能](advanced-solar-power-station.png) | 瞭望塔和雷达塔尚未实装，与驻军哨塔分开。两级太阳能站已实装，分别使用木架蓝板和金属架深色板。 |
 
 **建议下一步**　对照[防御区实拍](building-map-fortifications.png)检查密集守军经过门扇和哨塔时的遮挡。驻军、正式平衡与其他候选建筑均未定排期。

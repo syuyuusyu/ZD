@@ -282,6 +282,9 @@ public partial class BattleMapTests : Node
         Click("BattleTrial");
         var soldier = (LineEdit)game.FindChild("BattleSoldier", true, false);
         Check(soldier.IsVisibleInTree(), "Missing battle setup");
+        var room = game.GetChildren().OfType<LanMenu>().Single();
+        game._Input(new InputEventKey { Keycode = Key.F2, Pressed = true });
+        Check(!room.Opened, "F2 opened LAN from battle setup");
         await Capture("setup");
         foreach (string invalid in new[] { "-1", "0.5", "1025" })
         {
@@ -311,11 +314,14 @@ public partial class BattleMapTests : Node
         game._UnhandledInput(new InputEventKey { Keycode = Key.Space, Pressed = true });
         game._Process(0);
         var hud = game.GetNode<MapHud>("Overlay/Hud");
+        game._Input(new InputEventKey { Keycode = Key.F2, Pressed = true });
+        Check(!hud.LanAvailable && !room.Opened, "Battle test exposed LAN controls");
         Check(hud.NavigateMap(HudTests.DeckPoint(GetViewport().GetVisibleRect().Size, 218, 172)) &&
             camera.Projection.ToLogical(camera.GlobalPosition).DistanceTo(new Vector2(165, 165)) < 1,
             "Minimap did not navigate beyond the original boundary");
         await Capture("horde");
-        void Inspect(UnitType type)
+        game.Orders.ClearSelection(); // With guards selected a left click now commands an attack.
+        Unit ClickEnemy(UnitType type)
         {
             var enemy = world.Units.Values.Where(u => u.Definition.Type == type)
                 .MinBy(u => u.Position.DistanceSquaredTo(new Vector2(100, 100)));
@@ -326,6 +332,11 @@ public partial class BattleMapTests : Node
                 game._UnhandledInput(new InputEventMouseButton
                     { ButtonIndex = MouseButton.Left, Pressed = pressed, Position = screen });
             game._Process(0);
+            return enemy;
+        }
+        void Inspect(UnitType type)
+        {
+            var enemy = ClickEnemy(type);
             Check(game.Orders.InspectedEnemy == enemy && game.Orders.Selected.Count == 0 && world.Tick == 1,
                 $"Failed to inspect {type} in a paused horde");
         }
@@ -336,6 +347,21 @@ public partial class BattleMapTests : Node
         Check(!camera.Projection.Isometric && camera.Projection.Pick(camera.Projection.ToWorld(new Vector2(199, 199)))
             == new Vector2I(199, 199), "Projection switch lost the map extent");
         Inspect(UnitType.Behemoth);
+        var guards = world.Units.Values.Where(u => u.CanControl(1)).ToArray();
+        game.Orders.SelectMembers(guards.Select(u => u.Id));
+        int packets = 0;
+        world.Resolved += (command, result) =>
+        {
+            if (command is MoveCommand { Kind: UnitOrderKind.AttackUnit } move &&
+                move.UnitIds.Length <= 100 && result == CommandResult.Success) packets++;
+        };
+        var focus = ClickEnemy(UnitType.Behemoth);
+        Check(world.Tick == 1 && packets == 0 && game.Orders.Selected.Count == 101 && unit.CurrentOrder == UnitOrderKind.Move,
+            "A paused attack lost the army or interrupted the current move before resuming");
+        game._UnhandledInput(new InputEventKey { Keycode = Key.Space, Pressed = true });
+        game._PhysicsProcess(0.05);
+        Check(packets == 2 && guards.All(u => u.Orders.TryPeek(out var order) && order.TargetUnitId == focus.Id),
+            "A 101-unit attack did not resume in two commands locked to the same behemoth");
         game.QueueFree();
     }
 

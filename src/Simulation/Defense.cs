@@ -11,7 +11,8 @@ public sealed partial class UnitWorld
     [
         [Vector2I.Up], [Vector2I.Right], [Vector2I.Down], [Vector2I.Left],
         [Vector2I.Up, Vector2I.Down],
-        [Vector2I.Up, Vector2I.Right, Vector2I.Down, Vector2I.Left]
+        [Vector2I.Up, Vector2I.Right, Vector2I.Down, Vector2I.Left],
+        [Vector2I.Right, Vector2I.Left]
     ];
     private readonly Dictionary<int, FlowField> _assaultFields = new();
     private int _assaultVersion = -1;
@@ -37,17 +38,72 @@ public sealed partial class UnitWorld
     // Scenario setup is separate from the empty world used for tools and simulation tests.
     public void StartDefense(bool cooperative = false)
     {
-        var origin = _map.RandomEconomy ? Vector2I.One * (_map.Extent / 2 - 2) : new Vector2I(68, 60);
-        var second = new Vector2I(60, 60);
-        bool Empty(Vector2I cell) =>
-            CheckPlacement(1, BuildingKind.Headquarters, cell, out var occupants, out _, out _) == CommandResult.Success && occupants == null;
-        if (Tick != 0 || BaseId != 0 || !Empty(origin) || (cooperative && !Empty(second)))
+        var camps = _map.BattleLayout;
+        bool planned = camps?.Layout != null;
+        var origin = planned ? camps.FirstCenter - Vector2I.One * 2 :
+            _map.RandomEconomy ? Vector2I.One * (_map.Extent / 2 - 2) : new Vector2I(68, 60);
+        if (Tick != 0 || BaseId != 0 || !EmptyBaseSite(origin))
             throw new InvalidOperationException("Defense requires a fresh world with an empty base site.");
+        var second = new Vector2I(60, 60);
+        if (cooperative)
+        {
+            if (planned)
+                second = camps.SecondCenter - Vector2I.One * 2;
+            else if (_map.RandomEconomy)
+                second = FindCooperativeBase(origin) ??
+                    throw new InvalidOperationException("Random economy requires an empty second base site.");
+            if (!EmptyBaseSite(second))
+                throw new InvalidOperationException("Defense requires an empty second base site.");
+        }
         BaseId = AddBase(1, origin);
         if (cooperative) SecondBaseId = AddBase(2, second);
         _points[1] = _points[2] = 800;
         PrepareWave(40);
         if (EconomyEnabled && !Survival) _waveTick = 0;
+    }
+
+    private bool EmptyBaseSite(Vector2I origin) =>
+        CheckPlacement(1, BuildingKind.Headquarters, origin, out var occupants, out _, out _) == CommandResult.Success &&
+        occupants == null;
+
+    private Vector2I? FindCooperativeBase(Vector2I first)
+    {
+        int size = DefinitionFor(BuildingKind.Headquarters).Size;
+        var firstCamp = new Rect2I(first, new Vector2I(size, size + 2));
+        var center = first + Vector2I.One * (size / 2);
+        const int safeRadius = 26;
+        int region = _planner.Grid.Region(first);
+        int bestDistance = int.MaxValue;
+        Vector2I? best = null;
+        // Search the existing opening before either base is stamped. The two
+        // southern rows match the normal economy starting formation.
+        for (int y = -safeRadius; y <= safeRadius; y++)
+        for (int x = -safeRadius; x <= safeRadius; x++)
+        {
+            var offset = new Vector2I(x, y);
+            int distance = offset.LengthSquared();
+            if (distance >= bestDistance) continue;
+            var origin = first + offset;
+            var camp = new Rect2I(origin - Vector2I.One, new Vector2I(size + 2, size + 3));
+            if (camp.Intersects(firstCamp) || !HasClearGround(camp) || !EmptyBaseSite(origin) ||
+                _planner.Grid.Region(origin) != region) continue;
+            best = origin;
+            bestDistance = distance;
+        }
+        return best;
+
+        bool HasClearGround(Rect2I camp)
+        {
+            if (!_map.BuildArea.Encloses(camp)) return false;
+            for (int y = camp.Position.Y; y < camp.End.Y; y++)
+            for (int x = camp.Position.X; x < camp.End.X; x++)
+            {
+                var cell = new Vector2I(x, y);
+                if (((cell - center) * 2 + Vector2I.One).LengthSquared() >= 4 * safeRadius * safeRadius ||
+                    !TestMap.IsBuildable(_map[cell])) return false;
+            }
+            return true;
+        }
     }
 
     // Ten rows allow the same 2:6:2 formation for either army size.
@@ -145,17 +201,24 @@ public sealed partial class UnitWorld
             if (DoomAssault)
                 foreach (var site in _doomBuildings) site.NextRelease = site.Pending = 0;
             PendingSpawns = WaveSize;
-            Array.Fill(_pendingFronts, WaveSize / Fronts[WaveDirection].Length);
+            int frontCount = Fronts[WaveDirection].Length;
+            Array.Fill(_pendingFronts, PendingSpawns / frontCount);
+            for (int i = 0; i < PendingSpawns % frontCount; i++) _pendingFronts[i]++;
         }
         if (PendingSpawns == 0) return;
         var fronts = Fronts[WaveDirection];
         var plan = CurrentPlan;
+        int share = plan.Size / fronts.Length;
+        int extra = plan.Size % fronts.Length;
         for (int i = 0; i < fronts.Length; i++)
         {
             if (_pendingFronts[i] == 0) continue;
             int before = _pendingFronts[i];
             int batch = Survival ? Math.Min(50, before) : before;
-            SpawnFront(fronts[i], plan, plan.Size / fronts.Length, batch, ref _pendingFronts[i]);
+            // Give each front a consecutive slice of the wave's roster.
+            int quota = share + (i < extra ? 1 : 0);
+            int rosterStart = share * i + Math.Min(i, extra);
+            SpawnFront(fronts[i], plan, quota, rosterStart, batch, ref _pendingFronts[i]);
             if (before == _pendingFronts[i] || (!Survival && _pendingFronts[i] > 0)) AssaultBlocked = true;
         }
     }
@@ -168,7 +231,7 @@ public sealed partial class UnitWorld
         {
             if (!unit.IsZombie || unit.Assailant) continue;
             unit.Assailant = true;
-            // A random map has one HQ. Avoid scanning every building for each survivor.
+            // Single-player maps only need one destination for all survivors.
             unit.AssaultBaseId = SecondBaseId == 0 ? BaseId : unit.Definition.NeedsWidePath
                 ? NearestWideBase(unit.Position) : NearestBase((Vector2I)unit.Position);
             unit.Investigation = unit.InvestigatedPoint = null;
@@ -181,7 +244,7 @@ public sealed partial class UnitWorld
         }
     }
 
-    private void SpawnFront(Vector2I front, WavePlan plan, int quota, int batch, ref int count)
+    private void SpawnFront(Vector2I front, WavePlan plan, int quota, int rosterStart, int batch, ref int count)
     {
         var start = new Vector2I(64, 64) + front * 26;
         int rows = 32, width = 20;
@@ -212,7 +275,7 @@ public sealed partial class UnitWorld
             int offset = _map.RandomEconomy || Survival ? (column % 2 == 0 ? column / 2 : -(column + 1) / 2) : column - width / 2;
             var cell = start + front * depth + across * offset;
             if (!_map.IsWalkable(cell) || _index.Occupied(cell) || NearestBase(cell) == 0) continue;
-            int index = quota - count;
+            int index = rosterStart + quota - count;
             SpawnZombie((Vector2)cell + Vector2.One / 2, true, plan.TypeAt(index));
             TotalSpawned++;
             PendingSpawns--;

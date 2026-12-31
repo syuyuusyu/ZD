@@ -26,12 +26,70 @@ public partial class TuningTests : Node
             var game = Open();
             T Find<T>(string name) where T : Node => (T)game.FindChild(name, true, false);
             void Click(string name) => Find<Button>(name).EmitSignal(Button.SignalName.Pressed);
+            void ClickScreen(Vector2 point)
+            {
+                foreach (bool down in new[] { true, false })
+                    GetViewport().PushInput(new InputEventMouseButton
+                    {
+                        ButtonIndex = MouseButton.Left, Pressed = down, Position = point, GlobalPosition = point
+                    }, true);
+            }
             void Edit(string name, string value)
             {
                 var field = Find<LineEdit>(name);
                 field.Text = value;
                 field.EmitSignal(LineEdit.SignalName.TextChanged, value);
             }
+
+            await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+            bool captureRoom = OS.GetCmdlineUserArgs().Contains("--capture-room");
+            if (captureRoom || OS.GetCmdlineUserArgs().Contains("--capture-home"))
+            {
+                if (captureRoom)
+                {
+                    Click("Lan");
+                    var roomMenu = game.GetChildren().OfType<LanMenu>().Single();
+                    var address = roomMenu.FindChildren("*", "Label", true, false).OfType<Label>()
+                        .Single(label => label.Text.StartsWith("本机局域网 IPv4"));
+                    address.Text = "本机局域网 IPv4：192.168.1.12";
+                    await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+                }
+                await ToSignal(RenderingServer.Singleton, RenderingServer.SignalName.FramePostDraw);
+                using var shot = GetViewport().GetTexture().GetImage();
+                Check(shot.SavePng(captureRoom ? "res://.godot/room.png" : "res://.godot/home.png") == Error.Ok, "Menu capture failed");
+                GetTree().Quit();
+                return;
+            }
+            foreach (string name in new[] { "FormalGame", "BuildingEconomy", "BattleTrial", "LoadSave", "TestSettings", "QuitGame", "Lan" })
+                Check(Find<Button>(name).IsVisibleInTree(), $"Startup entry {name} is not visible");
+            foreach (string name in new[] { "Economy", "Developer", "Start", "Heavy", "BuildingTrial" })
+                Check(!Find<Button>(name).IsVisibleInTree(), $"Internal entry {name} is visible on startup");
+            void ClickCard(string name, float y)
+            {
+                var card = Find<Button>(name).GetGlobalRect();
+                ClickScreen(card.Position + card.Size * new Vector2(0.5f, y));
+            }
+            ClickCard("FormalGame", 0.3f);
+            Check(Find<Control>("RandomSetup").IsVisibleInTree(), "Card art intercepted a map click");
+            GetViewport().PushInput(new InputEventKey { Keycode = Key.Escape, Pressed = true });
+            Check(Find<Button>("FormalGame").IsVisibleInTree(), "Escape did not return to mode selection");
+            ClickCard("BattleTrial", 0.83f);
+            Check(Find<Control>("BattleSetup").IsVisibleInTree(), "Card description intercepted a battle click");
+            Click("BattleBack");
+            Click("QuitGame");
+            var exitMenu = (CanvasLayer)game.FindChild("ExitMenu", true, false);
+            Check(exitMenu.Visible, "Quit button did not open the exit menu");
+            Click("ExitResume");
+            Check(!exitMenu.Visible && Find<Button>("FormalGame").IsVisibleInTree(),
+                "Exit-menu resume did not return to startup");
+            Click("TestSettings");
+            Check(Find<Button>("Save").IsVisibleInTree() && !Find<Button>("FormalGame").IsVisibleInTree(),
+                "Test settings did not open from the startup page");
+            Click("SettingsBack");
+            Check(Find<Button>("FormalGame").IsVisibleInTree() && !Find<Button>("Save").IsVisibleInTree(),
+                "Test settings did not return to the startup page");
+            foreach (string name in new[] { "FormalGame", "BuildingEconomy", "BattleTrial", "LoadSave", "TestSettings", "QuitGame", "Lan" })
+                Check(Find<Button>(name).IsVisibleInTree(), $"Startup entry {name} disappeared after returning");
 
             Edit("MaxHealth", "");
             Click("Start");
@@ -199,12 +257,32 @@ public partial class TuningTests : Node
                     UnitRules.Default.For(UnitType.Soldier).MaxHealth, "Wrong formal starting stock or defenders");
             Check(formal.ZombieCount == formalLayout.WildZombies.Length + formalLayout.DoomTown.Streets.Length +
                 formalLayout.DoomTown.Outskirts.Length, "Formal game did not spawn the full map population");
+            var lanMenu = game.GetChildren().OfType<LanMenu>().Single();
+            var hud = game.GetNode<MapHud>("Overlay/Hud");
+            var tickBeforeLan = formal.Tick;
+            var viewportSize = game.GetViewportRect().Size;
+            var lanPoint = new Vector2(viewportSize.X / 2, 0) +
+                new Vector2(-412, 40) * MapHud.ScaleFor(viewportSize);
+            Check(hud.LanAvailable && hud.LanAt(lanPoint), "Formal match did not expose the top-bar LAN button");
+            ClickScreen(lanPoint);
+            Check(lanMenu.Opened && ReferenceEquals(game.World, formal),
+                "Clicking the formal-game top-bar LAN entry did not open LAN without replacing the match");
+            game._PhysicsProcess(0.05);
+            Check(formal.Tick == tickBeforeLan, "Formal match advanced while the LAN menu was open");
+            game._Input(new InputEventKey { Keycode = Key.Escape, Pressed = true });
+            Check(!lanMenu.Opened && ReferenceEquals(game.World, formal),
+                "Escape did not close LAN and restore the formal match");
+            game._PhysicsProcess(0.05);
+            Check(formal.Tick == tickBeforeLan + 1, "Formal match did not resume after closing LAN with Escape");
             game._Input(new InputEventKey { Keycode = Key.F2, Pressed = true });
+            Check(lanMenu.Opened, "F2 did not open LAN during formal play");
+            game._Input(new InputEventKey { Keycode = Key.F2, Pressed = true });
+            Check(!lanMenu.Opened && ReferenceEquals(game.World, formal), "F2 did not close LAN and restore the formal match");
+            game._PhysicsProcess(0.05);
             Check(!formal.DeveloperEnabled && !formal.FreeBuild && !formal.InstantProduction &&
                 !game.GetChildren().OfType<DeveloperPanel>().Any() &&
-                !game.GetChildren().OfType<LanMenu>().Any(m => m.Opened), "Formal game exposed developer or LAN controls with F2");
-            game._PhysicsProcess(0.05);
-            Check(formal.Tick == 1, "Formal game did not start at normal speed");
+                !lanMenu.Opened && formal.Tick == tickBeforeLan + 2,
+                "Formal match exposed developer tools or failed to resume after toggling LAN with F2");
             game.QueueFree();
             await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
 
@@ -218,13 +296,22 @@ public partial class TuningTests : Node
             Check(game.World.Tick == 0 && game.World.Rules.PowerGrid == new PowerGridRules(13, 7) &&
                 game.World.Units.Values.Single(u => u.Definition.Type == UnitType.Soldier).Health == 225,
                 "Camp startup ignored the edited roster or power grid");
+            var buildingLanEntry = game.FindChild("Lan", true, false) as Button;
+            Check(!game.GetNode<MapHud>("Overlay/Hud").LanAvailable,
+                "Building test exposed the top-bar LAN button");
+            game._Input(new InputEventKey { Keycode = Key.F2, Pressed = true });
+            Check((buildingLanEntry == null || !buildingLanEntry.IsVisibleInTree()) &&
+                !game.GetChildren().OfType<LanMenu>().Single().Opened,
+                "Building test exposed a LAN entry or F2 shortcut");
             game.QueueFree();
             await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
 
             game = Open();
             using var host = LanSession.Host(0, UnitRules.Default.WithPowerGrid(new(15, 11)), economy: true);
-            Click("Lan");
+            await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+            ClickScreen(Find<Button>("Lan").GetGlobalRect().GetCenter());
             var room = game.GetChildren().OfType<LanMenu>().Single();
+            Check(room.Opened && game.World == null, "Clicking LAN on the home page did not open the lobby");
             ((LineEdit)room.FindChild("LanPort", true, false)).Text = host.Port.ToString();
             room.FindChildren("*", "Button", true, false).OfType<Button>().Single(b => b.Text.Contains("加入"))
                 .EmitSignal(Button.SignalName.Pressed);

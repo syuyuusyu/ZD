@@ -14,6 +14,7 @@ public partial class GameSaveTests : Node
             TestFogTownAndPendingCommands();
             TestPausedConstruction();
             TestSavedPatrol();
+            TestPausedAttackUnitContinuation();
             TestDemolitionAndFinalWave();
             TestRejectsCorruptAndWrongModes();
             TestMainKeepsSeparateSaveFilesAndLoadsPaused();
@@ -175,6 +176,41 @@ public partial class GameSaveTests : Node
         Check(loaded.Units[scout.Id].Holding && loaded.Units[other.Id].Holding &&
               loaded.Buildings.Count == 2 && loaded.Economy(1) == balance,
             "Resuming lost the next order or repeated the build charge");
+    }
+
+    private static void TestPausedAttackUnitContinuation()
+    {
+        var world = NewGame(128, 731, out _);
+        var guard = world.Units.Values.First(u => u.CanControl(1));
+        var target = world.SpawnZombie(guard.Position + new Vector2(3, 0), type: UnitType.Chubby);
+        var continuation = new Vector2(76.5f, 82.5f);
+        var buildSite = (Vector2I)guard.Position;
+        world.Enqueue(new MoveCommand(1, 1, [guard.Id], target.Position, Kind: UnitOrderKind.AttackUnit,
+            TargetUnitId: target.Id));
+        world.Enqueue(new MoveCommand(1, 2, [guard.Id], continuation, Append: true));
+        world.Enqueue(new BuildCommand(1, 3, BuildAction.Place, BuildingKind.Wall, buildSite));
+        var orders = new UnitOrders(world, null, 1);
+        orders.SetPaused(true);
+        Check(guard.CurrentOrder == null && world.Buildings.Count == 2,
+            "Pause applied a combat order before saving its deferred sequence");
+
+        var restored = UnitWorld.LoadGameState(world.SaveGameState(), out _);
+        Check(restored.Units[guard.Id].CurrentOrder == null,
+            "Loading a paused save executed a deferred AttackUnit order");
+        world.Step();
+        restored.Step();
+        Check(restored.Units[guard.Id].Orders.TryPeek(out var active) &&
+            active.Kind == UnitOrderKind.AttackUnit && active.TargetUnitId == target.Id &&
+            restored.Units[guard.Id].Orders.Count == 2 &&
+            world.SaveGameState().AsSpan().SequenceEqual(restored.SaveGameState()),
+            "Saved paused AttackUnit and its appended order did not resume identically");
+        for (int i = 0; i < 12; i++)
+        {
+            world.Step();
+            restored.Step();
+        }
+        Check(world.SaveGameState().AsSpan().SequenceEqual(restored.SaveGameState()),
+            "AttackUnit continuation diverged after loading");
     }
 
     private static void TestDemolitionAndFinalWave()

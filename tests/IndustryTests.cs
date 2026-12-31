@@ -18,6 +18,7 @@ internal static class IndustryTests
         TestHousingUpgradeRefund();
         TestDefensiveUpgrades();
         TestPowerPlantReservationAndState();
+        TestTrapResearchAndPlacement();
         TestBankHousingRounding();
         TestOilFieldSpacing();
         TestOilDepositAndWarehouseBonus();
@@ -115,6 +116,80 @@ internal static class IndustryTests
         actualUnit == unit && cost.Gold == gold && cost.Iron == iron && cost.Food == food &&
         ticks == seconds * UnitWorld.TicksPerSecond && actualUpkeep == upkeep &&
         cost.Oil == oil && actualOilUpkeep == oilUpkeep;
+
+    private static void TestTrapResearchAndPlacement()
+    {
+        Check(EconomyRules.Building(BuildingKind.WoodenTrap) is
+                { Definition.IsTrap: true, Definition.TrapDamage: 8, Definition.TrapSlowPercent: 30 } &&
+            EconomyRules.Building(BuildingKind.IronTrap) is
+                { Definition.IsTrap: true, Definition.TrapDamage: 16, Definition.TrapSlowPercent: 50 } &&
+            BuildingDefinition.TrapInterval == 10,
+            "Wood and iron trap combat values differ from the rules");
+        Check(EconomyRules.Item(Product.WoodenTraps) is
+                { Facility: BuildingKind.Workshop, Cost: { Gold: 300, Wood: 10 }, Ticks: 50 * UnitWorld.TicksPerSecond, Unit: null } &&
+            EconomyRules.Item(Product.IronTraps) is
+                { Facility: BuildingKind.Foundry, Cost: { Gold: 800, Iron: 10 }, Ticks: 50 * UnitWorld.TicksPerSecond, Unit: null } &&
+            EconomyRules.Item(Product.IronTraps).Requires == Product.WoodenTraps &&
+            EconomyRules.Item(Product.IronTraps).AlsoRequires == Product.Foundries &&
+            EconomyRules.ResearchFlag(Product.WoodenTraps) == 1 << 24 &&
+            EconomyRules.ResearchFlag(Product.IronTraps) == 1 << 25 &&
+            EconomyRules.ProductsFor(BuildingKind.Workshop)[^1] == Product.WoodenTraps &&
+            EconomyRules.ProductsFor(BuildingKind.Foundry)[^1] == Product.IronTraps,
+            "Trap research cost, time, technology bits or menu order changed");
+
+        var world = BuildingTestMap.CreateEconomy(EconomyMatch.WideGrid, out var map);
+        world.SetFreeBuild(true);
+        world.FillDeveloperStock();
+        world.IndustryTestSetTech(1, Product.StoneWorkshops);
+        world.IndustryTestSetTech(1, Product.Foundries);
+        var workshop = BuildComplete(world, BuildingKind.Workshop, FindPlaceable(world, BuildingKind.Workshop));
+        var foundry = BuildComplete(world, BuildingKind.Foundry, FindPlaceable(world, BuildingKind.Foundry));
+        world.SetFreeBuild(false);
+        var woodOrigin = new Vector2I(68, 46);
+        var ironOrigin = woodOrigin + Vector2I.Right;
+        Check(world.CheckPlacement(1, BuildingKind.WoodenTrap, woodOrigin) == CommandResult.Locked &&
+            world.CheckPlacement(1, BuildingKind.IronTrap, ironOrigin) == CommandResult.Locked,
+            "Trap placement was allowed before research");
+        Check(world.CheckProduction(1, foundry.Id, ProductionAction.Queue, Product.IronTraps) == CommandResult.Locked,
+            "Foundries technology alone unlocked iron traps without Wooden Traps research");
+
+        var woodResearch = EconomyRules.Item(Product.WoodenTraps);
+        Check(world.CheckProduction(1, workshop.Id, ProductionAction.Queue, Product.WoodenTraps) == CommandResult.Success,
+            "Wooden trap research did not unlock in the Workshop");
+        world.Enqueue(new ProductionCommand(1, ++_sequence, workshop.Id, ProductionAction.Queue, Product.WoodenTraps));
+        world.Step();
+        workshop.WorkTicks = woodResearch.Ticks - 1;
+        world.Step();
+        Check(world.Economy(1).Unlocked(Product.WoodenTraps) &&
+            world.CheckProduction(1, foundry.Id, ProductionAction.Queue, Product.IronTraps) == CommandResult.Success,
+            "Completing wooden trap research did not unlock iron trap research");
+        world.Enqueue(new ProductionCommand(1, ++_sequence, foundry.Id, ProductionAction.Queue, Product.IronTraps));
+        world.Step();
+        foundry.WorkTicks = EconomyRules.Item(Product.IronTraps).Ticks - 1;
+        world.Step();
+        Check(world.Economy(1).Unlocked(Product.IronTraps), "Iron trap research did not complete");
+
+        int version = map.Version, terrainVersion = map.TerrainVersion;
+        var woodTrap = BuildComplete(world, BuildingKind.WoodenTrap, woodOrigin);
+        Check(world.CheckPlacement(1, BuildingKind.IronTrap, woodOrigin) == CommandResult.Occupied &&
+            world.CheckPlacement(1, BuildingKind.IronTrap, ironOrigin) == CommandResult.Success,
+            "Traps must allow adjacent construction but reserve their own cell");
+        var ironTrap = BuildComplete(world, BuildingKind.IronTrap, ironOrigin);
+        Check(woodTrap.Complete && ironTrap.Complete && map.IsWalkable(woodOrigin) &&
+            map.IsWalkable(woodOrigin, friendly: true) && map.IsWalkable(ironOrigin) &&
+            map.IsWalkable(ironOrigin, friendly: true) && map.Version == version &&
+            map.TerrainVersion == terrainVersion && woodTrap.Powered && ironTrap.Powered,
+            "Trap construction changed navigation versions, lost power or blocked passage");
+        int mask = world.Economy(1).TechMask;
+        Check(EconomyRules.ValidResearch(mask) &&
+            !EconomyRules.ValidResearch(mask & ~EconomyRules.ResearchFlag(Product.WoodenTraps)) &&
+            !EconomyRules.ValidResearch(mask & ~EconomyRules.ResearchFlag(Product.Foundries)),
+            "Snapshot accepted iron trap research without both prerequisites");
+        var loaded = UnitWorld.LoadDeveloperState(world.SaveDeveloperState(), out var restored, buildingTrial: true);
+        Check(loaded.Economy(1).TechMask == mask && restored.TrapAt(woodOrigin) == woodTrap.Id &&
+            restored.TrapAt(ironOrigin) == ironTrap.Id && restored.IsWalkable(ironOrigin),
+            "Trap research, occupancy or passage changed on load");
+    }
 
     private static void TestBankHousingRounding()
     {

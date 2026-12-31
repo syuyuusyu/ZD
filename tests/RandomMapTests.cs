@@ -15,8 +15,13 @@ public partial class RandomMapTests : Node
     {
         try
         {
-            if (OS.GetCmdlineUserArgs().Contains("--capture")) await Capture();
-            else CheckGenerator();
+            var args = OS.GetCmdlineUserArgs();
+            if (args.Contains("--capture")) await Capture();
+            else
+            {
+                if (!args.Contains("--coop")) CheckGenerator();
+                CheckCooperativeLayouts();
+            }
             GD.Print("ZD_RANDOM_MAP_OK");
             GetTree().Quit();
         }
@@ -319,6 +324,7 @@ public partial class RandomMapTests : Node
         // Dedicated DoomTownTests exercises resident activation during the final wave.
         var waveLayout = new MapLayout(layout.Seed, layout.CopyCells(), layout.Sites,
             buildMargin: layout.BuildMargin);
+        CheckCooperativeOpening(waveLayout);
         var waveWorld = new UnitWorld(new TestMap(waveLayout));
         waveWorld.StartEconomy(difficulty: HordeDifficulty.Trial);
         foreach (int count in new[] { 50, 100, 200, 500, 1000 })
@@ -335,6 +341,110 @@ public partial class RandomMapTests : Node
         }
         Check(waveWorld.Phase == DefensePhase.Victory && waveWorld.TotalSpawned == 1850,
             "Incomplete five waves on the town-free regression layout");
+    }
+
+    private static void CheckCooperativeLayouts()
+    {
+        int cases = 0;
+        foreach (int side in new[] { 128, 129, 159, 160, 200, 239, 240, 300 })
+        foreach (int seed in new[] { 0, 1, -1, 731, int.MinValue, int.MaxValue })
+        foreach (var mode in new[] { CoopLayout.Shared, CoopLayout.Separate })
+        {
+            string context = $"side={side} seed={seed} layout={mode}";
+            var layout = RandomMapGenerator.GenerateCooperative(seed, side, mode);
+            var first = layout.FirstCenter;
+            var second = layout.SecondCenter;
+            var midpoint = (first + second) / 2;
+            float distance = first.DistanceTo(second);
+            Check(layout.Layout == mode && (mode == CoopLayout.Shared
+                ? distance is >= 12 and <= 26 : distance >= side / 2), $"Base separation {distance} for {context}");
+            bool Safe(Vector2I cell) => ((cell - first) * 2 + Vector2I.One).LengthSquared() < 4 * 26 * 26 ||
+                ((cell - second) * 2 + Vector2I.One).LengthSquared() < 4 * 26 * 26;
+            Check(!layout.WildZombies.Any(z => Safe(z.Cell)) && !layout.DoomTown.Outskirts.Any(Safe) &&
+                !layout.DoomTown.Streets.Any(Safe), $"Infected camp on {context}");
+            if (mode == CoopLayout.Separate)
+                Check(layout.WildZombies.Any(z => z.InStandard && z.Cell.DistanceSquaredTo(midpoint) < 16 * 16),
+                    $"No wild zombies between camps on {context}");
+            if (seed == 731)
+            {
+                var repeat = RandomMapGenerator.GenerateCooperative(seed, side, mode);
+                Check(repeat.FirstCenter == first && repeat.SecondCenter == second &&
+                    repeat.WildZombies.SequenceEqual(layout.WildZombies) &&
+                    repeat.DoomTown.Lots.SequenceEqual(layout.DoomTown.Lots) &&
+                    repeat.CopyCells().Cast<Terrain>().SequenceEqual(layout.CopyCells().Cast<Terrain>()),
+                    $"Unstable cooperative generation on {context}");
+            }
+            CheckCooperativeOpening(layout);
+            if (side == RandomMapGenerator.DefaultSide && seed == 731)
+            {
+                var map = new TestMap(layout);
+                var maximum = new UnitWorld(map);
+                maximum.StartEconomy(cooperative: true, difficulty: HordeDifficulty.Maximum);
+                CheckLeaperDistribution(layout, maximum, side, $"{context} maximum");
+            }
+            cases++;
+        }
+        GD.Print($"ZD_COOP_MAPS_OK cases={cases}");
+    }
+
+    private static void CheckCooperativeOpening(MapLayout layout)
+    {
+        var map = new TestMap(layout);
+        var world = new UnitWorld(map);
+        world.StartEconomy(cooperative: true, difficulty: HordeDifficulty.Standard);
+        var grid = new GridNavigation(map);
+        int outside = grid.Region(Vector2I.Zero);
+        var occupied = new HashSet<Vector2I>();
+        foreach (int player in new[] { 1, 2 })
+        {
+            var hq = world.Buildings[player == 1 ? world.BaseId : world.SecondBaseId];
+            Check(hq.OwnerId == player && map.BuildingAt(hq.Origin) == hq.Id, "Overlapping cooperative bases");
+            if (layout.Layout.HasValue)
+            {
+                Check((Vector2I)hq.Center == (player == 1 ? layout.FirstCenter : layout.SecondCenter),
+                    "Headquarters was not placed at the generated opening");
+                CheckCampResources(world, map, hq);
+            }
+            foreach (var guard in world.Units.Values.Where(u => u.CanControl(player)))
+            {
+                var cell = (Vector2I)guard.Position;
+                Check(occupied.Add(cell) && grid.Region(cell) == outside && outside != 0,
+                    $"Blocked P{player} opening at {cell}, seed={layout.Seed} extent={map.Extent}");
+            }
+        }
+        Check(occupied.Count == 10, "Missing starting guards on a cooperative random map");
+        if (layout.Layout.HasValue)
+            CheckLeaperDistribution(layout, world, map.BuildArea.Size.X,
+                $"side={map.BuildArea.Size.X} seed={layout.Seed} layout={layout.Layout} standard");
+        if (layout.Layout.HasValue)
+        {
+            var path = grid.FindPath(layout.FirstCenter + Vector2I.Down * 2, layout.SecondCenter + Vector2I.Down * 2);
+            Check(path != null && path.All(map.BuildArea.HasPoint),
+                $"Support route left the playable area, {layout.Layout} seed={layout.Seed} extent={map.Extent}");
+        }
+    }
+
+    private static void CheckCampResources(UnitWorld world, TestMap map, Building hq)
+    {
+        var grid = world.Rules.PowerGrid;
+        var center = (Vector2I)hq.Center;
+        bool wood = false, ore = false, water = false, farm = false;
+        for (int y = -grid.HeadquartersRadius; y < grid.HeadquartersRadius; y++)
+        for (int x = -grid.HeadquartersRadius; x < grid.HeadquartersRadius; x++)
+        {
+            var p = center + new Vector2I(x, y);
+            if (!grid.Covers(BuildingKind.Headquarters, hq.Origin, p, map.Extent) || !map.IsWalkable(p)) continue;
+            bool CanCollect(BuildingKind kind) => world.CheckPlacement(hq.OwnerId, kind, p) is
+                CommandResult.Success or CommandResult.InsufficientResources or CommandResult.Locked;
+            if (!water && CanCollect(BuildingKind.Fisher)) water = true;
+            if (!wood && CanCollect(BuildingKind.Sawmill) && world.HarvestAt(BuildingKind.Sawmill, p).Wood > 0) wood = true;
+            if (!ore && CanCollect(BuildingKind.Quarry) &&
+                world.HarvestAt(BuildingKind.Quarry, p) is { Stone: > 0, Iron: > 0 }) ore = true;
+            if (!farm && CanCollect(BuildingKind.Farm) && world.HarvestAt(BuildingKind.Farm, p).Food >= 64) farm = true;
+            if (wood && ore && water && farm) return;
+        }
+        throw new Exception($"P{hq.OwnerId} side={map.BuildArea.Size.X} seed={map.BattleLayout.Seed} " +
+            $"layout={map.BattleLayout.Layout} wood={wood} ore={ore} water={water} farm={farm}");
     }
 
     private static void CheckWildZombies(MapLayout layout, UnitWorld world, TestMap map, Rect2I area,
@@ -386,7 +496,9 @@ public partial class RandomMapTests : Node
                 UnitType.Chubby or UnitType.Vaulter or UnitType.Spitter => 2,
                 _ => 3
             };
-            Check(tier <= zone, $"Seed {seed}: {unit.Definition.Type} in zone {zone}");
+            Check(tier <= zone || unit.Definition.Type == UnitType.Vaulter &&
+                LeaperBand(world, cell, side) > 0,
+                $"Seed {seed}: {unit.Definition.Type} in zone {zone}");
             special |= tier == 2;
             counts[zone]++;
             int neighbors = 0;
@@ -401,15 +513,24 @@ public partial class RandomMapTests : Node
         // The town replaces only those maximum-tier wild spawns that would
         // occupy the same cell. Verify density against the original quotas.
         var original = RandomMapGenerator.PlaceWildZombies(seed, area, layout.CopyCells(), reached, town);
-        Check(layout.WildZombies.SequenceEqual(original.Where(s => !outskirts.Contains(s.Cell))),
-            $"Seed {seed}: town perimeter displaced unrelated wild spawns");
+        var unoccupiedOriginal = original.Where(s => !outskirts.Contains(s.Cell)).ToDictionary(s => s.Cell);
+        Check(layout.WildZombies.Length == unoccupiedOriginal.Count && layout.WildZombies.All(spawn =>
+            unoccupiedOriginal.TryGetValue(spawn.Cell, out var before) && before.InStandard == spawn.InStandard &&
+            (before.Type == spawn.Type || spawn.Type == UnitType.Vaulter &&
+                before.Type is UnitType.Walker or UnitType.Runner)),
+            $"Seed {seed}: leaper substitution changed wild spawn positions, tier flags or unrelated types");
         foreach (var spawn in original)
             if (outskirts.Contains(spawn.Cell)) counts[Zone(spawn.Cell)]++;
         Check(single && cluster && special, $"Seed {seed}: missing singles, dense packs or outer specialists");
         int[] percent = [16, 64, 94];
         int[] standardPercent = [1, 3, 6];
-        var standard = new UnitWorld(new TestMap(layout));
+        var standardMap = new TestMap(layout);
+        var standard = new UnitWorld(standardMap);
         standard.StartEconomy(difficulty: HordeDifficulty.Standard);
+        CheckLeaperDistribution(layout, world, side,
+            $"seed={seed} side={side} maximum", print: seed == 731 && side == RandomMapGenerator.DefaultSide);
+        CheckLeaperDistribution(layout, standard, side,
+            $"seed={seed} side={side} standard");
         var sparse = standard.Units.Values.Where(u => u.IsZombie && !town.HasPoint((Vector2I)u.Position))
             .ToDictionary(u => (Vector2I)u.Position);
         Check(sparse.All(pair => wild.TryGetValue(pair.Key, out var full) &&
@@ -428,6 +549,59 @@ public partial class RandomMapTests : Node
         if (side == 300)
             Check(wild.Count is >= 40000 and <= 50000,
                 $"Seed {seed}: 300x300 maximum opening has {wild.Count} wild zombies, expected about 45,000");
+    }
+
+    private static int LeaperBand(UnitWorld world, Vector2I cell, int side)
+    {
+        var point = (Vector2)cell + Vector2.One * 0.5f;
+        var first = world.Buildings[world.BaseId].Center;
+        float distanceSquared = point.DistanceSquaredTo(first);
+        if (world.SecondBaseId != 0)
+        {
+            float secondDistance = point.DistanceSquaredTo(world.Buildings[world.SecondBaseId].Center);
+            if (secondDistance < distanceSquared) distanceSquared = secondDistance;
+        }
+        if (distanceSquared <= 50 * 50) return 0;
+        int middleLimit = side * 2 / 5;
+        return distanceSquared < middleLimit * middleLimit ? 1 : 2;
+    }
+
+    private static void CheckLeaperDistribution(MapLayout layout, UnitWorld world,
+        int side, string context, bool print = false)
+    {
+        var town = layout.DoomTown.Area;
+        var outskirts = layout.DoomTown.Outskirts.ToHashSet();
+        bool standard = world.Difficulty == HordeDifficulty.Standard;
+        var denominators = new int[3];
+        var layoutCounts = new int[3];
+        foreach (var spawn in layout.WildZombies)
+        {
+            if (standard && !spawn.InStandard) continue;
+            int band = LeaperBand(world, spawn.Cell, side);
+            denominators[band]++;
+            if (spawn.Type == UnitType.Vaulter) layoutCounts[band]++;
+        }
+        var actual = new int[3];
+        foreach (var unit in world.Units.Values.Where(u => u.IsZombie &&
+            !town.HasPoint((Vector2I)u.Position) && !outskirts.Contains((Vector2I)u.Position)))
+        {
+            if (unit.Definition.Type != UnitType.Vaulter) continue;
+            int band = LeaperBand(world, (Vector2I)unit.Position, side);
+            actual[band]++;
+            Check(!unit.Assailant && unit.AssaultBaseId == 0, $"{context}: a wild vaulter was assigned to assault");
+        }
+
+        int[] percents = [0, 2, 15];
+        var expected = denominators.Select((count, band) => (count * percents[band] + 50) / 100).ToArray();
+        Check(actual.SequenceEqual(expected),
+            $"{context}: wild vaulters near/middle/outer={string.Join(",", actual)}, expected {string.Join(",", expected)} " +
+            $"from wild population {string.Join(",", denominators)}");
+
+        Check(layoutCounts.SequenceEqual(expected),
+            $"{context}: layout vaulters differ from spawned units, got {string.Join(",", layoutCounts)}");
+        if (print)
+            GD.Print($"ZD_WILD_VAULTERS seed={layout.Seed} side={side} population={string.Join(",", denominators)} " +
+                $"near/middle/outer={string.Join(",", actual)}");
     }
 
     private static void CheckAllResourcesReachable(UnitWorld world, TestMap map, Rect2I area,

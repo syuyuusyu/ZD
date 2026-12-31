@@ -6,6 +6,7 @@ public partial class Main
     private readonly HashSet<int> _selectedBuildings = new();
     private readonly List<int> _removableBuildings = new();
     private readonly List<int> _upgradeBuildings = new();
+    private readonly List<Building> _rallyBuildings = new();
     private readonly List<(UnitType? Unit, BuildingKind? Building)> _selectionTypes = new();
     private readonly HashSet<UnitType> _unitTypes = new();
     private readonly HashSet<BuildingKind> _buildingKinds = new();
@@ -36,15 +37,32 @@ public partial class Main
         // A building under the press can still be the starting point of a drag.
         bool inspectingAlly = World.Buildings.TryGetValue(_selectedBuilding, out var selected) && selected.OwnerId != PlayerId;
         bool append = button.ShiftPressed && Orders.InspectedEnemy == null && !inspectingAlly;
+        // Only double-click presses and matching releases reach this point.
+        if (button.Pressed) Orders.PrimeHit(button.Position);
         if (!button.Pressed && Orders.BoxTo(button.Position) is Rect2 box)
             SelectBox(box, append);
         else if (button.ButtonIndex == MouseButton.Right)
             SetMode(CommandMode.Normal); // A click closes the menu without dispatching an order.
+        else if (_mode == CommandMode.Normal && Orders.PressedUnit is { IsZombie: true })
+        {
+            Orders.Handle(button);
+            if (Orders.InspectedEnemy != null)
+            {
+                _selectedBuildings.Clear();
+                RefreshSelection(reset: true);
+            }
+        }
+        else if (_mode == CommandMode.Normal && !button.Pressed && Orders.Selected.Count > 0 &&
+            Orders.PressedUnit == null && _buildings.DoomAt(button.Position) is { } doom)
+        {
+            Orders.CancelDrag();
+            Orders.MoveTo(doom.Center, button.ShiftPressed, UnitOrderKind.AttackMove);
+        }
         else if (ClickedSite(button.Pressed ? button.Position : Orders.DragStart.Value) is { } site)
             SelectBuilding(site, button.Pressed && button.DoubleClick, append);
         else
         {
-            Orders.Handle(button);
+            Orders.Handle(button, allowAttack: _mode == CommandMode.Normal);
             if (!append || Orders.InspectedEnemy != null) _selectedBuildings.Clear();
             RefreshSelection(reset: true);
         }
@@ -95,7 +113,7 @@ public partial class Main
         {
             if (site.OwnerId != PlayerId || !InSelection(site, canvas, box)) continue;
             var def = site.Definition;
-            if (def.IsWall || def.IsGate || def.IsWatchtower ||
+            if (def.IsWall || def.IsGate || def.IsWatchtower || def.IsTrap ||
                 def.Kind is BuildingKind.Tower or BuildingKind.LookoutTower or BuildingKind.RadarTower)
             {
                 _selectedBuildings.Add(site.Id);
@@ -127,7 +145,10 @@ public partial class Main
             else _selectedBuildings.Remove(id);
         }
         if (reset || previousCount != _selectedBuildings.Count)
+        {
             _buildings.SetGroupSelection(_selectedBuildings.Count > 0 ? _selectedBuildings : null);
+            _hud.QueueRedraw();
+        }
 
         _selectionTypes.Clear();
         foreach (var type in MapHud.UnitRank)
@@ -151,6 +172,7 @@ public partial class Main
         _activeBuildingCount = 0;
         _removableBuildings.Clear();
         _upgradeBuildings.Clear();
+        _rallyBuildings.Clear();
         int lastId = 0;
         if (ActiveBuildingKind is BuildingKind kind)
         {
@@ -162,6 +184,8 @@ public partial class Main
                 lastId = id;
                 _activeBuildingCount++;
                 if (upgrade) _upgradeBuildings.Add(id);
+                if (site.Definition.SupportsRally && site.OwnerId == PlayerId && site.Complete && !site.Infected)
+                    _rallyBuildings.Add(site);
                 var action = site.Complete ? BuildAction.Demolish : BuildAction.Cancel;
                 if (World.CheckManagement(PlayerId, site, action) == CommandResult.Success)
                     _removableBuildings.Add(id);
@@ -182,6 +206,16 @@ public partial class Main
         }
         else _upgradeBuildings.Clear();
         _hud.UpdateBuildingUpgrades(source, _upgradeBuildings.Count, total, reason);
+    }
+
+    private void SetRallyPoint(Vector2 screen)
+    {
+        Orders.CancelDrag();
+        var point = GetCanvasTransform().AffineInverse() * screen;
+        if (_rallyBuildings.Count == 0 || _camera.Projection.Pick(point) is not Vector2I cell) return;
+        Vector2? target = _rallyBuildings.Contains(BuildingUnder(cell)) ? null : _camera.Projection.ToLogical(point);
+        _rallyBuildings.Sort(static (a, b) => a.Id.CompareTo(b.Id));
+        foreach (var site in _rallyBuildings) Orders.Rally(site.Id, target);
     }
 
     private void RepairSelectedBuilding()

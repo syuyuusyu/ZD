@@ -14,6 +14,7 @@ public partial class UnitAnimationTests : Node
             VerifyAtlas();
             VerifyDirections();
             VerifyFrames();
+            VerifyVaultArc();
             VerifyCrowdDeaths();
             if (DisplayServer.GetName() != "headless") await VerifyRendering();
             GD.Print($"ZD_UNIT_ANIMATION_OK mode={DisplayServer.GetName()} rows=23");
@@ -23,6 +24,35 @@ public partial class UnitAnimationTests : Node
         {
             GD.PrintErr("ZD_UNIT_ANIMATION_FAILED: ", error);
             GetTree().Quit(1);
+        }
+    }
+
+    private static void VerifyVaultArc()
+    {
+        var start = new Vector2(30.5f, 10.5f);
+        foreach (int layers in new[] { 1, 2 })
+        foreach (bool isometric in new[] { false, true })
+        {
+            var projection = new MapProjection(isometric);
+            var world = new UnitWorld(new TestMap());
+            for (int i = 0; i < layers; i++)
+                world.Enqueue(new BuildCommand(1, i + 1, BuildAction.Place, BuildingKind.Wall, new(31 + i, 10)));
+            var zombie = world.SpawnZombie(start, type: UnitType.Vaulter);
+            var end = start + Vector2.Right * (layers + 1);
+            world.Step();
+            Check(zombie.State == ZombieState.Vaulting, "Expected a vault over a clear wall");
+            for (int tick = 0; tick < UnitWorld.VaultTicks; tick++)
+            {
+                Check(zombie.Position == start, "Animation moved the simulated unit");
+                float t = Mathf.Max(0, tick - 0.5f) / (UnitWorld.VaultTicks - 1);
+                Check(UnitView.DisplayFeet(world, zombie, projection, 0.5f)
+                    .IsEqualApprox(projection.ToWorld(start.Lerp(end, t))), "Missing airborne horizontal motion");
+                if (tick == 2)
+                    Check(UnitView.VaultLift(zombie, world.Tick, 1f) > 30f, "Vault never cleared the wall");
+                world.Step();
+            }
+            Check(zombie.Position == end && UnitView.DisplayFeet(world, zombie, projection, 0f)
+                .IsEqualApprox(projection.ToWorld(end)), "Landing replayed the crossing");
         }
     }
 

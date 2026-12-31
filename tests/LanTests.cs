@@ -20,8 +20,17 @@ public partial class LanTests : Node
     {
         try
         {
+            if (OS.GetCmdlineUserArgs().Contains("--random-room"))
+            {
+                await Menu();
+                GD.Print("ZD_RANDOM_ROOM_OK");
+                GetTree().Quit();
+                return;
+            }
             Synchronization();
+            RallyOrders();
             PatrolOrders();
+            AttackUnitOrders();
             SharedFog();
             CustomRules();
             AbilitySnapshots();
@@ -54,6 +63,50 @@ public partial class LanTests : Node
     private static void Check(bool condition, string reason)
     {
         if (!condition) throw new Exception(reason);
+    }
+
+    private static void RallyOrders()
+    {
+        using var host = LanSession.Host(0, EconomyMatch.WideGrid, economy: true, difficulty: HordeDifficulty.Trial);
+        using var guest = LanSession.Join("127.0.0.1", host.Port);
+        Sync(host, guest);
+        var world = host.World;
+        while (world.Tick < 12 * EconomyRules.Period)
+        {
+            EconomyMatch.Issue(world, 1, world.Submit);
+            EconomyMatch.Issue(world, 2, world.Submit);
+            world.Step();
+        }
+        host.StepHost();
+        Sync(host, guest);
+        var barracks = guest.World.Buildings.Values.Single(b => b.OwnerId == 2 && b.Definition.SupportsRally);
+        var target = new Vector2(42.25f, 37.75f);
+        var results = new List<CommandResult>();
+        guest.Confirmed += (_, command, result) =>
+        {
+            Check(command.PlayerId == 2, "Rally order ignored connection identity");
+            results.Add(result);
+        };
+        void Step(int sequence)
+        {
+            Until(() => host.RemoteSequence == sequence, host.Pump);
+            host.StepHost();
+            Sync(host, guest);
+        }
+        guest.Submit(new RallyCommand(1, 2000, barracks.Id, target));
+        Step(2000);
+        Check(results.Single() == CommandResult.Success && barracks.RallyPoint == target, "Guest rally not applied");
+        guest.Submit(new RallyCommand(2, 2001, world.BaseId, target));
+        guest.Submit(new RallyCommand(2, 2002, world.SecondBaseId, target));
+        guest.Submit(new RallyCommand(2, 2003, barracks.Id, new Vector2(float.NaN, 0)));
+        guest.Submit(new RallyCommand(2, 2004, barracks.Id, new Vector2(TestMap.Size, 0)));
+        Step(2004);
+        Check(results.Skip(1).SequenceEqual([CommandResult.Forbidden, CommandResult.Invalid,
+            CommandResult.Outside, CommandResult.Outside]) && barracks.RallyPoint == target,
+            "Invalid orders changed a rally point or returned the wrong result");
+        guest.Submit(new RallyCommand(2, 2005, barracks.Id, null));
+        Step(2005);
+        Check(results.Last() == CommandResult.Success && barracks.RallyPoint == null, "Stale rally on guest after clearing");
     }
 
     private static void Until(Func<bool> done, Action pump)
@@ -109,6 +162,35 @@ public partial class LanTests : Node
             else if (returned && remote.Destination == target) return;
         }
         throw new Exception("LAN patrol did not start its next lap");
+    }
+
+    private static void AttackUnitOrders()
+    {
+        using var host = LanSession.Host(0);
+        var guard = host.World.Spawn(2, new Vector2(10.5f, 10.5f), UnitType.Sniper);
+        host.World.SpawnZombie(new Vector2(13.5f, 10.5f));
+        var target = host.World.SpawnZombie(new Vector2(16.5f, 10.5f), type: UnitType.Chubby);
+        using var guest = LanSession.Join("127.0.0.1", host.Port);
+        Sync(host, guest);
+        guest.Submit(new MoveCommand(2, 1, [guard.Id], target.Position,
+            Kind: UnitOrderKind.AttackUnit, TargetUnitId: target.Id));
+        Until(() => host.RemoteSequence == 1, host.Pump);
+        host.StepHost();
+        Sync(host, guest);
+        Check(host.World.Units[guard.Id].Orders.TryPeek(out var hostOrder) &&
+            guest.World.Units[guard.Id].Orders.TryPeek(out var guestOrder) &&
+            hostOrder.Kind == UnitOrderKind.AttackUnit && guestOrder.Kind == UnitOrderKind.AttackUnit &&
+            hostOrder.TargetUnitId == target.Id && guestOrder.TargetUnitId == target.Id,
+            "LAN snapshot lost the guest's selected AttackUnit target");
+
+        bool hitSelected = host.World.Events.Any(e => e.Kind == CombatEventKind.Shot &&
+            e.SourceId == guard.Id && e.TargetId == target.Id);
+        Check(hitSelected, "Host did not fire at the guest-selected zombie");
+        host.World.Destroy(target.Id);
+        host.StepHost();
+        Sync(host, guest);
+        Check(guard.CurrentOrder == null && guest.World.Units[guard.Id].CurrentOrder == null,
+            "Host or guest retained an attack after the target died");
     }
 
     private static void SharedFog()
@@ -628,7 +710,14 @@ public partial class LanTests : Node
         var paid = guest.World.Economy(2);
         Check(remote.Health == 600 && paid.Gold == stock.Gold - 13 && paid.Wood == stock.Wood - 3,
             "Remote repair did not charge the exact damaged fraction at the deadline");
-        Submit(new BuildCommand(2, 5, BuildAction.Demolish, BuildingId: tower.Id));
+        tower.Health -= 1;
+        var other = host.World.Buildings[host.World.BaseId];
+        other.Health -= 1;
+        Submit(new BuildCommand(2, 5, BuildAction.RepairAll));
+        Check(remote.Health == 600 && tower.Health == 600 && guest.World.Buildings[other.Id].Health == other.Health &&
+            other.Health == other.Definition.MaxHealth - 1 && guest.World.Economy(2).Gold == paid.Gold - 1 &&
+            guest.World.Economy(2).Wood == paid.Wood - 1, "Guest global repair crossed ownership or charged incorrectly");
+        Submit(new BuildCommand(2, 6, BuildAction.Demolish, BuildingId: tower.Id));
         Check(copy.GarrisonId == 0 && !copy.Garrisoned && copy.Health > 0, "Stale occupant after demolition");
     }
 
@@ -808,12 +897,21 @@ public partial class LanTests : Node
             host.Submit(new ReadyCommand(1, wave, wave));
             guest.Submit(new ReadyCommand(2, wave, wave));
             Until(() => host.RemoteSequence == wave, host.Pump);
+            int direction = wave == 10 ? 5 : wave is 1 or 4 or 5 or 8 ? 4 : 6;
+            Check(peer.WaveDirection == direction && world.WaveDirection == direction,
+                $"Wrong scheduled fronts for wave {wave}");
             do
             {
                 host.StepHost();
                 Sync(host, guest);
                 Check(peer.Wave == wave && peer.Phase == DefensePhase.Fighting && peer.ReadyMask == 0 &&
-                    peer.WaveSize == world.WaveSize, "Guest diverged during the survival wave");
+                    peer.WaveSize == world.WaveSize && peer.WaveDirection == direction &&
+                    peer.PendingSpawns == world.PendingSpawns && peer.TotalSpawned == world.TotalSpawned,
+                    "Guest diverged during the survival wave or its front direction");
+                if (wave == 1)
+                    Check(peer.Units.Values.Count(u => u.Assailant && u.Position.Y < 8) == 13 &&
+                        peer.Units.Values.Count(u => u.Assailant && u.Position.Y >= 120) == 12,
+                        "Guest missed the 13 north / 12 south opening split");
                 if (world.Units.ContainsKey(walker.Id))
                 {
                     var remote = peer.Units[walker.Id];
@@ -869,6 +967,30 @@ public partial class LanTests : Node
         Check(peer.Economy(1).Wood == stock.Wood && peer.Economy(1).Gold == stock.Gold &&
             peer.Economy(1).Capacity == 50 && peer.Economy(2).Food == food &&
             peer.Economy(1) == world.Economy(1), "Warehouse demolition lost stock or left a stale guest bonus");
+
+        // Traps change construction occupancy but do not invalidate paths. Both peers must still see the change.
+        var workshop = world.Buildings.Values.Single(b => b.Definition.Kind == BuildingKind.Workshop);
+        host.Submit(new ProductionCommand(1, 5002, workshop.Id, ProductionAction.Queue, Product.WoodenTraps));
+        NextFrame(EconomyRules.Item(Product.WoodenTraps).Ticks);
+        Check(peer.Economy(1).Unlocked(Product.WoodenTraps) && !peer.Economy(2).Unlocked(Product.WoodenTraps),
+            "Trap research did not stay with the researching player");
+        var cell = new Vector2I(20, 20);
+        int version = guest.Map.Version;
+        host.Submit(new BuildCommand(1, 5003, BuildAction.Place, BuildingKind.WoodenTrap, cell));
+        NextFrame(EconomyRules.Building(BuildingKind.WoodenTrap).Definition.BuildTicks);
+        int trapId = guest.Map.BuildingAt(cell);
+        Check(trapId != 0 && peer.Buildings[trapId].Complete && guest.Map.TrapAt(cell) == trapId &&
+            guest.Map.IsWalkable(cell) && guest.Map.Version == version, "Guest trap occupancy was not restored");
+        var walker = world.SpawnZombie((Vector2)cell + Vector2.One / 2);
+        walker.NextWanderTick = int.MaxValue;
+        NextFrame(BuildingDefinition.TrapInterval - world.Tick % BuildingDefinition.TrapInterval);
+        Check(peer.Buildings[trapId].Health == peer.Buildings[trapId].Definition.MaxHealth - 1 &&
+            peer.Units[walker.Id].HealthHundredths == walker.HealthHundredths,
+            "Guest missed a trap activation");
+        host.Submit(new BuildCommand(1, 5004, BuildAction.Demolish, BuildingId: trapId));
+        NextFrame(1);
+        Check(!guest.Map.HasTraps && guest.Map.BuildingAt(cell) == 0 && guest.Map.Version == version,
+            "Demolishing the last trap left stale occupancy on the guest");
     }
 
     private static void MarketSnapshots()
@@ -1067,59 +1189,297 @@ public partial class LanTests : Node
         Check(guest.World.Phase == DefensePhase.Defeat, "Both bases down");
     }
 
+    private static void RandomStepRecovery()
+    {
+        using var host = LanSession.HostRandom(0, UnitRules.Default, 731, 128, 0, HordeDifficulty.Standard);
+        using var guest = LanSession.Join("127.0.0.1", host.Port);
+        Sync(host, guest);
+        var world = host.World;
+        int[] troops = world.Units.Values.Where(u => u.CanControl(2)).Select(u => u.Id).ToArray();
+        var center = world.Buildings[world.SecondBaseId].Center;
+        var replies = new List<CommandResult>();
+        int feedback = 0;
+        guest.World.Resolved += (_, _) => feedback++;
+        guest.Confirmed += (_, _, result) => replies.Add(result);
+        long opening = host.BytesSent;
+        guest.Submit(new MoveCommand(1, 1, troops, center + new Vector2(10, 4)));
+        guest.Submit(new StopCommand(2, 1, troops));
+        guest.Submit(new HoldCommand(2, 2, [world.Units.Values.First(u => u.CanControl(1)).Id]));
+        Until(() => host.RemoteSequence == 2, host.Pump);
+        host.Submit(new ReadyCommand(1, 1, 1));
+        host.StepHost();
+        Sync(host, guest);
+        Check(replies.Count == 3 && feedback == 3 && replies[0] == CommandResult.Success &&
+            replies[1] == CommandResult.Duplicate && replies[2] != CommandResult.Success,
+            "Replay lost or duplicated guest feedback or accepted a forbidden order");
+        for (int i = 0; i < 3; i++) host.StepHost();
+        Sync(host, guest);
+        Check(guest.Corrections == 0 && host.BytesSent - opening < 2048, "Ordinary orders sent full snapshots");
+
+        // Simulate a divergent client while a formation is moving. Do not acknowledge or
+        // present the incorrect state. A single full frame must restore continued play.
+        guest.World.Units[troops[0]].HealthHundredths--;
+        guest.World.Fog.Pixels[0] = 128;
+        int frames = 0;
+        guest.FrameApplied += () => frames++;
+        host.StepHost();
+        host.StepHost();
+        Sync(host, guest);
+        Check(guest.Corrections == 1 && frames == 1 && world.LanStateStamp() == guest.World.LanStateStamp(),
+            "Correction did not restore fog, formation and health in one applied frame");
+        long corrected = host.BytesSent;
+        for (int i = 0; i < 30; i++)
+        {
+            host.StepHost();
+            Sync(host, guest);
+        }
+        Check(guest.Corrections == 1 && frames == 31 && host.BytesSent - corrected < 1024,
+            "Guest did not resume compact steps after correction");
+
+        var cell = (Vector2I)center + Vector2I.Up * 3;
+        Check(world.CheckPlacement(2, BuildingKind.Wall, cell) == CommandResult.Success,
+            "Missing buildable wall cell");
+        guest.Submit(new BuildCommand(2, 3, BuildAction.Place, BuildingKind.Wall, cell));
+        Until(() => host.RemoteSequence == 3, host.Pump);
+        host.Submit(new BuildCommand(1, 2, BuildAction.Place, BuildingKind.Wall, cell));
+        host.StepHost();
+        Sync(host, guest);
+        Check(guest.World.Buildings[guest.Map.BuildingAt(cell)].OwnerId == 2 &&
+            replies.Count == 4 && replies[^1] == CommandResult.Success && guest.Corrections == 1,
+            "Guest-first construction was not replayed in host order");
+        for (int i = 0; i < 70; i++) host.StepHost();
+        Sync(host, guest);
+        Check(guest.Corrections == 1 && guest.World.LanStateStamp() == world.LanStateStamp(),
+            "Divergence after construction or a delayed burst");
+    }
+
+    private static void RandomTownSnapshots()
+    {
+        using var host = LanSession.HostRandom(0, UnitRules.Default, -1, 128, 0, HordeDifficulty.Maximum,
+            CoopLayout.Separate);
+        using var guest = LanSession.Join("127.0.0.1", host.Port);
+        Sync(host, guest);
+        Check(host.Layout == CoopLayout.Separate && host.Map.BattleLayout.Layout == CoopLayout.Separate &&
+            guest.Layout == CoopLayout.Separate && guest.Map.BattleLayout.Layout == CoopLayout.Separate,
+            "Random town snapshot lost the cooperative layout");
+        float hqDistance = host.World.Buildings[host.World.BaseId].Center
+            .DistanceTo(host.World.Buildings[host.World.SecondBaseId].Center);
+        float guestHqDistance = guest.World.Buildings[guest.World.BaseId].Center
+            .DistanceTo(guest.World.Buildings[guest.World.SecondBaseId].Center);
+        Check(hqDistance > 30 && Mathf.IsEqualApprox(hqDistance, guestHqDistance),
+            "Separate town snapshot did not preserve both HQ positions");
+        var sharedMap = RandomMapGenerator.GenerateCooperative(731, 128, CoopLayout.Shared);
+        Check(sharedMap.Layout == CoopLayout.Shared &&
+            sharedMap.FirstCenter.DistanceTo(sharedMap.SecondCenter) <= 30,
+            "Shared layout did not keep the two HQ camps in the same area");
+        var site = host.World.DoomBuildings[0];
+        var mirror = guest.Map.DoomAt(site.Origin);
+        Check(mirror?.Id == site.Id, "Missing initial town footprint");
+        var shooter = host.World.Spawn(1, (Vector2)(site.Origin + Vector2I.Left) + Vector2.One * 0.5f, UnitType.Soldier);
+        host.World.Fog.Update();
+        site.Health = 1;
+        host.Submit(new MoveCommand(1, 1, [shooter.Id], site.Center, Kind: UnitOrderKind.AttackMove));
+        for (int i = 0; i < 10 && site.Health > 0; i++)
+        {
+            host.StepHost();
+            Sync(host, guest);
+        }
+        Check(site.Health == 0 && mirror.Health == 0 && guest.Map.DoomAt(site.Origin) == null,
+            "Demolished town building remained on guest map");
+        host.StepHost();
+        Sync(host, guest);
+        Check(guest.World.Fog.Pixels.SequenceEqual(host.World.Fog.Pixels), "Town collapse changed guest fog");
+    }
+
     private async Task Menu()
     {
+        RandomStepRecovery();
+        RandomTownSnapshots();
         var game = GD.Load<PackedScene>("res://scenes/game/Main.tscn").Instantiate<Main>();
+        game.RulesPath = ProjectSettings.GlobalizePath($"user://lan-menu-{Guid.NewGuid():N}.json");
         AddChild(game);
         var menu = game.GetChildren().OfType<LanMenu>().Single();
         void Press(Key key) => GetViewport().PushInput(new InputEventKey { Keycode = key, Pressed = true }, true);
-        Press(Key.F2);
-        Check(menu.Opened, "Missing F2 menu");
+        void ClickRoom()
+        {
+            var view = GetViewport().GetVisibleRect().Size;
+            var pos = new Vector2(view.X / 2, 0) + new Vector2(-412, 40) * MapHud.ScaleFor(view);
+            foreach (bool down in new[] { true, false })
+                GetViewport().PushInput(new InputEventMouseButton
+                {
+                    ButtonIndex = MouseButton.Left, Pressed = down, Position = pos, GlobalPosition = pos
+                }, true);
+            Check(menu.Opened, "Room button did not open the LAN menu");
+        }
+        ((Button)game.FindChild("FormalGame", true, false)).EmitSignal(Button.SignalName.Pressed);
+        ((LineEdit)game.FindChild("MapSide", true, false)).Text = "128";
+        ((LineEdit)game.FindChild("MapSeed", true, false)).Text = "731";
+        ((Button)game.FindChild("StartRandom", true, false)).EmitSignal(Button.SignalName.Pressed);
+        var original = game.World;
+        Check(original?.EconomyEnabled == true && original.SecondBaseId == 0, "Formal match did not start");
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        if (OS.GetCmdlineUserArgs().Contains("--capture-lan"))
+        {
+            await ToSignal(RenderingServer.Singleton, RenderingServer.SignalName.FramePostDraw);
+            using var image = GetViewport().GetTexture().GetImage();
+            Check(image.SavePng("res://.godot/lan-header.png") == Error.Ok, "LAN header capture failed");
+        }
+        ClickRoom();
         bool load = OS.GetCmdlineUserArgs().Contains("load");
-        using var host = LanSession.Host(0);
+        var sideInput = (LineEdit)menu.FindChild("LanMapSide", true, false);
+        var seedInput = (LineEdit)menu.FindChild("LanMapSeed", true, false);
+        var themeInput = (OptionButton)menu.FindChild("LanMapTheme", true, false);
+        var hostDifficulty = (OptionButton)menu.FindChild("HordeDifficulty", true, false);
+        var baseLayout = (OptionButton)menu.FindChild("LanBaseLayout", true, false);
+        Check(sideInput.Text == "200" && seedInput.Text.Length == 0 && themeInput.GetSelectedId() == 0 &&
+            hostDifficulty.GetSelectedId() == (int)HordeDifficulty.Maximum &&
+            baseLayout.GetSelectedId() == (int)CoopLayout.Shared,
+            "LAN host defaults should be a 200-cell wasteland map with a random seed and maximum horde");
+        // The guest's local preference must not override the host's selected layout.
+        baseLayout.Select((int)CoopLayout.Shared);
+        using var host = LanSession.HostRandom(0, UnitRules.Default, 731, 128, 1, HordeDifficulty.Standard,
+            CoopLayout.Separate);
+        Check(baseLayout.GetSelectedId() != (int)host.Layout, "Guest preference should oppose the host layout");
         ((LineEdit)menu.FindChild("LanPort", true, false)).Text = host.Port.ToString();
         menu.FindChildren("*", "Button", true, false).OfType<Button>().Single(b => b.Text.Contains("加入")).EmitSignal(Button.SignalName.Pressed);
         Until(() => !menu.Opened, () => { host.Pump(); game._PhysicsProcess(0.05); });
-        Check(game.World.SecondBaseId != 0, "Did not join");
+        var joinedSession = game.Session;
+        var joinedMap = joinedSession.Map;
+        Check(game.World != original && game.World.SecondBaseId != 0 && game.World.EconomyEnabled &&
+            joinedMap.RandomEconomy && joinedMap.BattleLayout.Seed == 731 && joinedMap.BuildArea.Size.X == 128 &&
+            joinedSession.ThemeId == 1 && host.ThemeId == joinedSession.ThemeId &&
+            joinedSession.Layout == CoopLayout.Separate && joinedMap.BattleLayout.Layout == CoopLayout.Separate,
+            "Guest did not follow the host's random economy map, seed, edge length or theme");
+        Check(game.World.BaseId != 0 && game.World.SecondBaseId != 0 &&
+            game.World.Units.Values.Count(u => u.CanControl(1)) == 5 &&
+            game.World.Units.Values.Count(u => u.CanControl(2)) == 5 && game.World.Fog != null &&
+            joinedMap.BattleLayout.DoomTown.Streets.Length > 0 &&
+            game.World.Economy(1) == host.World.Economy(1) && game.World.Economy(2) == host.World.Economy(2),
+            "Random cooperative room lost its two bases, starting defenders, resources, town or fog");
+        float hostHqDistance = host.World.Buildings[host.World.BaseId].Center
+            .DistanceTo(host.World.Buildings[host.World.SecondBaseId].Center);
+        float guestHqDistance = game.World.Buildings[game.World.BaseId].Center
+            .DistanceTo(game.World.Buildings[game.World.SecondBaseId].Center);
         var camera = game.GetNode<MapCamera>("Camera");
+        Vector2 cameraCell = camera.Projection.ToLogical(camera.GlobalPosition);
+        Vector2 localHq = game.World.Buildings[game.World.SecondBaseId].Center;
+        Vector2 remoteHq = game.World.Buildings[game.World.BaseId].Center;
+        Check(Mathf.IsEqualApprox(hostHqDistance, guestHqDistance) && cameraCell.DistanceTo(localHq) <
+            cameraCell.DistanceTo(remoteHq) && cameraCell.DistanceTo(localHq) < 30,
+            "Guest layout or opening camera did not follow its own HQ");
+        host.StepHost();
+        Sync(host, joinedSession);
+        Check(joinedSession.World.Tick == host.World.Tick && joinedSession.Map.BattleLayout.Seed == 731,
+            "Random room did not remain synchronized after advancing a step");
         var unit = game.World.Units.Values.First(u => u.CanControl(2));
         var point = camera.GetCanvasTransform() * (UnitView.Feet(unit, camera.Projection) + Vector2.Up * 8);
         game.Orders.Handle(new InputEventMouseButton { ButtonIndex = MouseButton.Left, Pressed = true, DoubleClick = true, Position = point });
-        Check(game.Orders.Selected.Count == 10 && game.Orders.Selected.All(id =>
+        Check(game.Orders.Selected.Count == 4 && game.Orders.Selected.All(id =>
             game.World.Units[id].OwnerId == 2 && game.World.Units[id].Definition.Type == UnitType.Ranger),
             "Guest double-click should select only their rangers");
         Press(Key.Enter);
         Until(() => host.RemoteSequence == 1, host.Pump);
         host.StepHost();
         Until(() => game.World.ReadyMask == 2, () => game._PhysicsProcess(0.05));
-        Press(Key.F2);
+        ClickRoom();
         Press(Key.Escape);
         Check(!menu.Opened && game.World.ReadyMask == 2, "Cancel leave");
+        var exit = game.GetNode<ExitMenu>("ExitMenu");
+        Press(Key.Escape);
+        Check(game.Orders.Selected.Count == 0 && !exit.Visible, "Escape must clear the guest selection first");
+        Press(Key.Escape);
+        Check(exit.Visible, "Guest could not open exit menu");
+        host.StepHost();
+        Until(() => game.World.Tick == host.World.Tick, () => game._PhysicsProcess(0.05));
         host.Dispose();
         Until(() => menu.Opened, () => game._PhysicsProcess(0.05));
-        Check(game.World.SecondBaseId == 0 && menu.FindChildren("*", "Label", true, false).OfType<Label>()
+        Check(!exit.Visible, "Exit menu covered the disconnect notice");
+        Check(game.World.SecondBaseId != 0 && game.World.EconomyEnabled && menu.FindChildren("*", "Label", true, false).OfType<Label>()
             .Any(l => l.Text.Contains("断开") || l.Text.Contains("中断")), "Missing disconnect reason");
         if (!load)
         {
             var difficulty = (OptionButton)menu.FindChild("HordeDifficulty", true, false);
-            Check(!difficulty.Visible, "Showing difficulty for a short game");
-            ((CheckBox)menu.FindChild("HostEconomy", true, false)).ButtonPressed = true;
-            Check(difficulty.Visible && menu.SelectedDifficulty == HordeDifficulty.Maximum, "Default host difficulty");
-            difficulty.Select(1);
+            Check(difficulty.Visible && difficulty.GetSelectedId() == (int)HordeDifficulty.Maximum,
+                "Random room did not show its default maximum horde difficulty");
         }
+        sideInput.Text = "127";
+        menu.FindChildren("*", "Button", true, false).OfType<Button>().Single(b => b.Text.Contains("创建新局"))
+            .EmitSignal(Button.SignalName.Pressed);
+        Check(game.Session == null && menu.Opened, "LAN room accepted a map below 128 cells");
+        sideInput.Text = load ? "128" : "300";
+        seedInput.Text = "2147483648";
+        menu.FindChildren("*", "Button", true, false).OfType<Button>().Single(b => b.Text.Contains("创建新局"))
+            .EmitSignal(Button.SignalName.Pressed);
+        Check(game.Session == null && menu.Opened, "LAN room accepted a seed outside the signed 32-bit range");
+        seedInput.Text = "731";
+        sideInput.Text = "301";
+        menu.FindChildren("*", "Button", true, false).OfType<Button>().Single(b => b.Text.Contains("创建新局"))
+            .EmitSignal(Button.SignalName.Pressed);
+        Check(game.Session == null && menu.Opened, "LAN room accepted a map above 300 cells");
+        sideInput.Text = load ? "128" : "300";
+        themeInput.Select(2);
+        ((OptionButton)menu.FindChild("HordeDifficulty", true, false)).Select((int)HordeDifficulty.Standard);
+        baseLayout.Select((int)CoopLayout.Separate);
         menu.FindChildren("*", "Button", true, false).OfType<Button>().Single(b => b.Text.Contains("创建")).EmitSignal(Button.SignalName.Pressed);
-        Check(game.Session?.IsHost == true, "Cannot rehost on the same port");
+        int selectedRoomSide = load ? 128 : 300;
+        Check(game.Session?.IsHost == true && game.Session.Map.RandomEconomy &&
+            game.Session.Map.BattleLayout.Seed == 731 && game.Session.Map.BuildArea.Size.X == selectedRoomSide &&
+            game.Session.ThemeId == 2 && game.Session.World.Difficulty == HordeDifficulty.Standard &&
+            game.Session.Layout == CoopLayout.Separate && game.Session.Map.BattleLayout.Layout == CoopLayout.Separate,
+            "LAN host did not start the selected random map, theme and difficulty");
         using var peer = LanSession.Join("127.0.0.1", host.Port);
         Until(() => !menu.Opened, () => { peer.Pump(); game._PhysicsProcess(0.05); });
         Sync(game.Session, peer);
-        Check(peer.World.EconomyEnabled == !load && game.World.EconomyEnabled == !load, "Room mode selection");
-        if (load) await Load(game, peer);
-        else Check(peer.World.Difficulty == HordeDifficulty.Standard, "Lobby ignored host difficulty");
-        Press(Key.F2);
-        menu.FindChildren("*", "Button", true, false).OfType<Button>().Single(b => b.Text.Contains("确认离开")).EmitSignal(Button.SignalName.Pressed);
-        Until(() => peer.Error != null, peer.Pump);
+        Check(peer.World.EconomyEnabled && game.World.EconomyEnabled && peer.Map.RandomEconomy &&
+            game.Session.Map.RandomEconomy && peer.Layout == CoopLayout.Separate &&
+            peer.Map.BattleLayout.Layout == CoopLayout.Separate,
+            "LAN rooms must always use the host's random economy map and cooperative layout");
+        float rehostDistance = game.World.Buildings[game.World.BaseId].Center
+            .DistanceTo(game.World.Buildings[game.World.SecondBaseId].Center);
+        Check(Mathf.IsEqualApprox(rehostDistance, peer.World.Buildings[peer.World.BaseId].Center
+                .DistanceTo(peer.World.Buildings[peer.World.SecondBaseId].Center)),
+            "Rehosted separate HQ layout differed between peers");
+        if (!load)
+        {
+            var map = game.Session.Map;
+            var farAxis = Enumerable.Range(256, map.Extent - 256);
+            var farCell = (from x in farAxis from y in farAxis select new Vector2I(x, y))
+                .First(cell => map[cell] is Terrain.Water or Terrain.Grass ||
+                    map[cell] == Terrain.Rock && map.BattleLayout.Sites.IsBlocked(cell.X, cell.Y) != true);
+            var (edit, expectedTerrain) = map[farCell] switch
+            {
+                Terrain.Water => (TerrainEdit.BuildBridge, Terrain.Bridge),
+                Terrain.Grass => (TerrainEdit.PlaceRock, Terrain.Rock),
+                _ => (TerrainEdit.Dig, Terrain.Grass)
+            };
+            Check(map.TryEdit(farCell, edit, game.World.Tick, false), "Could not edit far corner");
+            game.Session.StepHost();
+            Sync(game.Session, peer);
+            Check(peer.Map[farCell] == expectedTerrain, "Large-map delta truncated a coordinate above 255");
+        }
         Press(Key.Escape);
-        Check(!menu.Opened && game.World.SecondBaseId == 0, "Cannot return to single player");
+        int before = game.World.Tick;
+        game._PhysicsProcess(0.05);
+        Check(exit.Visible && game.World.Tick == before + 1, "Exit menu paused the host");
+        Press(Key.Escape);
+        Sync(game.Session, peer);
+        if (load) await Load(game, peer);
+        else Check(peer.World.Difficulty == HordeDifficulty.Standard && peer.Map.BattleLayout.Seed == 731 &&
+            peer.Map.BuildArea.Size.X == selectedRoomSide && peer.ThemeId == 2 &&
+            peer.Layout == CoopLayout.Separate,
+            "Guest did not receive the host's selected map, theme and difficulty");
+        Press(Key.F2);
+        Check(menu.Opened && menu.FindChildren("*", "Button", true, false).OfType<Button>()
+            .Any(b => b.Text.Contains("取消，继续本局")) &&
+            menu.FindChildren("*", "Button", true, false).OfType<Button>()
+                .Any(b => b.Text.Contains("确认离开")),
+            "LAN leave confirmation did not keep the active random match cancellable");
+        menu.FindChildren("*", "Button", true, false).OfType<Button>().Single(b => b.Text.Contains("确认离开"))
+            .EmitSignal(Button.SignalName.Pressed);
+        Until(() => peer.Error != null, peer.Pump);
+        Check(menu.Opened && menu.FindChildren("*", "Button", true, false).OfType<Button>()
+            .Any(b => b.Text.Contains("返回首页")),
+            "Leaving the random room did not offer to return to the home page");
         game.QueueFree();
     }
 

@@ -23,6 +23,8 @@ public partial class BuildingView : Node2D
     private readonly Color _light = new("b9c6a8"), _shade = new("4a605d");
     private readonly Color _roof = new("405e57"), _trim = new("d0b879");
     private readonly Color _steel = new("34494b"), _glass = new("75c5bd");
+    private readonly Color _foundationEdge = new("211c19"), _foundationTrim = new("d3bb8caa");
+    private float _rimWidth;
 
     private readonly Texture2D _wheat = GD.Load<Texture2D>("res://assets/terrain/wheat.png");
     private readonly Texture2D _advancedWheat = GD.Load<Texture2D>("res://assets/terrain/advanced-wheat.png");
@@ -37,8 +39,10 @@ public partial class BuildingView : Node2D
         [BuildingKind.StoneGate] = GD.Load<Texture2D>("res://assets/buildings/stone-gate-1x3.png"),
         [BuildingKind.WoodWatchtower] = GD.Load<Texture2D>("res://assets/buildings/watchtower.png"),
         [BuildingKind.StoneWatchtower] = GD.Load<Texture2D>("res://assets/buildings/stone-watchtower.png"),
-        [BuildingKind.LookoutTower] = ReconArt(new Rect2(384, 384, 128, 128)),
-        [BuildingKind.RadarTower] = ReconArt(new Rect2(512, 384, 128, 128)),
+        [BuildingKind.WoodenTrap] = DefenseArt(MapHud.IconRegion(nameof(BuildingKind.WoodenTrap))),
+        [BuildingKind.IronTrap] = DefenseArt(MapHud.IconRegion(nameof(BuildingKind.IronTrap))),
+        [BuildingKind.LookoutTower] = DefenseArt(new Rect2(384, 384, 128, 128)),
+        [BuildingKind.RadarTower] = DefenseArt(new Rect2(512, 384, 128, 128)),
         [BuildingKind.Tower] = GD.Load<Texture2D>("res://assets/buildings/defense-tower-v2.png"),
         [BuildingKind.Tent] = GD.Load<Texture2D>("res://assets/buildings/tent.png"),
         [BuildingKind.Cottage] = GD.Load<Texture2D>("res://assets/buildings/wooden-house.png"),
@@ -66,7 +70,7 @@ public partial class BuildingView : Node2D
         [BuildingKind.Headquarters] = GD.Load<Texture2D>("res://assets/buildings/headquarters.png")
     };
 
-    private static Texture2D ReconArt(Rect2 region) => new AtlasTexture
+    private static Texture2D DefenseArt(Rect2 region) => new AtlasTexture
     {
         Atlas = GD.Load<Texture2D>("res://assets/hud/command-deck.png"),
         Region = region
@@ -84,12 +88,52 @@ public partial class BuildingView : Node2D
     internal Texture2D SpriteFor(BuildingKind kind) =>
         _sprites.GetValueOrDefault(kind) ?? WonderArt.GetValueOrDefault(kind);
 
+    private Dictionary<BuildingKind, Texture2D> _topSprites;
+
+    internal Texture2D TopSpriteFor(BuildingKind kind) =>
+        (_topSprites ??= LoadTopSprites()).GetValueOrDefault(kind);
+
+    private static Dictionary<BuildingKind, Texture2D> LoadTopSprites()
+    {
+        var sprites = new Dictionary<BuildingKind, Texture2D>();
+        AddSheet("settlement-top", [
+            BuildingKind.Tent, BuildingKind.Cottage, BuildingKind.StoneHouse, BuildingKind.Headquarters,
+            BuildingKind.Hunter, BuildingKind.Fisher, BuildingKind.Farm, BuildingKind.AdvancedFarm,
+            BuildingKind.Sawmill, BuildingKind.Quarry, BuildingKind.AdvancedQuarry, BuildingKind.OilPlatform,
+            BuildingKind.Warehouse, BuildingKind.Market, BuildingKind.Bank, BuildingKind.Barracks
+        ]);
+        AddSheet("industry-top", [
+            BuildingKind.Workshop, BuildingKind.StoneWorkshop, BuildingKind.Foundry, BuildingKind.EngineeringCenter,
+            BuildingKind.PowerPlant, BuildingKind.Relay, BuildingKind.LookoutTower, BuildingKind.RadarTower,
+            BuildingKind.CrystalPalace, BuildingKind.ImmortalsAcademy, BuildingKind.VictoryMemorial, BuildingKind.SolarAirship,
+            BuildingKind.AtlasConverter, BuildingKind.Mill, BuildingKind.AdvancedMill, BuildingKind.Tower
+        ]);
+        var traps = GD.Load<Texture2D>("res://assets/buildings/traps-top.svg");
+        sprites.Add(BuildingKind.WoodenTrap, new AtlasTexture { Atlas = traps, Region = new Rect2(0, 0, 256, 256) });
+        sprites.Add(BuildingKind.IronTrap, new AtlasTexture { Atlas = traps, Region = new Rect2(256, 0, 256, 256) });
+        return sprites;
+
+        void AddSheet(string name, BuildingKind[] kinds)
+        {
+            var sheet = GD.Load<Texture2D>($"res://assets/buildings/{name}.png");
+            Vector2 tile = sheet.GetSize() / 4;
+            for (int i = 0; i < kinds.Length; i++)
+                sprites.Add(kinds[i], new AtlasTexture
+                {
+                    Atlas = sheet,
+                    Region = new Rect2(new Vector2(i % 4, i / 4) * tile, tile).Grow(-3),
+                    FilterClip = true
+                });
+        }
+    }
+
     internal static Vector2 SpriteSize(BuildingKind kind, Texture2D sprite) => kind switch
     {
         BuildingKind.Wall or BuildingKind.StoneWall => new(64, 32 + WallRise),
         BuildingKind.WoodGate or BuildingKind.StoneGate => new(192, 96 + WallRise),
         BuildingKind.WoodWatchtower or BuildingKind.StoneWatchtower => new(64, 104),
         BuildingKind.LookoutTower or BuildingKind.RadarTower => new(108, 108),
+        BuildingKind.WoodenTrap or BuildingKind.IronTrap => new(44, 31),
         BuildingKind.Tower => new(128, 128),
         BuildingKind.Mill or BuildingKind.AdvancedMill => new Vector2(1050, 1000) * (102.4f / 1050),
         BuildingKind.VictoryMemorial => sprite.GetSize() * (256f / 1134),
@@ -152,6 +196,7 @@ public partial class BuildingView : Node2D
     {
         if (_world == null || _camera == null) return;
         _isometric = _camera.Projection.Isometric;
+        if (!_isometric) _rimWidth = Mathf.Clamp(0.55f / _camera.Zoom.X, 1, 2);
         _lastTick = _world.Tick;
         _canvas = GetCanvasTransform();
         var inverse = _canvas.AffineInverse();
@@ -182,7 +227,7 @@ public partial class BuildingView : Node2D
                     }
                 }
                 if (_origin is Vector2I site && !_preview.IsWall && _preview.Kind != BuildingKind.Relay &&
-                    !_preview.IsGate && !_preview.IsWatchtower)
+                    !_preview.IsGate && !_preview.IsWatchtower && !_preview.IsTrap)
                 {
                     DrawPowerFootprint(site, _preview.Size);
                     if (_preview.Kind == BuildingKind.Warehouse) DrawWarehouseRange(site);
@@ -243,6 +288,7 @@ public partial class BuildingView : Node2D
             if (b.Clearing)
             {
                 var reservation = constructionStopped ? new Color("e3a465") : new Color("9bdd82");
+                if (!_isometric) DrawTopFootprint(corners, gateCells);
                 if (gateCells == null)
                 {
                     Polygon(corners, new Color(reservation.R, reservation.G, reservation.B, 0.16f));
@@ -261,48 +307,51 @@ public partial class BuildingView : Node2D
             else if (b.Complete && kind is BuildingKind.LookoutTower or BuildingKind.RadarTower)
                 DrawReconTower(kind, corners, clock, UnitWorld.Operating(b));
             else if (b.Complete && b.Definition.IsGate)
+            {
+                if (!_isometric) DrawGateTiles(gateCells, new Color("503b2b"), false);
                 GateStructure(b.Definition, gateCells, opening: AnimationsEnabled ? _seenBuildings[b.Id].Opening : 0);
+            }
             else if (b.Complete && kind == BuildingKind.Tower)
                 DrawBallista(b, corners, clock);
-            else if (b.Complete && EconomyRules.IsWonder(kind))
+            else if (b.Complete && _isometric && EconomyRules.IsWonder(kind))
                 DrawWonder(b, corners, clock);
-            else if (!b.Definition.IsWall && !b.Definition.IsGate && !b.Definition.IsWatchtower &&
-                SpriteFor(kind) is { } sprite)
+            else if (!_isometric && TopSpriteFor(kind) is { } roof)
             {
-                if (!b.Complete) Scaffold(corners, progress);
-                if (_isometric)
+                var rect = new Rect2(corners[0], corners[2] - corners[0]);
+                if (!b.Complete)
                 {
-                    // Keep the same clearance after housing and solar upgrades.
-                    float scale = EconomyRules.IsHousing(kind) || kind is BuildingKind.Mill or BuildingKind.AdvancedMill
-                        ? 0.8f : 1f;
-                    float margin = (1f - scale) / 2f;
-                    var pad = scale == 1f ? corners : Inset(corners, margin, 1f - margin);
-                    DrawSetTransform(new Vector2(3, 1) * b.Definition.Size * scale);
-                    Polygon(pad, new Color("241a184d"));
-                    DrawSetTransform(Vector2.Zero);
-                    // The base's front tip is at bottom center.
-                    Vector2 size = SpriteSize(kind, sprite);
-                    var rect = new Rect2(pad[2] - new Vector2(size.X / 2, size.Y), size);
-                    if (b.Complete) DrawAnimatedSprite(b, sprite, rect, detail, clock);
-                    else DrawConstructionSprite(sprite, rect, progress);
+                    Scaffold(corners, progress);
+                    DrawConstructionSprite(roof, rect.Grow(-3), progress);
+                }
+                else if (kind is BuildingKind.Mill or BuildingKind.AdvancedMill)
+                {
+                    float angle = Mathf.Tau * (clock % Motions[kind].Period) / Motions[kind].Period;
+                    DrawSolarTop(b, center, angle);
                 }
                 else
                 {
-                    var pad = Inset(corners, 0.06f, 0.94f);
-                    var rect = new Rect2(pad[0], pad[2] - pad[0]);
-                    if (!b.Complete) DrawConstructionSprite(sprite, rect, progress);
-                    else if (kind is BuildingKind.Mill or BuildingKind.AdvancedMill)
-                    {
-                        float angle = Mathf.Tau * (clock % Motions[kind].Period) / Motions[kind].Period;
-                        DrawSolarTop(b, At(pad, 0.5f, 0.5f), angle);
-                    }
-                    else
-                    {
-                        DrawTextureRect(sprite, new Rect2(rect.Position + new Vector2(2, 3), rect.Size), false,
-                            new Color("241a184d"));
-                        DrawTextureRect(sprite, rect, false);
-                    }
+                    bool running = (MachineryRunning(b) || b.Upgrading) &&
+                        (kind != BuildingKind.AtlasConverter || _world.AtlasHasFeedstock(b));
+                    DrawTextureRect(roof, rect, false, running ? Colors.White : new Color(0.7f, 0.73f, 0.78f));
                 }
+            }
+            else if (!b.Definition.IsWall && !b.Definition.IsGate && !b.Definition.IsWatchtower &&
+                _isometric && SpriteFor(kind) is { } sprite)
+            {
+                if (!b.Complete) Scaffold(corners, progress);
+                // Keep the same clearance after housing and solar upgrades.
+                float scale = EconomyRules.IsHousing(kind) || kind is BuildingKind.Mill or BuildingKind.AdvancedMill
+                    ? 0.8f : 1f;
+                float margin = (1f - scale) / 2f;
+                var pad = scale == 1f ? corners : Inset(corners, margin, 1f - margin);
+                DrawSetTransform(new Vector2(3, 1) * b.Definition.Size * scale);
+                Polygon(pad, new Color("241a184d"));
+                DrawSetTransform(Vector2.Zero);
+                // The base's front tip is at bottom center.
+                Vector2 size = SpriteSize(kind, sprite);
+                var rect = new Rect2(pad[2] - new Vector2(size.X / 2, size.Y), size);
+                if (b.Complete) DrawAnimatedSprite(b, sprite, rect, detail, clock);
+                else DrawConstructionSprite(sprite, rect, progress);
             }
             else
             {
@@ -331,6 +380,7 @@ public partial class BuildingView : Node2D
                 }
             }
 
+            if (!_isometric && !b.Definition.IsTrap) DrawTopFootprint(corners, gateCells);
             if (!b.Complete || b.Upgrading)
                 DrawConstructionWork(corners, b.Upgrading ? b.UpgradeTicks : b.ProgressTicks, detail);
             if (AnimationsEnabled)
@@ -411,8 +461,18 @@ public partial class BuildingView : Node2D
                 foreach (var tile in cells) Outline(tile, tint, 2.5f);
                 GateStructure(_preview, cells, tint);
             }
-            else if (_preview.Kind is BuildingKind.LookoutTower or BuildingKind.RadarTower)
+            else if (_isometric && _preview.Kind is BuildingKind.LookoutTower or BuildingKind.RadarTower)
                 DrawReconTower(_preview.Kind, corners, _world.Tick, _valid);
+            else if (_preview.IsTrap)
+            {
+                var kind = _preview.Kind;
+                var sprite = _isometric ? SpriteFor(kind) : TopSpriteFor(kind);
+                var size = _isometric ? SpriteSize(kind, sprite) : corners[2] - corners[0];
+                var start = _isometric ? corners[2] - new Vector2(size.X / 2, size.Y) : corners[0];
+                Polygon(corners, tint with { A = 0.3f });
+                DrawTextureRect(sprite, new Rect2(start, size), false, tint with { A = 0.86f });
+                Outline(corners, tint, 2);
+            }
             else
             {
                 Polygon(corners, new Color(tint.R, tint.G, tint.B, 0.32f));
@@ -420,6 +480,19 @@ public partial class BuildingView : Node2D
                 for (int i = 0; i < 4; i++) DrawCircle(corners[i], 2.5f, tint);
             }
         }
+    }
+
+    private void DrawTopFootprint(Vector2[] corners, Vector2[][] gateCells)
+    {
+        if (gateCells == null) DrawTopBorder(new Rect2(corners[0], corners[2] - corners[0]));
+        else foreach (var tile in gateCells) DrawTopBorder(new Rect2(tile[0], tile[2] - tile[0]));
+    }
+
+    private void DrawTopBorder(Rect2 rect)
+    {
+        // Keep both strokes inside the occupied cells, even when adjacent roofs touch.
+        DrawRect(rect.Grow(-_rimWidth), _foundationEdge, false, _rimWidth * 2);
+        DrawRect(rect.Grow(-2.5f * _rimWidth), _foundationTrim, false, _rimWidth);
     }
 
     private void DrawSelection(Vector2[] corners, Vector2[][] gateCells)

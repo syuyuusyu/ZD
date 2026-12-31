@@ -11,6 +11,8 @@ public sealed class UnitOrders(UnitWorld world, MapCamera camera, int playerId, 
 	private readonly Dictionary<int, HashSet<int>> _groups = new();
 	private Vector2? _start;
 	private Vector2 _end;
+	private Unit _pressedUnit;
+	private Vector2? _pressedPosition;
 	// A single-player save may already contain processed and still queued commands.
 	private int _sequence = send == null && playerId == 1 ? world.DeveloperSequence : 0;
 	private int _lastRecallGroup;
@@ -59,6 +61,8 @@ public sealed class UnitOrders(UnitWorld world, MapCamera camera, int playerId, 
 	{
 		_start = null;
 		DragButton = null;
+		_pressedUnit = null;
+		_pressedPosition = null;
 	}
 
 	internal void SetPaused(bool paused)
@@ -84,6 +88,9 @@ public sealed class UnitOrders(UnitWorld world, MapCamera camera, int playerId, 
 	public void ConfirmWave() => Submit(new ReadyCommand(playerId, ++_sequence, world.Wave));
 	public void Produce(int building, ProductionAction action, Product product = default) =>
 		Submit(new ProductionCommand(playerId, ++_sequence, building, action, product));
+
+	public void Rally(int building, Vector2? target) =>
+		Submit(new RallyCommand(playerId, ++_sequence, building, target));
 
 	public void ClearSelection()
 	{
@@ -157,6 +164,8 @@ public sealed class UnitOrders(UnitWorld world, MapCamera camera, int playerId, 
 	public void Manage(BuildAction action, int id) =>
 		Submit(new BuildCommand(playerId, ++_sequence, action, BuildingId: id));
 
+	public void RepairAll() => Submit(new BuildCommand(playerId, ++_sequence, BuildAction.RepairAll));
+
 	public void Garrison(int towerId)
 	{
 		CancelDrag();
@@ -197,17 +206,26 @@ public sealed class UnitOrders(UnitWorld world, MapCamera camera, int playerId, 
 		return true;
 	}
 
-	internal void MoveTo(Vector2 target, bool append, UnitOrderKind kind)
+	internal void MoveTo(Vector2 target, bool append, UnitOrderKind kind) => MoveTo(target, append, kind, 0);
+
+	private void MoveTo(Vector2 target, bool append, UnitOrderKind kind, int targetUnitId)
 	{
 		// Training can grow an army beyond the 100 IDs allowed in one LAN command.
 		foreach (var ids in _selected.Chunk(100))
-			Submit(new MoveCommand(playerId, ++_sequence, ids, target, append, kind));
+			Submit(new MoveCommand(playerId, ++_sequence, ids, target, append, kind, targetUnitId));
 		Acknowledge(kind switch
 		{
 			UnitOrderKind.ForceMove => UnitReply.ForceMove,
-			UnitOrderKind.AttackMove => UnitReply.AttackMove,
+			UnitOrderKind.AttackMove or UnitOrderKind.AttackUnit => UnitReply.AttackMove,
 			_ => UnitReply.Move
 		});
+	}
+
+	internal Unit PressedUnit => _pressedUnit;
+	internal void PrimeHit(Vector2 screen)
+	{
+		_pressedPosition = screen;
+		_pressedUnit = FindAt(screen);
 	}
 
 	public void RemoveDestroyed()
@@ -219,7 +237,7 @@ public sealed class UnitOrders(UnitWorld world, MapCamera camera, int playerId, 
 		if (ActiveGroup != 0 && GroupCount(ActiveGroup) == 0) ActiveGroup = 0;
 	}
 
-	public void Handle(InputEvent input)
+	public void Handle(InputEvent input, bool allowAttack = true)
 	{
 		if (input is InputEventMouseMotion motion && _start.HasValue)
 			_end = motion.Position;
@@ -228,6 +246,8 @@ public sealed class UnitOrders(UnitWorld world, MapCamera camera, int playerId, 
 		if (button.ButtonIndex == MouseButton.Left)
 		{
 			_end = button.Position;
+			if (button.Pressed && _pressedPosition != button.Position)
+				PrimeHit(button.Position);
 			if (button.Pressed && button.DoubleClick && SelectMatching(button.ShiftPressed))
 				CancelDrag();
 			else if (button.Pressed)
@@ -235,6 +255,15 @@ public sealed class UnitOrders(UnitWorld world, MapCamera camera, int playerId, 
 			else if (DragButton == MouseButton.Left)
 			{
 				if (SelectionBox is Rect2 box) SelectBox(box, button.ShiftPressed);
+				else if (_pressedUnit is { IsZombie: true } hit)
+				{
+					// While the button is held a LAN update may move or remove the target.
+					if (world.Units.TryGetValue(hit.Id, out var enemy) && world.Fog?.IsVisible((Vector2I)enemy.Position) != false)
+					{
+						if (allowAttack && _selected.Count > 0) MoveTo(enemy.Position, button.ShiftPressed, UnitOrderKind.AttackUnit, enemy.Id);
+						else Inspect(enemy);
+					}
+				}
 				else SelectAt(button.ShiftPressed);
 				CancelDrag();
 			}
@@ -259,7 +288,7 @@ public sealed class UnitOrders(UnitWorld world, MapCamera camera, int playerId, 
 			if (unit.IsZombie && world.Fog?.IsVisible((Vector2I)unit.Position) == false) continue;
 			var feet = UnitView.DisplayFeet(world, unit, projection, DisplayFraction);
 			float scale = unit.IsZombie ? UnitArt.Scale(unit.Definition.Type) : 1;
-			float lift = unit.State == ZombieState.Vaulting ? UnitView.VaultLift(unit, world.Tick) : 0;
+			float lift = unit.State == ZombieState.Vaulting ? UnitView.VaultLift(unit, world.Tick, DisplayFraction) : 0;
 			var center = canvas * (feet + Vector2.Up * (lift + (unit.IsZombie ? 12 * scale : 8)));
 			float radius = Mathf.Max(6, (unit.IsZombie ? 14 * scale : 11) * zoom);
 			float distance = center.DistanceSquaredTo(screen);
@@ -280,12 +309,12 @@ public sealed class UnitOrders(UnitWorld world, MapCamera camera, int playerId, 
 
 	private bool SelectMatching(bool append)
 	{
-		var clicked = FindAt(_end);
+		var clicked = _pressedUnit;
 		if (clicked == null) return false;
 		if (clicked.IsZombie)
 		{
-			Inspect(clicked);
-			return true;
+			if (_selected.Count == 0) Inspect(clicked);
+			return _selected.Count == 0;
 		}
 
 		BeginSelection(append);
@@ -312,14 +341,10 @@ public sealed class UnitOrders(UnitWorld world, MapCamera camera, int playerId, 
 	private void SelectAt(bool append)
 	{
 		BeginSelection(append);
-		var nearest = FindAt(_end);
-		if (nearest == null) return;
-		if (nearest.IsZombie) Inspect(nearest);
-		else
-		{
-			_selected.Add(nearest.Id);
-			Acknowledge(UnitReply.Select);
-		}
+		var nearest = _pressedUnit;
+		if (nearest == null || !world.Units.ContainsKey(nearest.Id)) return;
+		_selected.Add(nearest.Id);
+		Acknowledge(UnitReply.Select);
 	}
 
 	internal bool SelectBox(Rect2 box, bool append)

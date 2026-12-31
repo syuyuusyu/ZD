@@ -9,12 +9,18 @@ public partial class BuildingView
         new(28, 543, 461, 423), new(545, 463, 445, 525), new(1030, 597, 479, 370)
     ];
     private Texture2D _doomAtlas;
+    private Texture2D _doomTop;
     private Image _doomAlpha;
     private System.Collections.Generic.IReadOnlyList<DoomBuilding> _doomSource;
     private DoomBuilding[] _doomDrawOrder = Array.Empty<DoomBuilding>();
 
     private void EnsureDoomAtlas()
     {
+        if (!_isometric)
+        {
+            _doomTop ??= GD.Load<Texture2D>("res://assets/buildings/doom-town-top.png");
+            return;
+        }
         if (_doomAtlas != null) return;
         _doomAtlas = GD.Load<Texture2D>("res://assets/buildings/doom-town.png");
         _doomAlpha = _doomAtlas.GetImage();
@@ -40,12 +46,16 @@ public partial class BuildingView
 
     private Rect2 DoomSpriteRect(DoomBuilding building, out Rect2 source)
     {
-        source = DoomRegions[(int)building.Kind];
         var projection = _camera.Projection;
-        float width = building.Size * (_isometric ? 64f : 40f);
-        float height = _isometric ? width * source.Size.Y / source.Size.X : building.Size * 40f;
-        var center = projection.ToWorld(building.Center);
-        if (!_isometric) return new Rect2(center - new Vector2(width, height) / 2, new Vector2(width, height));
+        if (!_isometric)
+        {
+            int index = (int)building.Kind;
+            source = new Rect2(index % 3 * 512, index / 3 * 512, 512, 512).Grow(-4);
+            return new Rect2(projection.ToWorld(building.Origin), projection.ToWorld(Vector2.One * building.Size));
+        }
+        source = DoomRegions[(int)building.Kind];
+        float width = building.Size * 64f;
+        float height = width * source.Size.Y / source.Size.X;
         var anchor = projection.ToWorld((Vector2)building.Origin + Vector2.One * building.Size);
         return new Rect2(anchor.X - width / 2, anchor.Y - height, width, height);
     }
@@ -62,7 +72,8 @@ public partial class BuildingView
             var rect = DoomSpriteRect(building, out var source);
             if (!visible.Intersects(rect)) continue;
 
-            DrawTextureRectRegion(_doomAtlas, rect, source);
+            DrawTextureRectRegion(_isometric ? _doomAtlas : _doomTop, rect, source);
+            if (!_isometric) DrawTopBorder(rect);
             DrawDoomMeters(building, rect);
         }
     }
@@ -104,7 +115,7 @@ public partial class BuildingView
             var building = town[i];
             if (_world.Fog?.IsVisible(building) == false) continue;
             var rect = DoomSpriteRect(building, out var source);
-            if (DoomPixelHit(point, rect, source)) return building;
+            if (_isometric ? DoomPixelHit(point, rect, source) : rect.HasPoint(point)) return building;
         }
         return null;
     }

@@ -8,7 +8,7 @@ public enum Product : byte
     Cottages, StoneHouses, PowerPlants, Foundries, AdvancedMills, AdvancedFarms, AdvancedQuarries,
     OilPlatforms, EngineeringCenters, RocketTroopers, Mechs, Mutants, Flamer, RocketTrooper, Mech, Mutant, Oil, Observer,
     CrystalPalace, ImmortalsAcademy, VictoryMemorial, SolarAirship, AtlasConverter, ObserverResearch,
-    LookoutTowers, RadarTowers
+    LookoutTowers, RadarTowers, WoodenTraps, IronTraps
 }
 public enum ProductionAction : byte { Queue, CancelLast, Disinfect, Buy, Sell, Upgrade, CancelUpgrade }
 
@@ -22,7 +22,12 @@ public sealed record EconomyBuilding(BuildingDefinition Definition, Price Cost, 
     int Workers, int Food, int Energy, int Population, int Defense, Product? Requires = null);
 
 public sealed record EconomyProduct(BuildingKind Facility, Price Cost, int Ticks, UnitType? Unit, int Upkeep,
-    Product? Requires = null, int OilUpkeep = 0);
+    Product? Requires = null, int OilUpkeep = 0, Product? AlsoRequires = null)
+{
+    public bool PrerequisitesMet(int mask) =>
+        (!Requires.HasValue || EconomyRules.IsResearched(mask, Requires.Value)) &&
+        (!AlsoRequires.HasValue || EconomyRules.IsResearched(mask, AlsoRequires.Value));
+}
 
 public readonly record struct EconomyStatus(int Gold, int Wood, int Stone, int Iron, int Workers, int Food,
     int Energy, int Population, int GoldRate, int WoodRate, int StoneRate, int IronRate, int TechMask, int MineGoldRate,
@@ -152,6 +157,10 @@ public static class EconomyRules
             workers: 10, food: 20, energy: 30, people: 10),
         [BuildingKind.Wall] = Site(BuildingKind.Wall, 1, 400, 10, new(10, 3), 0, 0),
         [BuildingKind.StoneWall] = Site(BuildingKind.StoneWall, 1, 800, 15, new(20, Stone: 3), 0, 0),
+        [BuildingKind.WoodenTrap] = Site(BuildingKind.WoodenTrap, 1, 120, 5, new(15, 3), 0, 0,
+            requires: Product.WoodenTraps),
+        [BuildingKind.IronTrap] = Site(BuildingKind.IronTrap, 1, 240, 8, new(30, Iron: 3), 0, 0,
+            requires: Product.IronTraps),
         [BuildingKind.WoodWatchtower] = Site(BuildingKind.WoodWatchtower, 1, 600, 15, new(50, 10), 0, 0),
         [BuildingKind.StoneWatchtower] = Site(BuildingKind.StoneWatchtower, 1, 1200, 20, new(100, Stone: 10), 0, 0),
         [BuildingKind.LookoutTower] = Site(BuildingKind.LookoutTower, 1, 300, 30, new(300, 10, Workers: 1), 0, 75,
@@ -261,7 +270,10 @@ public static class EconomyRules
         [Product.AtlasConverter] = WonderResearch(BuildingKind.AtlasConverter, BuildingKind.Foundry, Product.Foundries),
         [Product.LookoutTowers] = new(BuildingKind.Workshop, new(300, 10), 50 * Second, null, 0),
         [Product.RadarTowers] = new(BuildingKind.Foundry, new(800, 10, 10, 10), 50 * Second, null, 0,
-            Product.Foundries)
+            Product.Foundries),
+        [Product.WoodenTraps] = new(BuildingKind.Workshop, new(300, 10), 50 * Second, null, 0),
+        [Product.IronTraps] = new(BuildingKind.Foundry, new(800, Iron: 10), 50 * Second, null, 0,
+            Product.WoodenTraps, AlsoRequires: Product.Foundries)
     };
 
     private static readonly Dictionary<BuildingKind, Product[]> FacilityMenus = Products
@@ -281,6 +293,8 @@ public static class EconomyRules
         Product.ObserverResearch => ObserverUnlockFlag,
         Product.LookoutTowers => 1 << 9,
         Product.RadarTowers => 1 << 28,
+        Product.WoodenTraps => 1 << 24,
+        Product.IronTraps => 1 << 25,
         _ => product < Product.Observer && Item(product) is { Unit: null } ? 1 << (int)product : 0
     };
 
@@ -294,7 +308,7 @@ public static class EconomyRules
         {
             int bit = ResearchFlag(product);
             if ((mask & bit) == 0) continue;
-            if (item.Requires is Product required && !IsResearched(mask, required)) return false;
+            if (!item.PrerequisitesMet(mask)) return false;
             remaining &= ~bit;
         }
         return remaining == 0;
@@ -324,8 +338,6 @@ public sealed partial class UnitWorld
 
     public void StartEconomy(bool cooperative = false, HordeDifficulty difficulty = HordeDifficulty.Maximum)
     {
-        if (cooperative && _map.RandomEconomy)
-            throw new System.InvalidOperationException("Random economy maps only support single player.");
         if (Tick != 0 || BaseId != 0 || _units.Count != 0 || _buildings.Count != 0)
             throw new System.InvalidOperationException("Economy requires a fresh world.");
         if (difficulty is < HordeDifficulty.Trial or > HordeDifficulty.Maximum)

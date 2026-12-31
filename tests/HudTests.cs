@@ -19,6 +19,7 @@ public partial class HudTests : Node
             ((Button)game.FindChild("StartRandom", true, false)).EmitSignal(Button.SignalName.Pressed);
             Check(game.GetNode<MapCamera>("Camera").Projection.Extent == 216, "Default economy map size");
             Check(game.World.EconomyEnabled && game.World.Tick == 0, "Economy match did not start");
+            TestHordeMarkers();
             TestCursors(game);
             TestResourceUsage(game.World.Economy(1));
             TestPauseAndBuildMenu(game);
@@ -49,6 +50,70 @@ public partial class HudTests : Node
     {
         Check(account.WorkersUsed == 5 && account.FoodUsed == 1 && account.EnergyUsed == 0,
             $"Starting resource usage was wrong: workers {account.WorkersUsed}, food {account.FoodUsed}, energy {account.EnergyUsed}");
+    }
+
+    private static void TestHordeMarkers()
+    {
+        var markers = new HordeMarkers();
+        markers.Reset(200, 0, DefensePhase.Preparing, true);
+        var positions = markers.Positions();
+        Check(positions.Length == 1 && positions[0].Y < 10 && positions[0].X == 100,
+            "North horde warning did not place one marker near the north side");
+
+        markers.Reset(200, 4, DefensePhase.Preparing, true);
+        positions = markers.Positions();
+        Check(positions.Length == 2 && positions[0].Y < 10 && positions[1].Y > 190,
+            "Two-front horde warning did not mark both sides");
+        markers.Reset(200, 6, DefensePhase.Preparing, true);
+        positions = markers.Positions();
+        Check(positions.Length == 2 && positions[0].X > 190 && positions[1].X < 10 &&
+            positions[0].Y == 100 && positions[1].Y == 100, "East-west warning did not mark both edges");
+        markers.Reset(200, 5, DefensePhase.Preparing, true);
+        Check(markers.Positions().Length == 4, "Four-front horde warning did not mark all sides");
+        markers.Reset(200, 0, DefensePhase.Preparing, false);
+        Check(markers.Positions().IsEmpty, "Unwarned preparation showed horde markers");
+
+        var runner = UnitDefinition.For(UnitType.Runner);
+        var pack = new Vector2(35.4f, 41.4f);
+        markers.Reset(200, 0, DefensePhase.Fighting, false);
+        markers.Track(new Unit(1, 0, pack, runner, true));
+        markers.Track(new Unit(2, 0, pack + Vector2.Right, runner, false));
+        markers.Track(new Unit(3, 0, pack + Vector2.Down, runner, true) { Health = 0 });
+        Check(markers.Positions().IsEmpty, "Roamers, dead or lone assailants gave away a position");
+        markers.Track(new Unit(4, 0, pack + Vector2.Left, runner, true));
+        positions = markers.Positions();
+        Check(positions.Length == 1 && positions[0].DistanceTo(pack) < 10 && positions[0] != pack,
+            "Expected an approximate marker at the group, not the exact enemy position");
+        var largerPack = new Vector2(156, 153);
+        for (int i = 0; i < 3; i++)
+            markers.Track(new Unit(5 + i, 0, largerPack + Vector2.Down * i, runner, true));
+        positions = markers.Positions();
+        Check(positions.Length == 1 && positions[0].DistanceTo(largerPack) < 10,
+            "Single-front marker missed the denser group");
+
+        markers.Reset(200, 5, DefensePhase.Fighting, false);
+        int id = 0;
+        foreach (var front in new[] { Vector2.Up, Vector2.Right, Vector2.Down, Vector2.Left })
+        {
+            var point = new Vector2(103, 103) + front * 70;
+            markers.Track(new Unit(++id, 0, point, runner, true));
+            markers.Track(new Unit(++id, 0, point + Vector2.Right, runner, true));
+        }
+        Check(markers.Positions().Length == 4, "Fighting markers merged distant fronts");
+        markers.Reset(200, 6, DefensePhase.Fighting, false);
+        foreach (int x in new[] { 22, 23, 172, 173 })
+            markers.Track(new Unit(++id, 0, new Vector2(x, 85), runner, true));
+        positions = markers.Positions();
+        Check(positions.Length == 2 && positions[0].X > 150 && positions[1].X < 50,
+            "East-west groups in the same northern half merged");
+        markers.Reset(200, 0, DefensePhase.Fighting, false);
+        pack += new Vector2(40, 50);
+        markers.Track(new Unit(1, 0, pack, runner, true));
+        markers.Track(new Unit(4, 0, pack + Vector2.Left, runner, true));
+        positions = markers.Positions();
+        Check(positions.Length == 1 && positions[0].DistanceTo(pack) < 10, "Marker did not follow the horde");
+        markers.Reset(200, 0, DefensePhase.Preparing, false);
+        Check(markers.Positions().IsEmpty, "Horde markers remained after the wave ended");
     }
 
     private static void TestCursors(Main game)
@@ -84,6 +149,24 @@ public partial class HudTests : Node
             game._UnhandledInput(new InputEventKey { Keycode = key, Pressed = false });
         }
 
+        game.Orders.ClearSelection();
+        int beforeExitMenu = game.World.Tick;
+        Key(Godot.Key.Escape);
+        var exitMenu = (CanvasLayer)game.FindChild("ExitMenu", true, false);
+        Check(exitMenu.Visible, "Escape with no selection did not open the exit menu");
+        game._PhysicsProcess(0.05);
+        Check(game.World.Tick == beforeExitMenu, "Simulation advanced while the exit menu was open");
+        game._Input(new InputEventKey { Keycode = Godot.Key.Escape, Pressed = true });
+        Check(!exitMenu.Visible, "Escape did not dismiss the open exit menu");
+        game._PhysicsProcess(0.05);
+        Check(game.World.Tick == beforeExitMenu + 1, "Dismissing the exit menu did not resume simulation");
+        Key(Godot.Key.Escape);
+        Check(exitMenu.Visible, "Escape did not reopen the exit menu during play");
+        ((Button)game.FindChild("ExitResume", true, false)).EmitSignal(Button.SignalName.Pressed);
+        Check(!exitMenu.Visible, "Exit-menu resume did not close the menu");
+        game._PhysicsProcess(0.05);
+        Check(game.World.Tick == beforeExitMenu + 2, "Exit-menu resume did not continue simulation");
+
         var hud = game.GetNode<MapHud>("Overlay/Hud");
         int beforePause = game.World.Tick;
         Key(Godot.Key.Space);
@@ -108,7 +191,7 @@ public partial class HudTests : Node
 
         Key(Godot.Key.Escape);
         Check(Mode(game) == CommandMode.BuildMenu && hud.BuildPage == 5 &&
-            Field<BuildingDefinition>(game, "_tool") == null,
+            Field<BuildingDefinition>(game, "_tool") == null && !exitMenu.Visible,
             "First Escape did not clear the selected building while paused");
         Key(Godot.Key.Escape);
         Check(Mode(game) == CommandMode.BuildMenu && hud.BuildPage == 0,
@@ -424,6 +507,49 @@ public partial class HudTests : Node
         game._PhysicsProcess(0.05);
         Check(workshop.Health == workshop.Definition.MaxHealth && workshop.Jobs.SequenceEqual([Product.Farms, fourth]),
             "Y should repair the workshop without changing its queue");
+
+        int repairAllCommands = 0;
+        world.BuildResolved += (command, result) =>
+        {
+            if (command.Action == BuildAction.RepairAll)
+            {
+                Check(command.PlayerId == 1 && result == CommandResult.Success,
+                    "Global repair command did not succeed for the local player");
+                repairAllCommands++;
+            }
+        };
+        var headquarters = world.Buildings.Values.Single(b => b.Definition.Kind == BuildingKind.Headquarters);
+        headquarters.Health -= 20;
+        workshop.Health -= 10;
+        Press(Key.Escape);
+        Check(game.SelectedBuildings.Count == 0, "Escape did not clear the workshop before global repair");
+        var globalRepairPoint = DeckPoint(size, 1160, 108);
+        Check(hud.BarSlot(globalRepairPoint, CommandMode.Normal) == 109,
+            "Global repair was not available with no building selected");
+        Click(game, globalRepairPoint);
+        game._PhysicsProcess(0.05);
+        Check(headquarters.Health == headquarters.Definition.MaxHealth &&
+            workshop.Health == workshop.Definition.MaxHealth && repairAllCommands == 1 &&
+            game.SelectedBuildings.Count == 0,
+            "Global repair did not repair all damaged buildings exactly once without selecting a building");
+
+        headquarters.Health -= 20;
+        workshop.Health -= 10;
+        Select(workshop);
+        var singleRepairPoint = DeckPoint(size, 1160, 172);
+        Check(hud.BarSlot(globalRepairPoint, CommandMode.Normal) == 109 &&
+            hud.BarSlot(singleRepairPoint, CommandMode.Normal) == 107,
+            "Global and selected-building repair buttons conflicted");
+        Click(game, singleRepairPoint);
+        game._PhysicsProcess(0.05);
+        Check(workshop.Health == workshop.Definition.MaxHealth && headquarters.Health < headquarters.Definition.MaxHealth &&
+            repairAllCommands == 1 && game.SelectedBuildings.SetEquals([workshop.Id]),
+            "Single-building repair affected other buildings or cleared the selection");
+        Click(game, globalRepairPoint);
+        game._PhysicsProcess(0.05);
+        Check(headquarters.Health == headquarters.Definition.MaxHealth && repairAllCommands == 2 &&
+            game.SelectedBuildings.SetEquals([workshop.Id]),
+            "Global repair with a building selected did not retain the selection");
         Press(Key.F1);
         camera.CenterOn(camera.Projection.ToWorld((barracks.Center + workshop.Center) / 2));
         Vector2 Screen(Building site) => game.GetCanvasTransform() * camera.Projection.ToWorld(site.Center);
@@ -447,12 +573,48 @@ public partial class HudTests : Node
         Check(barracks.Jobs.SequenceEqual([Product.Ranger, Product.Ranger]), "Repeated training did not queue");
         int training = barracks.WorkTicks, research = workshop.WorkTicks;
         Press(Key.Space);
+        void RightClick(Vector2 logical)
+        {
+            var screen = game.GetCanvasTransform() * camera.Projection.ToWorld(logical);
+            foreach (bool pressed in new[] { true, false })
+                game._UnhandledInput(new InputEventMouseButton
+                    { ButtonIndex = MouseButton.Right, Pressed = pressed, Position = screen });
+        }
+        var rally = barracks.Center + new Vector2(2.25f, -3.5f);
+        RightClick(rally);
+        Check(barracks.RallyPoint?.IsEqualApprox(rally) == true && workshop.RallyPoint == null,
+            "Paused right-click did not set the active barracks rally point");
+        Press(Key.Tab);
+        RightClick(barracks.Center);
+        Check(barracks.RallyPoint?.IsEqualApprox(rally) == true, "The workshop panel changed the barracks rally point");
+        Press(Key.Tab);
+        Press(Key.F1);
+        camera.CenterOn(camera.Projection.ToWorld(barracks.Center));
+        rally = barracks.Center + new Vector2(-3.5f, -2.25f);
+        RightClick(rally);
+        Check(barracks.RallyPoint?.IsEqualApprox(rally) == true, "Changing projection broke rally placement");
+        game.Orders.SelectMembers([world.Units.Values.First(u => u.CanControl(1)).Id]);
+        RightClick(barracks.Center);
+        Check(barracks.RallyPoint?.IsEqualApprox(rally) == true, "Mixed selection changed rally instead of ordering troops");
+        game.Orders.ClearSelection();
+        RightClick(barracks.Center);
+        Check(barracks.RallyPoint == null && barracks.WorkTicks == training, "Right-click on self did not clear rally");
+        Press(Key.F1);
         Click(game, DeckPoint(size, 1160, 48));
         Click(game, Cell(size, 5));
         Check(hud.BuildPage == 6 && hud.BuildChoice(7) == 0 &&
+            hud.BuildChoice(8) == 47 && hud.BuildChoice(9) == 48 &&
             hud.BuildChoice(10) == 45 && hud.BuildChoice(11) == 46,
-            "Defense category or lookout/radar slots");
-        Click(game, DeckPoint(size, 1160, 108));
+            "Defense category or trap and scouting slots");
+        Press(Key.Key9);
+        Check(Field<BuildingDefinition>(game, "_tool")?.Kind == BuildingKind.WoodenTrap, "9 did not select wood traps");
+        Press(Key.Key0);
+        Check(Field<BuildingDefinition>(game, "_tool")?.Kind == BuildingKind.IronTrap, "0 did not select iron traps");
+        Press(Key.Escape);
+        Check(hud.BarSlot(globalRepairPoint, CommandMode.Build) == 109 &&
+            hud.BarSlot(DeckPoint(size, 1160, 172), CommandMode.Build) == 103,
+            "Build-menu back action did not move below the global repair row");
+        Click(game, DeckPoint(size, 1160, 172));
         Check(hud.BuildPage == 0, "Global back did not return to categories");
         Click(game, Cell(size, 6));
         Check(hud.BuildPage == 7 && hud.BuildChoice(0) == 40 && hud.BuildChoice(4) == 44,
@@ -484,12 +646,13 @@ public partial class HudTests : Node
         var foundry = world.Buildings.Values.Single(b => b.Origin == foundryOrigin &&
             b.Definition.Kind == BuildingKind.Foundry);
         Select(foundry);
-        Check(EconomyRules.ProductsFor(BuildingKind.Foundry).Length == 11 &&
+        Check(EconomyRules.ProductsFor(BuildingKind.Foundry).Length == 12 &&
             hud.ProductionKey(9, out var tenthResearch) == ProductionAction.Queue &&
             tenthResearch == Product.AtlasConverter &&
             hud.ProductionKey(10, out var eleventhResearch) == ProductionAction.Queue &&
-            eleventhResearch == Product.RadarTowers,
-            "Foundry did not preserve the tenth and append the eleventh research actions");
+            eleventhResearch == Product.RadarTowers &&
+            hud.ProductionKey(11, out var twelfthResearch) == ProductionAction.Queue &&
+            twelfthResearch == Product.IronTraps, "Foundry research slots shifted");
         world.SetInstantProduction(false);
         world.IndustryTestSetTech(1, Product.StoneWorkshops);
         world.IndustryTestSetTech(1, Product.Foundries);
@@ -517,6 +680,17 @@ public partial class HudTests : Node
         for (int i = 0; i < 4; i++) game._PhysicsProcess(0.05);
         Check(world.Economy(1).Unlocked(Product.LookoutTowers) && world.Economy(1).Unlocked(Product.RadarTowers),
             "Completed scouting research did not unlock both towers");
+        world.IndustryTestSetStock(EconomyRules.Item(Product.WoodenTraps).Cost);
+        Press(Key.X);
+        game._PhysicsProcess(0.05);
+        Check(world.Economy(1).Unlocked(Product.WoodenTraps), "Workshop X did not research wooden traps");
+        Select(foundry);
+        world.IndustryTestSetStock(EconomyRules.Item(Product.IronTraps).Cost);
+        Check(hud.EconomyActionAt(Cell(size, 11), out var trap) == ProductionAction.Queue && trap == Product.IronTraps,
+            "Twelfth foundry button did not target iron traps");
+        Press(Key.G);
+        game._PhysicsProcess(0.05);
+        Check(world.Economy(1).Unlocked(Product.IronTraps), "Foundry G did not research iron traps");
     }
 
     private static Vector2I FindBuildable(UnitWorld world, BuildingKind kind)

@@ -29,16 +29,13 @@ public partial class BuildingView
         bool running = MachineryRunning(b) && (kind != BuildingKind.AtlasConverter || _world.AtlasHasFeedstock(b));
         Color tint = running ? Colors.White : new Color(0.67f, 0.69f, 0.74f);
         Polygon(corners, new Color("1b202380"));
-        if (!_isometric) Outline(corners, _trim, 1.5f);
         if (kind == BuildingKind.SolarAirship)
         {
-            DrawAirship(sprite, _isometric ? corners[2] : At(corners, 0.5f, 1), clock, tint);
+            DrawAirship(sprite, corners[2], clock, tint);
             return;
         }
         Vector2 size = SpriteSize(kind, sprite);
-        if (!_isometric) size *= b.Definition.Size * 40 / Mathf.Max(size.X, size.Y);
-        var anchor = _isometric ? corners[2] - new Vector2(size.X / 2, size.Y) :
-            At(corners, 0.5f, 0.5f) - size / 2;
+        var anchor = corners[2] - new Vector2(size.X / 2, size.Y);
         DrawTextureRect(sprite, new Rect2(anchor, size), false, tint);
     }
 
@@ -59,18 +56,14 @@ public partial class BuildingView
         float phase = Mathf.Tau * (clock % 200) / 200;
         float wind = AnimationsEnabled ? Mathf.Sin(2 * phase) : 0;
         float lift = AnimationsEnabled ? Mathf.Sin(3 * phase) : 0;
-        float scale = _isometric ? 0.4f : 0.112f;
-        float baseScale = _isometric ? 0.54f : 0.16f;
+        const float scale = 0.4f, baseScale = 0.54f;
         var station = front - new Vector2(492, 1536) * baseScale;
         var ship = front + new Vector2(-490 + 7 * wind, -1420 + 9 * lift) * scale;
         DrawSetTransform(station, 0, Vector2.One * baseScale);
         Region(sprite, new Rect2(0, 1180, 1024, 356), tint);
         DrawSetTransform(Vector2.Zero);
-        if (_isometric)
-        {
-            _airshipBounds = new Rect2(ship + Vector2.Right * (70 * scale), new Vector2(890, 960) * scale);
-            tint.A *= _airshipOpacity;
-        }
+        _airshipBounds = new Rect2(ship + Vector2.Right * (70 * scale), new Vector2(890, 960) * scale);
+        tint.A *= _airshipOpacity;
         for (int i = 0; i < CableX.Length; i++)
         {
             var a = ship + new Vector2(CableX[i], 630) * scale;

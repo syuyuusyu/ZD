@@ -169,8 +169,10 @@ public partial class DefenseTests : Node
         world.StartDefense();
         (int Runners, int Executives, int Chubbies)[] counts =
             [(50, 0, 0), (90, 10, 0), (176, 20, 4), (430, 60, 10), (820, 160, 20)];
+        int[] directions = [0, 1, 2, 4, 5]; // North, east, south, north/south, all.
         foreach (var expected in counts)
         {
+            Check(world.WaveDirection == directions[world.Wave - 1], $"Wrong trial direction in wave {world.Wave}");
             world.RequestWave();
             world.Step();
             int Count(UnitType type) => world.Units.Values.Count(u => u.Assailant && u.Definition.Type == type);
@@ -296,7 +298,8 @@ public partial class DefenseTests : Node
         var fresh = (Main)GetTree().CurrentScene;
         Check(fresh.World == null, "Restart must wait for the pre-match settings");
         var tuning = fresh.GetChildren().OfType<UnitTuningMenu>().Single();
-        ((Button)tuning.FindChild("Start", true, false)).EmitSignal(Button.SignalName.Pressed);
+        // Restart loads Main as the root, where the embedded test scene's short-game button is absent.
+        tuning.Call("Submit", 1);
         Check(fresh.World != w && fresh.World.Wave == 1 && fresh.World.SecondsLeft == 40 &&
             fresh.World.TotalSpawned == 0 && fresh.World.Buildings.Count == 1 && fresh.World.Units.Count == 100 + onMap && fresh.World.ZombieCount == onMap &&
             fresh.World.Points(1) == 800 && fresh.Orders.Selected.Count == 0, "Restart leaked state");

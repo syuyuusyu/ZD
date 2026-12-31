@@ -95,15 +95,19 @@ public sealed partial class TestMap
         BuildingChanged?.Invoke(new(tick, Version, site.Origin, site.Size, destroyed ? site.Id : 0, destroyed ? 0 : site.Id));
     }
 
-    internal void RestoreDoomSite(DoomBuilding site)
+    internal void RestoreDoomSite(DoomBuilding site) =>
+        StampDoomSite(site, occupied: site.Health != 0);
+
+    internal void ClearDoomSite(DoomBuilding site) => StampDoomSite(site, occupied: false);
+
+    private void StampDoomSite(DoomBuilding site, bool occupied)
     {
         _doomCells ??= new DoomBuilding[Extent, Extent];
-        bool destroyed = site.Health == 0;
         for (int y = site.Origin.Y; y < site.Origin.Y + site.Size; y++)
         for (int x = site.Origin.X; x < site.Origin.X + site.Size; x++)
         {
-            _doomCells[x, y] = destroyed ? null : site;
-            _buildings[x, y] = destroyed ? 0 : site.Id;
+            _doomCells[x, y] = occupied ? site : null;
+            _buildings[x, y] = occupied ? site.Id : 0;
         }
     }
 }

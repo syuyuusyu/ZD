@@ -34,15 +34,15 @@ public partial class MapHud : Node2D
     private static readonly Color Warning = new("ff9066");
     private int _version;
     private double _refused;
-    private double _saveNoticeTime;
-    private string _saveNotice;
-    private bool _saveError;
+    private double _noticeTime;
+    private string _notice;
+    private bool _noticeError;
 
-    internal void ShowSaveNotice(string message, bool error = false)
+    internal void ShowNotice(string message, bool error = false, double seconds = 4)
     {
-        _saveNotice = message;
-        _saveError = error;
-        _saveNoticeTime = 4;
+        _notice = message;
+        _noticeError = error;
+        _noticeTime = seconds;
         QueueRedraw();
     }
     private string _reason;
@@ -59,7 +59,7 @@ public partial class MapHud : Node2D
 
     public override void _Process(double delta)
     {
-        if (_saveNoticeTime > 0 && (_saveNoticeTime -= delta) <= 0) QueueRedraw();
+        if (_noticeTime > 0 && (_noticeTime -= delta) <= 0) QueueRedraw();
         if (_economyNoticeTime > 0 && (_economyNoticeTime = Math.Max(0, _economyNoticeTime - delta)) == 0) QueueRedraw();
         if (_refused > 0 && (_refused -= delta) <= 0) QueueRedraw();
     }
@@ -73,6 +73,18 @@ public partial class MapHud : Node2D
 
     public void OnBuild(BuildCommand command, CommandResult result)
     {
+        if (command.Action == BuildAction.RepairAll)
+        {
+            ShowNotice(result switch
+            {
+                CommandResult.Success => "已修复当前资源能修满的己方建筑",
+                CommandResult.Undamaged => "当前没有可维修的己方建筑",
+                CommandResult.RepairCooldown => "受损建筑尚在维修冷却中",
+                CommandResult.Duplicate => "全局维修指令已处理",
+                _ => Reason(result)
+            }, result != CommandResult.Success, 2);
+            return;
+        }
         if (command.Action == BuildAction.Repair)
         {
             _economyNoticeTime = 0;
@@ -219,6 +231,7 @@ public partial class MapHud : Node2D
         41 => BuildingKind.ImmortalsAcademy, 42 => BuildingKind.VictoryMemorial,
         43 => BuildingKind.SolarAirship, 44 => BuildingKind.AtlasConverter,
         45 => BuildingKind.LookoutTower, 46 => BuildingKind.RadarTower,
+        47 => BuildingKind.WoodenTrap, 48 => BuildingKind.IronTrap,
         _ => BuildingKind.Headquarters
     };
 
@@ -291,6 +304,7 @@ public partial class MapHud : Node2D
         UnitOrderKind.ForceMove => "强制移动",
         UnitOrderKind.Move => "移动",
         UnitOrderKind.AttackMove => "攻击移动",
+        UnitOrderKind.AttackUnit => "锁定攻击",
         UnitOrderKind.Patrol => "巡逻",
         _ => "待命"
     };
@@ -342,7 +356,8 @@ public partial class MapHud : Node2D
     private string Hint()
     {
         if (_refused > 0) return _reason;
-        if (_buildingSelectionCount > 0 && _mode == CommandMode.Normal) return BuildingSelectionHint();
+        if (_buildingSelectionCount > 0 && _mode == CommandMode.Normal)
+            return (_selectedCount > 0 ? "左键点可见丧尸锁定攻击 · " : "") + BuildingSelectionHint();
         if (_mode == CommandMode.Edit) return "左键  放岩 / 挖岩 / 架桥 / 拆桥      右键 / Esc  退出";
         if (_mode == CommandMode.ForceMove) return "左键  强制移动    Shift  追加    右键 / Esc  退出";
         if (_mode == CommandMode.AttackMove) return "左键  攻击移动    Shift  追加    右键 / Esc  退出";
@@ -370,7 +385,7 @@ public partial class MapHud : Node2D
             return $"{Label(_tool)}  {_tool.Size} × {_tool.Size}      {action}      右键 / Esc  退出";
         }
         return _selectedCount > 0
-            ? "右键  移动    Shift  追加    Ctrl + 1～9  编队    双按定位"
+            ? "左键点可见丧尸  锁定攻击/追击    右键  移动    Shift  追加    Ctrl + 1～9  编队    双按定位"
             : "左键  点选 / 框选    贴边 / 中键  平移    滚轮  缩放    F11  全屏";
     }
 
@@ -405,6 +420,8 @@ public partial class MapHud : Node2D
     {
         if (_camera == null) return;
         var size = GetViewportRect().Size;
+        if (_mode == CommandMode.Normal && _orders?.Selected.Count == 0)
+            DrawRallyPoints();
         if (_box is Rect2 box)
         {
             DrawRect(box, MatchMint with { A = 0.11f });
@@ -447,14 +464,31 @@ public partial class MapHud : Node2D
 
         DrawDeck(size);
         if (_phase is DefensePhase.Victory or DefensePhase.Defeat) DrawResult(size);
-        if (_saveNoticeTime > 0)
+        if (_noticeTime > 0)
         {
             float scale = ScaleFor(size);
             DrawSetTransform(new Vector2(size.X / 2, 0), 0, Vector2.One * scale);
-            float half = _font.GetStringSize(_saveNotice, fontSize: 19).X / 2;
+            float half = _font.GetStringSize(_notice, fontSize: 19).X / 2;
             Panel(new Rect2(-half - 22, 100, 2 * half + 44, 44));
-            Text(-half, 129, _saveNotice, _saveError ? Warning : MatchMint, 19);
+            Text(-half, 129, _notice, _noticeError ? Warning : MatchMint, 19);
             DrawSetTransform(Vector2.Zero, 0, Vector2.One);
+        }
+    }
+
+    // Draw only the player's order above the fog, without revealing the destination tile.
+    private void DrawRallyPoints()
+    {
+        for (int i = 0; i < _rallyBuildings.Count; i++)
+        {
+            var site = _rallyBuildings[i];
+            if (site.RallyPoint is not Vector2 target) continue;
+            Vector2 from = _canvas * _camera.Projection.ToWorld(site.Center);
+            Vector2 to = _canvas * _camera.Projection.ToWorld(target);
+            DrawLine(from, to, _ink, 4, true);
+            DrawLine(from, to, MatchGold, 2, true);
+            DrawCircle(to, 7, _ink);
+            DrawCircle(to, 5, MatchGold, false, 2, true);
+            HudIcon(new Rect2(to - new Vector2(9, 31), Vector2.One * 34), "flag");
         }
     }
 
@@ -473,6 +507,7 @@ public partial class MapHud : Node2D
         (0, true) => "右上", (1, true) => "右下", (2, true) => "左下", (4, true) => "右上、左下",
         (0, false) => "上方", (1, false) => "右侧", (2, false) => "下方", (4, false) => "上下两侧",
         (3, true) => "左上", (3, false) => "左侧",
+        (6, true) => "右下、左上", (6, false) => "左右两侧",
         _ => "四面"
     };
 

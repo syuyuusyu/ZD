@@ -20,7 +20,21 @@ internal static partial class RandomMapGenerator
         throw new InvalidOperationException($"No suitable economy layout for side {side}, seed {seed}.");
     }
 
-    private static MapLayout TryGenerateEconomy(int seed, int side, Random random)
+    internal static MapLayout GenerateCooperative(int seed, int side, CoopLayout layout)
+    {
+        if (side is < MinSide or > MaxSide) throw new ArgumentOutOfRangeException(nameof(side));
+        if (layout is not (CoopLayout.Shared or CoopLayout.Separate)) throw new ArgumentOutOfRangeException(nameof(layout));
+        var random = new Random(unchecked(seed * 397 + (layout == CoopLayout.Shared ? 173 : 313)));
+        var camps = CooperativeCamps.Create(seed, side, layout);
+        for (int attempt = 0; attempt < 8; attempt++)
+        {
+            var map = TryGenerateEconomy(seed, side, random, camps);
+            if (map != null) return map;
+        }
+        throw new InvalidOperationException($"No suitable cooperative layout for side {side}, seed {seed}, layout {layout}.");
+    }
+
+    private static MapLayout TryGenerateEconomy(int seed, int side, Random random, CooperativeCamps? camps = null)
     {
         int size = side + 2 * Margin, center = size / 2;
         int area = side * side;
@@ -39,6 +53,11 @@ internal static partial class RandomMapGenerator
         for (int y = Margin; y < inner.End.Y; y++)
         for (int x = Margin; x < inner.End.X; x++)
         {
+            if (camps is { } both)
+            {
+                if (!both.ProtectsTerrain(new(x, y), center)) cells[x, y] = Terrain.Dirt;
+                continue;
+            }
             int u = x - center, v = y - center;
             for (int i = 0; i < direction; i++) (u, v) = (v, -u - 1);
             int bend = (int)(6 * Math.Sin(Math.Max(0, u - 31) * 0.11));
@@ -110,7 +129,8 @@ internal static partial class RandomMapGenerator
                 cells[x, y] = Terrain.Dirt;
             }
 
-        if (!PlaceOpening(cells, center, random)) return null;
+        if (camps is { } startingCamps) startingCamps.PlaceResources(cells, seed);
+        else if (!PlaceOpening(cells, center, random)) return null;
 
         // Fill land isolated by terrain or landmarks before placing any remote resources.
         var reached = new bool[size, size];
@@ -142,7 +162,7 @@ internal static partial class RandomMapGenerator
                 cells[x, y - 1] == Terrain.Water || cells[x, y + 1] == Terrain.Water) cells[x, y] = Terrain.Grass;
         }
 
-        doomTown = DoomTownLayout.Place(seed, inner, cells, sites, pads, reached);
+        doomTown = DoomTownLayout.Place(seed, inner, cells, sites, pads, reached, camps);
         if (doomTown == null) return null;
         var townArea = doomTown.Area;
         for (int y = townArea.Position.Y; y < townArea.End.Y; y++)
@@ -248,15 +268,22 @@ internal static partial class RandomMapGenerator
             !Resources(Terrain.Iron, 80) || !Resources(Terrain.Gold, 45) || !Resources(Terrain.Oil, 15))
             return null;
         Scatter(Terrain.Grass, area * 32 / 100 - counts[(int)Terrain.Grass], 5, 16);
-        var wild = PlaceWildZombies(seed, inner, cells, reached, townArea);
-        var outskirts = doomTown.PlaceOutskirts(inner, cells, sites, reached, wild);
+        if (camps is { } finishedCamps && !finishedCamps.CheckConnections(cells, inner, doomTown, reached))
+            return null;
+        var wild = PlaceWildZombies(seed, inner, cells, reached, townArea, camps);
+        var outskirts = doomTown.PlaceOutskirts(inner, cells, sites, reached, wild, camps);
         if (outskirts == null) return null;
         doomTown = doomTown with { Outskirts = outskirts };
         // An already populated cell changes ownership instead of stacking two units.
         var occupied = new HashSet<Vector2I>(outskirts);
+        wild = Array.FindAll(wild, spawn => !occupied.Contains(spawn.Cell));
+        PlaceWildVaulters(wild, seed, inner, camps);
         return new MapLayout(seed, cells, sites, buildMargin: Margin, doomTown: doomTown)
         {
-            WildZombies = Array.FindAll(wild, spawn => !occupied.Contains(spawn.Cell))
+            Layout = camps?.Layout,
+            FirstCenter = camps?.First ?? default,
+            SecondCenter = camps?.Second ?? default,
+            WildZombies = wild
         };
     }
 

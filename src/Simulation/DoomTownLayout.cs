@@ -12,7 +12,7 @@ internal sealed record DoomTownLayout(DoomLot[] Lots, Vector2I[] Streets)
     // Expand from all four streets along walkable routes, not through a ridge
     // or across a lake. Keep the standard population intact on both settings.
     internal Vector2I[] PlaceOutskirts(Rect2I inner, Terrain[,] cells, MapSites sites,
-        bool[,] reached, WildSpawn[] wild)
+        bool[,] reached, WildSpawn[] wild, CooperativeCamps? camps = null)
     {
         int target = inner.Size.X switch { < 160 => 150, < 240 => 600, _ => 1200 };
         var result = new Vector2I[target];
@@ -42,8 +42,9 @@ internal sealed record DoomTownLayout(DoomLot[] Lots, Vector2I[] Streets)
         }
         while (queue.TryDequeue(out var cell))
         {
+            int distance = camps?.DistanceSquaredFromCell(cell) ?? ((cell - center) * 2 + Vector2I.One).LengthSquared();
             if (!sites.IsReserved(cell.X, cell.Y) && !standard.Contains(cell) &&
-                ((cell - center) * 2 + Vector2I.One).LengthSquared() >= 4 * 26 * 26)
+                distance >= 4 * CooperativeCamps.SafeRadius * CooperativeCamps.SafeRadius)
             {
                 result[count++] = cell;
                 if (count == target) return result;
@@ -95,7 +96,7 @@ internal sealed record DoomTownLayout(DoomLot[] Lots, Vector2I[] Streets)
     ];
 
     internal static DoomTownLayout Place(int seed, Rect2I inner, Terrain[,] cells, MapSites sites,
-        bool[,] pads, bool[,] reached)
+        bool[,] pads, bool[,] reached, CooperativeCamps? camps = null)
     {
         int side = inner.Size.X;
         var (plan, dimensions, roamerCount) = side switch
@@ -104,7 +105,7 @@ internal sealed record DoomTownLayout(DoomLot[] Lots, Vector2I[] Streets)
             < 240 => (Medium, new Vector2I(28, 24), 400),
             _ => (Large, new Vector2I(36, 32), 800)
         };
-        var center = inner.GetCenter();
+        var center = camps?.First ?? inner.GetCenter();
         int minimumDistance = Math.Max(36, side / 5);
         var region = inner.Grow(-4);
         int extent = cells.GetLength(0);
@@ -132,9 +133,10 @@ internal sealed record DoomTownLayout(DoomLot[] Lots, Vector2I[] Streets)
             for (int x = region.Position.X; x + size.X <= region.End.X; x++)
             {
                 int right = x + size.X, bottom = y + size.Y;
-                int dx = Math.Max(0, Math.Max(x - center.X, center.X - (right - 1)));
-                int dy = Math.Max(0, Math.Max(y - center.Y, center.Y - (bottom - 1)));
-                if (dx * dx + dy * dy < minimumDistance * minimumDistance) continue;
+                int minimumDistanceSquared = minimumDistance * minimumDistance;
+                if (DistanceSquared(center, x, y, right, bottom) < minimumDistanceSquared ||
+                    camps is { } both && DistanceSquared(both.Second, x, y, right, bottom) < minimumDistanceSquared)
+                    continue;
                 if (blocked[right, bottom] - blocked[x, bottom] - blocked[right, y] + blocked[x, y] != 0) continue;
                 if (random.Next(++matches) == 0) corner = new(x, y);
             }
@@ -173,5 +175,12 @@ internal sealed record DoomTownLayout(DoomLot[] Lots, Vector2I[] Streets)
             return new DoomTownLayout(lots, roamers) { Area = new(corner, size) };
         }
         return null;
+    }
+
+    private static int DistanceSquared(Vector2I center, int left, int top, int right, int bottom)
+    {
+        int dx = Math.Max(0, Math.Max(left - center.X, center.X - (right - 1)));
+        int dy = Math.Max(0, Math.Max(top - center.Y, center.Y - (bottom - 1)));
+        return dx * dx + dy * dy;
     }
 }

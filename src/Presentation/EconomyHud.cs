@@ -70,6 +70,8 @@ public partial class MapHud
                 ProductionAction.Sell => $"卖出 {ProductName(command.Product)} ×{EconomyRules.TradeSize}",
                 ProductionAction.Queue when command.Product == Product.ObserverResearch => "观察者技术研发已开始",
                 ProductionAction.Queue when command.Product == Product.Observer => "观察者雷达加装已开始",
+                ProductionAction.Queue when command.Product == Product.WoodenTraps => "木质陷阱研发已开始",
+                ProductionAction.Queue when command.Product == Product.IronTraps => "铁质陷阱研发已开始",
                 _ => $"{ProductName(command.Product)}已入队"
             },
             CommandResult.Duplicate => command.Product == Product.Observer
@@ -79,6 +81,8 @@ public partial class MapHud
             CommandResult.NoFood => "食物供给不足",
             CommandResult.NoEnergy => "供电不足",
             CommandResult.NoCoverage => "不在电网覆盖内",
+            CommandResult.Locked when command.Product == Product.IronTraps => _economy.Unlocked(Product.WoodenTraps)
+                ? "需要先解锁铸造厂技术" : "先在木工坊完成木质陷阱研发",
             CommandResult.Locked => command.Product == Product.Observer
                 ? "先在木工坊研发观察者，再到指挥中心加装" : "需要先解锁对应科技",
             CommandResult.NeedPopulation => $"需要至少 {_economy.MarketPopulationRequired} 人口",
@@ -114,7 +118,7 @@ public partial class MapHud
         if (_tool == null) return _buildPage == 0 ? "选择建造分类 · 1～7 或点击图标 · B 关闭" :
             "按键帽选择建筑 · Esc 返回分类 · B 关闭";
         string label = EconomyBuildingName(_tool.Kind);
-        string placement = _tool.IsGate ? " · 1×3 · R 旋转" : _tool.IsWatchtower || _tool.IsWall ? " · 1×1" : "";
+        string placement = _tool.IsGate ? " · 1×3 · R 旋转" : _tool.IsWatchtower || _tool.IsWall || _tool.IsTrap ? " · 1×1" : "";
         if (_tool.AllowsFriendlyPassage) placement += " · 友军可通过";
         if (_cell is not Vector2I cell) return $"{label}{placement} · Esc 返回";
         string result = _placement == CommandResult.Success ? "左键放置" : Reason(_placement, _tool.Kind);
@@ -220,6 +224,7 @@ public partial class MapHud
     {
         BuildingKind.Tent or BuildingKind.Cottage or BuildingKind.StoneHouse => "横竖可贴建两排，长度不限",
         BuildingKind.Wall or BuildingKind.StoneWall => "墙可相连，最多邻接5面",
+        BuildingKind.WoodenTrap or BuildingKind.IronTrap => "可贴邻铺设，需电网覆盖",
         BuildingKind.Mill or BuildingKind.AdvancedMill => "各级太阳能站间隔4格",
         BuildingKind.Relay => "输电塔间隔4格",
         BuildingKind.Warehouse => $"仓库间隔{EconomyRules.WarehouseMargin}格 · 共享范围增产{EconomyRules.WarehouseBonusPercent}%",
@@ -355,7 +360,8 @@ public partial class MapHud
         BuildingKind.LookoutTower => "瞭望塔", BuildingKind.RadarTower => "雷达塔",
         BuildingKind.CrystalPalace => "水晶宫", BuildingKind.ImmortalsAcademy => "不朽学院",
         BuildingKind.VictoryMemorial => "胜利之碑", BuildingKind.SolarAirship => "太阳能飞艇",
-        BuildingKind.AtlasConverter => "阿特拉斯转换器", _ => "建筑"
+        BuildingKind.AtlasConverter => "阿特拉斯转换器",
+        BuildingKind.WoodenTrap => "木质陷阱", BuildingKind.IronTrap => "铁质陷阱", _ => "建筑"
     };
 
     private static string EconomyButtonName(BuildingKind kind) => kind switch
@@ -381,6 +387,7 @@ public partial class MapHud
         Product.CrystalPalace => "水晶宫技术", Product.ImmortalsAcademy => "不朽学院技术",
         Product.VictoryMemorial => "胜利之碑技术", Product.SolarAirship => "太阳能飞艇技术",
         Product.AtlasConverter => "阿特拉斯转换器技术",
+        Product.WoodenTraps => "木质陷阱技术", Product.IronTraps => "铁质陷阱技术",
         Product.Wood => "木材", Product.Stone => "石材", Product.Iron => "铁矿", _ => "产品"
     };
 }

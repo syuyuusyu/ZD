@@ -66,7 +66,7 @@ public sealed partial class UnitWorld
         bool Passable(Vector2I cell)
         {
             if (_map[cell] == Terrain.Rock) return false;
-            int id = _map.BuildingAt(cell);
+            int id = _map.BuildingAt(cell, includeTraps: false);
             return id == 0 || id == targetBuildingId ||
                 (_buildings.TryGetValue(id, out var building) && building.Definition.IsWall);
         }

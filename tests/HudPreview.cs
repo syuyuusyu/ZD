@@ -12,7 +12,10 @@ public partial class HudPreview : Node
             var game = GD.Load<PackedScene>("res://scenes/game/Main.tscn").Instantiate<Main>();
             game.RulesPath = "user://hud-preview.json";
             AddChild(game);
-            bool research = OS.GetCmdlineUserArgs().Contains("--research");
+            bool rally = OS.GetCmdlineUserArgs().Contains("--rally");
+            bool traps = OS.GetCmdlineUserArgs().Contains("--traps");
+            bool repair = OS.GetCmdlineUserArgs().Contains("--repair");
+            bool research = rally || traps || repair || OS.GetCmdlineUserArgs().Contains("--research");
             ((Button)game.FindChild(research ? "BuildingEconomy" : "BuildingTrial", true, false)).EmitSignal(Button.SignalName.Pressed);
             var camera = game.GetNode<MapCamera>("Camera");
             var world = game.World;
@@ -23,6 +26,15 @@ public partial class HudPreview : Node
                 world.FillDeveloperStock();
                 game.Orders.Place(BuildingKind.Workshop, new Vector2I(67, 68));
                 game.Orders.Place(BuildingKind.Barracks, new Vector2I(72, 68));
+                if (traps)
+                {
+                    game.Orders.Place(BuildingKind.Foundry, new(73, 62));
+                    for (int x = 66; x < 72; x++)
+                    {
+                        game.Orders.Place(BuildingKind.WoodenTrap, new(x, 71));
+                        game.Orders.Place(BuildingKind.IronTrap, new(x, 72));
+                    }
+                }
             }
             else game._Input(new InputEventKey { Keycode = Key.F7, Pressed = true });
             game._PhysicsProcess(0.05);
@@ -49,9 +61,65 @@ public partial class HudPreview : Node
                 await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
                 await ToSignal(RenderingServer.Singleton, RenderingServer.SignalName.FramePostDraw);
                 using var image = GetViewport().GetTexture().GetImage();
-                if (image.SavePng($"res://docs/ui/game-{name}.png") != Error.Ok) throw new Exception(name);
+                string path = rally || traps || repair ? $"res://.godot/{name}.png" : $"res://docs/ui/game-{name}.png";
+                if (image.SavePng(path) != Error.Ok) throw new Exception(name);
             }
             await ToSignal(GetTree().CreateTimer(1.1), SceneTreeTimer.SignalName.Timeout);
+            if (repair)
+            {
+                var workshop = world.Buildings.Values.Single(b => b.Definition.Kind == BuildingKind.Workshop);
+                workshop.Health -= 150;
+                world.Buildings[world.BaseId].Health -= 100;
+                world.SetFreeBuild(false);
+                Select(BuildingKind.Workshop);
+                await Shot("repair-buttons");
+                Click(1160, 108);
+                game._PhysicsProcess(0.05);
+                if (workshop.Health != workshop.Definition.MaxHealth || world.BaseHealth != 5000)
+                    throw new Exception("Global repair missed a damaged building");
+                await Shot("repair-complete");
+                GD.Print("ZD_HUD_REPAIR_OK");
+                GetTree().Quit();
+                return;
+            }
+            if (traps)
+            {
+                if (world.Buildings.Values.Count(b => b.Definition.IsTrap && b.Complete) != 12)
+                    throw new Exception("Trap preview failed to place both rows");
+                Press(Key.Space);
+                camera.Zoom = Vector2.One * 1.35f;
+                Select(BuildingKind.Foundry);
+                await Shot("traps-foundry");
+                Select(BuildingKind.WoodenTrap);
+                await Shot("traps-iso");
+                Press(Key.F1);
+                Select(BuildingKind.IronTrap);
+                await Shot("traps-top");
+                Press(Key.B);
+                Press(Key.Key6);
+                await Shot("traps-build");
+                GD.Print("ZD_HUD_TRAPS_OK");
+                GetTree().Quit();
+                return;
+            }
+            if (rally)
+            {
+                Press(Key.Space);
+                Select(BuildingKind.Barracks);
+                var point = new Vector2(77.5f, 64.5f);
+                game._UnhandledInput(new InputEventMouseButton
+                {
+                    Position = game.GetCanvasTransform() * camera.Projection.ToWorld(point),
+                    ButtonIndex = MouseButton.Right, Pressed = true
+                });
+                await Shot("rally-iso");
+                Press(Key.F1);
+                Select(BuildingKind.Barracks);
+                await Shot("rally-top");
+                GD.Print("ZD_HUD_RALLY_OK");
+                GetTree().Quit();
+                return;
+            }
             if (research)
             {
                 Select(BuildingKind.Workshop);

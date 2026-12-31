@@ -116,7 +116,8 @@ public sealed partial class UnitWorld
     {
         unit.InvestigationEnded = false;
         var from = unit.Position;
-        float step = unit.Definition.MoveSpeed / TicksPerSecond * 10 / _map.Cost((Vector2I)from);
+        float speedMultiplier = TrapSpeedMultiplier(unit);
+        float step = unit.Definition.MoveSpeed / TicksPerSecond * 10 / _map.Cost((Vector2I)from) * speedMultiplier;
         switch (unit.State)
         {
             case ZombieState.Chase:
@@ -157,7 +158,7 @@ public sealed partial class UnitWorld
                     }
                 }
                 // The entire remaining segment was either checked above or selected clear.
-                return from.MoveToward(unit.Approach, unit.Definition.WalkSpeed / TicksPerSecond);
+                return from.MoveToward(unit.Approach, unit.Definition.WalkSpeed / TicksPerSecond * speedMultiplier);
             default:
                 return from;
         }
@@ -211,7 +212,7 @@ public sealed partial class UnitWorld
             int id = unit.TargetId;
             if (_units.TryGetValue(id, out var defender) && !defender.IsZombie)
                 target = WideDefenderTarget(from, defender);
-            else if (_buildings.TryGetValue(id, out var building))
+            else if (_buildings.TryGetValue(id, out var building) && !building.Definition.IsTrap)
                 target = WideBuildingTarget(from, building);
             float sight = unit.Definition.SightRange;
             if (target.DistanceSquared > sight * sight && (id != unit.AggroSourceId || Tick >= unit.AggroUntilTick))
@@ -241,6 +242,7 @@ public sealed partial class UnitWorld
     {
         if (WideClear(from, next, out var blocked) ||
             !_buildings.TryGetValue(_map.BuildingAt(blocked), out var building) ||
+            building.Definition.IsTrap ||
             !WideApproach(from, WideGoal.ForBuilding(building, reach), out _)) return default;
         return WideBuildingTarget(from, building);
     }

@@ -7,7 +7,7 @@ public enum BuildingKind
     AdvancedFarm, AdvancedQuarry, OilPlatform, EngineeringCenter,
     WoodWatchtower, StoneWatchtower, WoodGate, StoneGate, StoneWall,
     CrystalPalace, ImmortalsAcademy, VictoryMemorial, SolarAirship, AtlasConverter,
-    LookoutTower, RadarTower
+    LookoutTower, RadarTower, WoodenTrap, IronTrap
 }
 
 public enum GateDirection : byte { AlongX, DiagonalDown, AlongY, DiagonalUp }
@@ -19,7 +19,12 @@ public sealed record BuildingDefinition(BuildingKind Kind, int Size, int MaxHeal
     public bool IsWall => Kind is BuildingKind.Wall or BuildingKind.StoneWall;
     public bool IsGate => Kind is BuildingKind.WoodGate or BuildingKind.StoneGate;
     public bool IsWatchtower => Kind is BuildingKind.WoodWatchtower or BuildingKind.StoneWatchtower;
-    public bool AllowsFriendlyPassage => IsGate || IsWatchtower || Kind is BuildingKind.Relay or BuildingKind.Tower;
+    public bool SupportsRally => Kind is BuildingKind.Barracks or BuildingKind.EngineeringCenter;
+    public bool IsTrap => Kind is BuildingKind.WoodenTrap or BuildingKind.IronTrap;
+    public const int TrapInterval = UnitWorld.TicksPerSecond / 2;
+    public int TrapDamage => Kind switch { BuildingKind.WoodenTrap => 8, BuildingKind.IronTrap => 16, _ => 0 };
+    public int TrapSlowPercent => Kind switch { BuildingKind.WoodenTrap => 30, BuildingKind.IronTrap => 50, _ => 0 };
+    public bool AllowsFriendlyPassage => IsTrap || IsGate || IsWatchtower || Kind is BuildingKind.Relay or BuildingKind.Tower;
     public Vector2I GateAxis => Direction switch
     {
         GateDirection.AlongX => Vector2I.Right,
@@ -72,13 +77,14 @@ public sealed class Building(int id, int ownerId, BuildingDefinition definition,
     internal bool FreeConstruction, FreeUpgrade;
     internal int FreeJobs;
     public int WorkTicks { get; internal set; }
+    public Vector2? RallyPoint { get; internal set; }
     internal readonly System.Collections.Generic.List<Product> Jobs = new();
     public Vector2 Center => (Vector2)Origin + Vector2.One * (Definition.Size / 2f);
     internal int NextAttackTick;
     internal bool NoiseOnResume;
 }
 
-public enum BuildAction { Place, Pause, Resume, Cancel, Demolish, Repair }
+public enum BuildAction { Place, Pause, Resume, Cancel, Demolish, Repair, RepairAll }
 public enum CommandResult
 {
     Success, Duplicate, Forbidden, Invalid, Outside, BadTerrain, Occupied, InsufficientPoints, NoExit, WallTooThick,
@@ -92,3 +98,5 @@ public enum CommandResult
 public readonly record struct BuildCommand(int PlayerId, int Sequence, BuildAction Action,
     BuildingKind Kind = default, Vector2I Origin = default, int BuildingId = 0,
     GateDirection Direction = GateDirection.AlongX) : IWorldCommand;
+
+public readonly record struct RallyCommand(int PlayerId, int Sequence, int BuildingId, Vector2? Target) : IWorldCommand;

@@ -18,6 +18,13 @@ internal static class ReplayScenarios
         var world = new UnitWorld(map, rules: name is "economy" or "farm" or "warehouse" or "market" or "bank" or "industry" ? EconomyMatch.WideGrid : null);
         switch (name)
         {
+            case "traps":
+                world.StartDeveloperTrial();
+                world.SetFreeBuild(true);
+                world.SetInstantProduction(true);
+                foreach (var guard in world.Units.Values) guard.NextAttackTick = int.MaxValue;
+                world.SpawnZombie(new Vector2(69.5f, 70.5f), true, UnitType.Chubby);
+                break;
             case "fort":
                 world.StartDeveloperTrial();
                 world.FillDeveloperStock();
@@ -215,10 +222,21 @@ internal static class ReplayScenarios
         int tick = world.Tick + 1;
         int seq = tick * 10;
         if (name is "horde" or "roam") return;
+        if (name == "traps")
+        {
+            if (tick == 1)
+                for (int x = 67; x <= 72; x++)
+                {
+                    submit(new BuildCommand(1, ++seq, BuildAction.Place, BuildingKind.WoodenTrap, new(x, 68)));
+                    submit(new BuildCommand(1, ++seq, BuildAction.Place, BuildingKind.IronTrap, new(x, 67)));
+                }
+            return;
+        }
         if (name == "fort")
         {
             if (tick == 1) submit(new BuildCommand(1, seq, BuildAction.Place, BuildingKind.WoodWatchtower, new(68, 67)));
-            if (tick is 99 or 100) submit(new BuildCommand(1, seq, BuildAction.Repair, BuildingId: world.BaseId));
+            if (tick == 99) submit(new BuildCommand(1, seq, BuildAction.Repair, BuildingId: world.BaseId));
+            if (tick == 100) submit(new BuildCommand(1, seq, BuildAction.RepairAll));
             if (tick == 301)
                 submit(new GarrisonCommand(1, seq, world.Units.Keys.OrderDescending().ToArray(),
                     world.Buildings.Values.Single(b => b.Definition.IsWatchtower).Id));
@@ -289,6 +307,8 @@ internal static class ReplayScenarios
                 foreach (var barracks in world.Buildings.Values.Where(b => b.Definition.Kind == BuildingKind.Barracks).OrderBy(b => b.OwnerId))
                 {
                     int player = barracks.OwnerId;
+                    submit(new RallyCommand(player, 2047, barracks.Id,
+                        player == 1 ? new Vector2(70.5f, 66.5f) : new Vector2(57.5f, 66.5f)));
                     submit(new ProductionCommand(player, 2048, barracks.Id, ProductionAction.Queue, Product.Ranger));
                 }
                 submit(new ReadyCommand(1, 2049, 1));
@@ -329,8 +349,11 @@ internal static class ReplayScenarios
             case "orders":
                 if (tick == 1)
                 {
-                    submit(new MoveCommand(1, seq + 1, soldiers, new Vector2(63.5f, 66.5f)));
-                    submit(new BuildCommand(1, seq + 2, BuildAction.Place, BuildingKind.Wall, new Vector2I(64, 84)));
+                    var selectedTarget = world.Units.Values.First(u => u.IsZombie);
+                    submit(new MoveCommand(1, seq + 1, [soldiers[0]], selectedTarget.Position,
+                        Kind: UnitOrderKind.AttackUnit, TargetUnitId: selectedTarget.Id));
+                    submit(new MoveCommand(1, seq + 2, soldiers.Skip(1).ToArray(), new Vector2(63.5f, 66.5f)));
+                    submit(new BuildCommand(1, seq + 3, BuildAction.Place, BuildingKind.Wall, new Vector2I(64, 84)));
                 }
                 if (tick == 8) edit(new Vector2I(59, 66), TerrainEdit.BuildBridge);
                 if (tick == 25)
@@ -398,6 +421,11 @@ internal static class ReplayScenarios
             throw new Exception($"{name}: unit ended on blocked terrain");
         switch (name)
         {
+            case "traps":
+                foreach (var kind in new[] { BuildingKind.WoodenTrap, BuildingKind.IronTrap })
+                    if (!world.Buildings.Values.Any(b => b.Definition.Kind == kind && b.Health < b.Definition.MaxHealth))
+                        throw new Exception($"traps: assault did not trigger {kind}");
+                break;
             case "fort":
                 if (world.Units.Values.Count(u => u.Garrisoned) != 3 ||
                     world.Units[world.Units.Keys.Min()].GarrisonId != 0 || world.BaseHealth != 5000)
@@ -492,7 +520,8 @@ internal static class ReplayScenarios
                 var second = world.Economy(2);
                 if (world.Tick != Duration(name) || world.TotalSpawned < 50 || world.Wave < 1 ||
                     world.Buildings.Values.Count(b => b.Definition.Kind == BuildingKind.Fisher && b.Complete) != 2 ||
-                    world.Buildings.Values.Count(b => b.Definition.Kind == BuildingKind.Barracks && b.Complete) != 2 ||
+                    world.Buildings.Values.Count(b => b.Definition.Kind == BuildingKind.Barracks && b.Complete &&
+                        b.RallyPoint.HasValue && b.Definition.SupportsRally) != 2 ||
                     world.Units.Values.Count(u => !u.IsZombie && u.OwnerId == 1 && u.Definition.Type == UnitType.Ranger) < 5 ||
                     world.Units.Values.Count(u => !u.IsZombie && u.OwnerId == 2 && u.Definition.Type == UnitType.Ranger) < 5 ||
                     first.Gold < 0 || second.Gold < 0 || first.Wood > EconomyRules.Capacity || second.Wood > EconomyRules.Capacity)
@@ -526,6 +555,7 @@ internal static class ReplayScenarios
         "sweep" => 480,
         "grid" => 1800,
         "fort" => 520,
+        "traps" => 240,
         "economy" => EconomyReady + 400,
         "farm" => FarmComplete + 20,
         "warehouse" => WarehouseComplete + 6 * EconomyRules.Period,
@@ -558,6 +588,10 @@ internal static class ReplayScenarios
 
     internal static void Observe(string name, UnitWorld world)
     {
+        if (name == "orders" && world.Tick == 1 &&
+            (!world.Units[1].Orders.TryPeek(out var attack) || attack.Kind != UnitOrderKind.AttackUnit ||
+             attack.TargetUnitId != 101))
+            throw new Exception("orders: AttackUnit target ID was lost on the first replay step");
         if (name == "grid") ObserveGrid(world);
         if (name == "fort" && (world.Tick == 99 && world.BaseHealth != 4800 ||
             world.Tick == 100 && world.BaseHealth != 5000 ||

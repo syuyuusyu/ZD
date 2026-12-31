@@ -408,6 +408,9 @@ public partial class DoomTownTests : Node
         ((LineEdit)game.FindChild("MapSeed", true, false)).Text = "731";
         Click("StartRandom");
         Check(game.World.DoomBuildings.Count > 0, "Capture map did not create a town");
+        // Give the capture scene sight of the entire town in both projections.
+        game.World.Buildings[game.World.BaseId].Definition = EconomyRules.ObserverHeadquarters;
+        game.World.Fog?.Update();
         var focus = RandomMapGenerator.GenerateEconomy(731).DoomTown.Area.GetCenter();
         var camera = game.GetNode<MapCamera>("Camera");
         camera.SetProcess(false);
@@ -417,7 +420,7 @@ public partial class DoomTownTests : Node
         await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
         await ToSignal(RenderingServer.Singleton, RenderingServer.SignalName.FramePostDraw);
         using var image = GetViewport().GetTexture().GetImage();
-        Check(image.SavePng("/tmp/zd-doom-town.png") == Error.Ok, "Could not save Doom Town capture");
+        Check(image.SavePng("res://.godot/zd-doom-town.png") == Error.Ok, "Could not save Doom Town capture");
         var hall = game.World.DoomBuildings.Single(site => site.Kind == DoomKind.TownHall);
         var ranger = game.World.Units.Values.First(u => u.CanControl(1));
         var point = camera.GetCanvasTransform() * camera.Projection.ToWorld(hall.Center);
@@ -431,10 +434,25 @@ public partial class DoomTownTests : Node
         game.World.Step();
         Check(ranger.Orders.TryPeek(out var order) && order.Focus == hall, "Right click did not focus the town hall");
         game._UnhandledInput(new InputEventKey { Keycode = Key.F1, Pressed = true });
+        camera.CenterOn(camera.Projection.ToWorld(focus));
         await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
         await ToSignal(RenderingServer.Singleton, RenderingServer.SignalName.FramePostDraw);
         using var top = GetViewport().GetTexture().GetImage();
-        Check(!camera.Projection.Isometric && top.SavePng("/tmp/zd-doom-top.png") == Error.Ok, "Top view failed");
-        GD.Print("ZD_DOOM_TOWN_CAPTURE /tmp/zd-doom-town.png /tmp/zd-doom-top.png");
+        Check(!camera.Projection.Isometric && top.SavePng("res://.godot/zd-doom-top.png") == Error.Ok, "Top view failed");
+        var view = game.GetNode<BuildingView>("Buildings");
+        foreach (var site in game.World.DoomBuildings)
+        {
+            var corner = camera.Projection.ToWorld(site.Origin) + Vector2.One;
+            Check(view.DoomAt(camera.GetCanvasTransform() * corner) == site, $"Missed top-down corner of {site.Kind}");
+        }
+        game.Orders.Stop();
+        game.World.Step();
+        point = camera.GetCanvasTransform() * camera.Projection.ToWorld(hall.Center);
+        foreach (bool pressed in new[] { true, false })
+            game._UnhandledInput(new InputEventMouseButton { ButtonIndex = MouseButton.Left, Pressed = pressed, Position = point });
+        game.World.Step();
+        Check(ranger.Orders.TryPeek(out var leftOrder) && leftOrder.Focus == hall && game.Orders.Selected.Contains(ranger.Id),
+            "Left click did not focus the town hall with the current selection");
+        GD.Print("ZD_DOOM_TOWN_CAPTURE .godot/zd-doom-town.png .godot/zd-doom-top.png");
     }
 }

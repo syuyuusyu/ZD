@@ -18,7 +18,7 @@ public partial class MapHud
         [11, 6, 21, 19],
         [8, 15, 20],
         [7, 25],
-        [33, 36, 34, 38, 39, 37, 35, 0, 0, 0, 45, 46],
+        [33, 36, 34, 38, 39, 37, 35, 0, 47, 48, 45, 46],
         [40, 41, 42, 43, 44]
     ];
 
@@ -28,14 +28,11 @@ public partial class MapHud
         (2, "stop", "停止", "S"), (5, "hold", "坚守", "H"),
         (6, "", "巡逻", "P")
     ];
-    private static readonly (string Icon, string Name)[] UnsupportedDefense =
-    [
-        ("advanced-defense-tower-v2", "机枪塔"), ("wooden-trap", "木质陷阱"), ("iron-trap", "铁质陷阱")
-    ];
-    internal const string JobKeys = "QWERASDFZXC";
+    internal const string JobKeys = "QWERASDFZXCG";
     private static Rect2 DeckCell(float y, int i) => new(1274 + i % 4 * 77, y + 18 + i / 4 * 64, 71, 58);
     private static Rect2 BuildButton(float y) => new(1101, y + 18, 144, 58);
-    private static Rect2 BackButton(float y) => new(1101, y + 82, 144, 58);
+    private static Rect2 RepairAllButton(float y) => new(1101, y + 82, 144, 58);
+    private static Rect2 ContextButton(float y) => new(1101, y + 146, 144, 58);
     private static Rect2 CancelJob(float y) => new(939, y + 25, 121, 33);
 
     internal int BuildChoice(int index)
@@ -65,8 +62,9 @@ public partial class MapHud
     private int CommandSlotAt(Vector2 p, float y, CommandMode mode)
     {
         if (BuildButton(y).HasPoint(p)) return 102;
-        if (mode == CommandMode.Build && (_buildPage != 0 || _tool != null) && BackButton(y).HasPoint(p)) return 103;
-        if (mode == CommandMode.Normal && ShowRepair && BackButton(y).HasPoint(p)) return 107;
+        if (RepairAllButton(y).HasPoint(p)) return 109;
+        if (mode == CommandMode.Build && (_buildPage != 0 || _tool != null) && ContextButton(y).HasPoint(p)) return 103;
+        if (mode == CommandMode.Normal && ShowRepair && ContextButton(y).HasPoint(p)) return 107;
         if (p.X < 1266) return 0;
         for (int i = 0; i < 12; i++)
             if (DeckCell(y, i).HasPoint(p)) return GridSlot(i, mode);
@@ -118,23 +116,28 @@ public partial class MapHud
         Text(1158, y + 54, "建造", MatchGold, 20);
         Text(1226, y + 36, "B", MatchGold, 14);
         AddSlot(build, 102, "B · 切换建造菜单，保留选择");
+        var globalRepair = RepairAllButton(y);
+        Panel(globalRepair);
+        HudIcon(new Rect2(1117, y + 97, 28, 28), "hp");
+        Text(1154, y + 118, "全局维修", MatchMint, 18);
+        AddSlot(globalRepair, 109, "维修己方建筑 · 防御 → 经济资源 → 科技\n同类先修费用低的，资源不足则跳过\n受损后需等待 5 秒，感染建筑请先消毒");
         if (building && (_buildPage != 0 || _tool != null))
         {
-            var back = BackButton(y);
+            var back = ContextButton(y);
             Panel(back);
-            HudIcon(new Rect2(1118, y + 99, 25, 25), "back");
-            Text(1155, y + 118, "返回", _white, 18);
-            Text(1214, y + 99, "Esc", _muted, 13);
+            HudIcon(new Rect2(1118, y + 163, 25, 25), "back");
+            Text(1155, y + 182, "返回", _white, 18);
+            Text(1214, y + 163, "Esc", _muted, 13);
             AddSlot(back, 103, "Esc · 返回上一级");
         }
         else if (_mode == CommandMode.Normal && ShowRepair)
         {
-            var repair = BackButton(y);
+            var repair = ContextButton(y);
             bool ready = _economyWorld.CheckManagement(_economyPlayer, selected, BuildAction.Repair) == CommandResult.Success;
             Panel(repair, ready);
-            HudIcon(new Rect2(1118, y + 96, 28, 28), "hp");
-            Text(1158, y + 117, "维修", ready ? MatchMint : _muted, 18);
-            Text(1226, y + 100, RepairKey.ToString(), MatchGold, 14);
+            HudIcon(new Rect2(1118, y + 160, 28, 28), "hp");
+            Text(1158, y + 181, "维修", ready ? MatchMint : _muted, 18);
+            Text(1226, y + 164, RepairKey.ToString(), MatchGold, 14);
             AddSlot(repair, 107, RepairHint());
         }
         DrawSelectionType(y);
@@ -217,10 +220,9 @@ public partial class MapHud
             var category = DeckCategories[i];
             Cell(r, slot, category.Icon, category.Name, key, category.Name + "建筑");
         }
-        else if (_buildPage == 6 && i is >= 7 and <= 9)
+        else if (_buildPage == 6 && i == 7)
         {
-            var item = UnsupportedDefense[i - 7];
-            Cell(r, 0, item.Icon, item.Name, "", item.Name + " · 尚未开放", disabled: true, badge: "锁定");
+            Cell(r, 0, "advanced-defense-tower-v2", "机枪塔", "", "机枪塔 · 尚未开放", disabled: true, badge: "锁定");
         }
         else if (slot != 0)
         {
@@ -232,7 +234,13 @@ public partial class MapHud
                 : slot == 1 && _economyWorld.BaseId != 0;
             string cost = _economyMode ? PriceLabel(rule.Cost) + CapacityHint(rule.Cost) : $"{def.Cost} 建造点";
             string tip = $"{EconomyBuildingName(kind)} · {cost} · {def.BuildTicks / UnitWorld.TicksPerSecond} 秒";
-            if (EconomyRules.IsWonder(kind))
+            if (def.IsTrap)
+            {
+                string facility = EconomyBuildingName(EconomyRules.Item(rule.Requires.Value).Facility);
+                tip += $"\n{TrapEffect(def)}\n耐久 {def.MaxHealth} · 每伤害一只消耗 1 耐久 · 友军安全通过";
+                tip += locked ? $"\n先在{facility}完成{EconomyBuildingName(kind)}研发" : $"\n开工需{facility}运行 · 需电网覆盖";
+            }
+            else if (EconomyRules.IsWonder(kind))
             {
                 var facility = EconomyRules.Item(rule.Requires.Value).Facility;
                 tip += $"\n{def.Size}×{def.Size} · {WonderEffect(kind)}";
@@ -256,6 +264,7 @@ public partial class MapHud
         Product.EngineeringCenters => "EngineeringCenter", Product.RocketTroopers => "RocketTrooper",
         Product.Mechs => "Mech", Product.Mutants => "Mutant",
         Product.ObserverResearch => "Observer",
+        Product.WoodenTraps => nameof(BuildingKind.WoodenTrap), Product.IronTraps => nameof(BuildingKind.IronTrap),
         Product.LookoutTowers => "LookoutTower", Product.RadarTowers => "RadarTower",
         Product.Wood or Product.Oil or Product.Stone or Product.Iron => p.ToString().ToLowerInvariant(),
         _ => p.ToString()
@@ -289,7 +298,8 @@ public partial class MapHud
                 icon = ProductIcon(p);
                 name = ProductName(p).Replace("技术", "");
                 tip = $"{ProductName(p)} · {PriceLabel(item.Cost)} · {item.Ticks / UnitWorld.TicksPerSecond} 秒";
-                if (p == Product.ObserverResearch || EconomyRules.IsWonderProduct(p))
+                if (p == Product.ObserverResearch || EconomyRules.IsWonderProduct(p) ||
+                    p is Product.WoodenTraps or Product.IronTraps)
                     tip += CapacityHint(item.Cost);
                 if (p == Product.Observer) tip += $"\n指挥中心生命 +{EconomyRules.ObserverHealthBonus} · 全队限一座 · 全图视野";
                 if (p is Product.LookoutTowers or Product.RadarTowers)
@@ -315,16 +325,29 @@ public partial class MapHud
                     tip += $"\n每队限一座 · 需运行中的{EconomyBuildingName(item.Facility)}";
                     badge = _economy.Unlocked(p) ? "完成" : b.Jobs.Contains(p) ? "排队" : "";
                 }
-                else if (item.Unit == null)
+                else if (item.Requires is Product prerequisite)
+                    tip += $"\n研发前置 {ProductName(prerequisite)}";
+                if (p is Product.WoodenTraps or Product.IronTraps)
+                {
+                    var trap = EconomyRules.Building(p == Product.WoodenTraps ? BuildingKind.WoodenTrap : BuildingKind.IronTrap);
+                    tip += $"\n{TrapEffect(trap.Definition)}\n耐久 {trap.Definition.MaxHealth} · 可维修 · 友军安全通过";
+                }
+                if (item.Unit == null)
                     badge = _economy.Unlocked(p) ? "完成" : b.Jobs.Contains(p) ? "排队" : "";
                 break;
         }
         var result = _economyWorld.CheckProduction(_economyPlayer, b.Id, action, p);
         if (result != CommandResult.Success && badge.Length == 0)
-            tip += " · " + (p == Product.Observer ? ObserverRequirement(result) : Reason(result, b.Definition.Kind));
+            tip += " · " + (p == Product.Observer ? ObserverRequirement(result) :
+                p == Product.IronTraps && result == CommandResult.Locked
+                    ? _economy.Unlocked(Product.WoodenTraps) ? "需要先解锁铸造厂技术" : "先完成木质陷阱研发"
+                    : Reason(result, b.Definition.Kind));
         Cell(r, 0, icon, name, JobKeys[index].ToString(), tip,
             disabled: result != CommandResult.Success, badge: badge);
     }
+
+    private static string TrapEffect(BuildingDefinition def) =>
+        $"每 {BuildingDefinition.TrapInterval / (float)UnitWorld.TicksPerSecond:0.0} 秒造成 {def.TrapDamage} 物理伤害 · 减速 {def.TrapSlowPercent}%";
 
     private static string WonderEffect(BuildingKind kind) => kind switch
     {
@@ -363,7 +386,7 @@ public partial class MapHud
         Text(475, y + 58, title, _white, title.Length > 6 ? 19 : 23);
         Text(628, y + 56, state, stopped ? Warning : MatchMint, 16);
         HudIcon(new Rect2(475, y + 77, 21, 21), "hp");
-        Text(503, y + 95, $"生命   {b.Health} / {b.Definition.MaxHealth}", _white, 17);
+        Text(503, y + 95, $"{(b.Definition.IsTrap ? "耐久" : "生命")}   {b.Health} / {b.Definition.MaxHealth}", _white, 17);
         Meter(new Rect2(475, y + 109, 217, 9), b.Health, b.Definition.MaxHealth, MatchMint);
         HudIcon(new Rect2(475, y + 142, 21, 21), "armor");
         Text(503, y + 159, _economyMode ? $"防线   {rule.Defense}" : $"建造点   {b.Definition.Cost}", _white, 17);
@@ -450,6 +473,11 @@ public partial class MapHud
         var kind = b.Definition.Kind;
         string output = YieldLabel(rule);
         string detail = b.Definition.AllowsFriendlyPassage ? "友军可以通过" : "";
+        if (b.Definition.IsTrap)
+        {
+            output = TrapEffect(b.Definition);
+            detail = "友军安全通过 · 每伤害一只消耗 1 耐久";
+        }
         if (EconomyRules.VisionRange(kind) > 0)
         {
             output = $"视野 {EconomyRules.VisionRange(kind)} 格";

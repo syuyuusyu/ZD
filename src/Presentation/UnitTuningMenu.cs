@@ -4,7 +4,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
 
-/// <summary>Opening rules editor. Persistence and scene transitions belong to the caller.</summary>
+/// <summary>Mode selection and setup. Persistence and scene transitions belong to the caller.</summary>
 public partial class UnitTuningMenu : CanvasLayer
 {
     internal const int FormalGameMode = 9;
@@ -39,6 +39,8 @@ public partial class UnitTuningMenu : CanvasLayer
     private bool _editingGrid;
     private Control _root;
     private Control _mainPage;
+    private Control _settingsPage;
+    private Label _homeStatus;
     private Control _battlePage;
     private Control _randomPage;
     private Control _loadPage;
@@ -72,15 +74,10 @@ public partial class UnitTuningMenu : CanvasLayer
     internal int MapSeed { get; private set; }
     internal HordeDifficulty SelectedDifficulty => _difficultyInput == null
         ? HordeDifficulty.Maximum : (HordeDifficulty)_difficultyInput.GetSelectedId();
-    internal MapTheme SelectedTheme => _mapThemeInput.GetSelectedId() switch
-    {
-        1 => MapTheme.City,
-        2 => MapTheme.LastLights,
-        _ => MapTheme.Default
-    };
+    internal MapTheme SelectedTheme => MapTheme.FromId(_mapThemeInput.GetSelectedId());
     internal void OpenLan()
     {
-        if (!_formalSetup && !_loadPage.Visible) Submit(3);
+        if (!_formalSetup && !_loadPage.Visible && !_battlePage.Visible) Submit(3);
     }
 
     public override void _Ready()
@@ -97,7 +94,8 @@ public partial class UnitTuningMenu : CanvasLayer
         _draftRules = _savedRules;
         Visible = true;
         RefreshFields();
-        SetStatus(string.IsNullOrWhiteSpace(warning) ? "测试配置   user://units.json     ·     进入测试或局域网时自动保存修改。" : warning, false);
+        SetStatus(string.IsNullOrWhiteSpace(warning) ? "测试配置   user://units.json     ·     进入测试或局域网时自动保存修改。" : warning,
+            !string.IsNullOrWhiteSpace(warning));
         RefreshDirty();
     }
 
@@ -112,9 +110,7 @@ public partial class UnitTuningMenu : CanvasLayer
 
     internal void ShowError(string message)
     {
-        CloseBattleSetup();
-        CloseRandomMapSetup();
-        CloseLoadSetup();
+        if (!_settingsPage.Visible) ReturnHome();
         SetStatus(message, true);
     }
 
@@ -146,8 +142,19 @@ public partial class UnitTuningMenu : CanvasLayer
         var tint = new ColorRect { Name = "BackdropTint", Color = new Color("10241c55"), AnchorRight = 1, AnchorBottom = 1, MouseFilter = Control.MouseFilterEnum.Ignore };
         _root.AddChild(tint);
 
-        var margin = new MarginContainer { Name = "Page", AnchorRight = 1, AnchorBottom = 1 };
-        _mainPage = margin;
+        BuildHome();
+        BuildSettings();
+        BuildBattleSetup();
+        BuildRandomMapSetup();
+        BuildLoadSetup();
+        // Automated scenes embed Main. A normal game has no need for the legacy launch buttons.
+        if (GetParent() != GetTree().CurrentScene) BuildTestLaunchers();
+    }
+
+    private void BuildSettings()
+    {
+        var margin = new MarginContainer { Name = "Page", AnchorRight = 1, AnchorBottom = 1, Visible = false };
+        _settingsPage = margin;
         margin.AddThemeConstantOverride("margin_left", 22); margin.AddThemeConstantOverride("margin_right", 22);
         margin.AddThemeConstantOverride("margin_top", 16); margin.AddThemeConstantOverride("margin_bottom", 16);
         _root.AddChild(margin);
@@ -157,20 +164,15 @@ public partial class UnitTuningMenu : CanvasLayer
         header.AddThemeConstantOverride("separation", 16); page.AddChild(header);
         var titleStack = new VBoxContainer { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill };
         titleStack.AddThemeConstantOverride("separation", 1); header.AddChild(titleStack);
-        var title = new Label { Text = "开局设置", Name = "Title" }; title.AddThemeFontSizeOverride("font_size", 25); title.AddThemeColorOverride("font_color", Lime); titleStack.AddChild(title);
+        var title = new Label { Text = "测试参数", Name = "Title" }; title.AddThemeFontSizeOverride("font_size", 25); title.AddThemeColorOverride("font_color", Lime); titleStack.AddChild(title);
         var subtitle = new Label { Text = "正式游戏使用内置单位和电网参数，不会应用或保存下方的测试修改。", Name = "Subtitle" };
         subtitle.AddThemeFontSizeOverride("font_size", 12); subtitle.AddThemeColorOverride("font_color", Muted); titleStack.AddChild(subtitle);
         _dirtyLabel = new Label { Name = "Dirty", Text = "已保存", VerticalAlignment = VerticalAlignment.Center };
         _dirtyLabel.AddThemeColorOverride("font_color", Muted); header.AddChild(_dirtyLabel);
-        var formal = MakeButton("FormalGame", "正式游戏", Lime, true);
-        formal.CustomMinimumSize = new Vector2(160, 42);
-        formal.TooltipText = "单人百日生存 · 随机地图 · 战争迷雾 · 10 波尸潮";
-        formal.Pressed += () => OpenRandomMapSetup(formal: true);
-        header.AddChild(formal);
-        var load = MakeButton("LoadSave", "读取存档", new Color("35584b"), false);
-        load.CustomMinimumSize = new Vector2(126, 42);
-        load.Pressed += OpenLoadSetup;
-        header.AddChild(load);
+        var back = MakeButton("SettingsBack", "返回首页", PanelRaised, false);
+        back.CustomMinimumSize = new Vector2(126, 42);
+        back.Pressed += ReturnHome;
+        header.AddChild(back);
 
         var columns = new HBoxContainer { SizeFlagsVertical = Control.SizeFlags.ExpandFill };
         columns.AddThemeConstantOverride("separation", 12); page.AddChild(columns);
@@ -223,36 +225,23 @@ public partial class UnitTuningMenu : CanvasLayer
         var footer = new VBoxContainer { Name = "Footer" }; footer.AddThemeConstantOverride("separation", 7); page.AddChild(footer);
         _status = new Label { Name = "Status", Text = "", CustomMinimumSize = new Vector2(0, 22), AutowrapMode = TextServer.AutowrapMode.WordSmart };
         _status.AddThemeFontSizeOverride("font_size", 13); footer.AddChild(_status);
-        var actions = new HBoxContainer { Name = "Actions" }; actions.AddThemeConstantOverride("separation", 9); footer.AddChild(actions);
-        var economy = MakeButton("Economy", "经济与生产", new Color("35584b"), false);
-        economy.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
-        economy.TooltipText = "使用自定义单位和电网参数测试百日生存";
-        economy.Pressed += () => OpenRandomMapSetup(formal: false);
-        actions.AddChild(economy);
-        var developer = MakeButton("Developer", "开发者试玩", new Color("35584b"), false); developer.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill; developer.Pressed += () => Submit(5); actions.AddChild(developer);
-        var buildingEconomy = MakeButton("BuildingEconomy", "建筑测试地图", new Color("35584b"), false);
-        buildingEconomy.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
-        buildingEconomy.TooltipText = $"营地运营 · {EconomyRules.Initial.Gold} 金、{EconomyRules.Initial.Wood} 木 · 正常费用、科技与工期 · 使用开局电网参数";
-        buildingEconomy.Pressed += () => Submit(7);
-        actions.AddChild(buildingEconomy);
-        var start = MakeButton("Start", "常规防守测试", new Color("243b30"), false); start.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill; start.Pressed += () => Submit(1); actions.AddChild(start);
-        var heavy = MakeButton("Heavy", "重装试玩", new Color("243b30"), false); heavy.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill; heavy.Pressed += () => Submit(2); actions.AddChild(heavy);
-        var lan = MakeButton("Lan", "局域网   F2", new Color("243b30"), false); lan.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill; lan.Pressed += () => Submit(3); actions.AddChild(lan);
-        var trial = MakeButton("BuildingTrial", "满资源试摆", new Color("57452d"), false);
-        trial.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
-        trial.TooltipText = "建筑测试地图 · 满资源、全图供电、全科技、免费建造、瞬时生产 · F7 按规划建造";
-        trial.Pressed += () => Submit(6);
-        actions.AddChild(trial);
+    }
 
-        var battleTrial = MakeButton("BattleTrial", "战斗测试地图", new Color("57452d"), false);
-        battleTrial.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
-        battleTrial.TooltipText = "200×200 战斗测试地图 · 随机地形 · 10,000 只游荡丧尸 · 开局暂停";
-        battleTrial.Pressed += OpenBattleSetup;
-        actions.AddChild(battleTrial);
-
-        BuildBattleSetup();
-        BuildRandomMapSetup();
-        BuildLoadSetup();
+    private void BuildTestLaunchers()
+    {
+        var fixtures = new Control { Name = "TestLaunchers", Visible = false };
+        _root.AddChild(fixtures);
+        void Fixture(string name, Action start)
+        {
+            var button = new Button { Name = name, Visible = false, FocusMode = Control.FocusModeEnum.None };
+            button.Pressed += start;
+            fixtures.AddChild(button);
+        }
+        Fixture("Economy", () => OpenRandomMapSetup(formal: false));
+        Fixture("Developer", () => Submit(5));
+        Fixture("Start", () => Submit(1));
+        Fixture("Heavy", () => Submit(2));
+        Fixture("BuildingTrial", () => Submit(6));
     }
 
     private void BuildBattleSetup()
@@ -294,8 +283,8 @@ public partial class UnitTuningMenu : CanvasLayer
         _battleStatus = new Label { Name = "BattleStatus", CustomMinimumSize = new Vector2(0, 22), AutowrapMode = TextServer.AutowrapMode.WordSmart };
         _battleStatus.AddThemeColorOverride("font_color", Lime); body.AddChild(_battleStatus);
         var actions = new HBoxContainer(); actions.AddThemeConstantOverride("separation", 10); body.AddChild(actions);
-        var back = MakeButton("BattleBack", "返回开局设置", new Color("243b30"), false);
-        back.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill; back.Pressed += CloseBattleSetup; actions.AddChild(back);
+        var back = MakeButton("BattleBack", "返回首页", new Color("243b30"), false);
+        back.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill; back.Pressed += ReturnHome; actions.AddChild(back);
         var start = MakeButton("BattleStart", "进入战斗测试", Lime, true);
         start.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill; start.Pressed += () => Submit(8); actions.AddChild(start);
     }
@@ -366,9 +355,9 @@ public partial class UnitTuningMenu : CanvasLayer
         var buttons = new HBoxContainer();
         buttons.AddThemeConstantOverride("separation", 10);
         body.AddChild(buttons);
-        var back = MakeButton("RandomBack", "返回开局设置", new Color("243b30"), false);
+        var back = MakeButton("RandomBack", "返回首页", new Color("243b30"), false);
         back.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
-        back.Pressed += CloseRandomMapSetup;
+        back.Pressed += ReturnHome;
         buttons.AddChild(back);
         _randomStart = MakeButton("StartRandom", "", Lime, true);
         _randomStart.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
@@ -411,9 +400,9 @@ public partial class UnitTuningMenu : CanvasLayer
         _saveList = new VBoxContainer { Name = "LoadSaveList", SizeFlagsHorizontal = Control.SizeFlags.ExpandFill };
         _saveList.AddThemeConstantOverride("separation", 5);
         scroll.AddChild(_saveList);
-        var back = MakeButton("LoadSaveBack", "返回开局设置", new Color("243b30"), false);
+        var back = MakeButton("LoadSaveBack", "返回首页", new Color("243b30"), false);
         back.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
-        back.Pressed += CloseLoadSetup;
+        back.Pressed += ReturnHome;
         body.AddChild(back);
     }
 
@@ -426,25 +415,28 @@ public partial class UnitTuningMenu : CanvasLayer
         _saveScroll.CustomMinimumSize = new Vector2(0, Mathf.Clamp(viewport.Y - 300, 64, 250));
     }
 
-    private void CloseLoadSetup()
+    private void ReturnHome()
     {
-        if (_loadPage == null || !_loadPage.Visible) return;
+        _formalSetup = false;
+        _settingsPage.Visible = false;
+        _randomPage.Visible = false;
+        _battlePage.Visible = false;
         _loadPage.Visible = false;
         _mainPage.Visible = true;
     }
 
     private void SelectSave(string fileName)
     {
-        CloseLoadSetup();
+        ReturnHome();
         LoadRequested?.Invoke(fileName);
     }
 
     public override void _Input(InputEvent input)
     {
-        if (_loadPage?.Visible == true && input is InputEventKey
+        if (Visible && !_mainPage.Visible && input is InputEventKey
             { Keycode: Key.Escape, Pressed: true, Echo: false })
         {
-            CloseLoadSetup();
+            ReturnHome();
             GetViewport().SetInputAsHandled();
         }
     }
@@ -480,13 +472,6 @@ public partial class UnitTuningMenu : CanvasLayer
         _randomPage.GetChild<PanelContainer>(0).CustomMinimumSize = new Vector2(Mathf.Max(0, Mathf.Min(620, viewport.X - 28)), 0);
     }
 
-    private void CloseRandomMapSetup()
-    {
-        _formalSetup = false;
-        _randomPage.Visible = false;
-        _mainPage.Visible = true;
-    }
-
     private void SubmitRandomMap()
     {
         string sideText = _mapSideInput.Text.Trim();
@@ -507,12 +492,6 @@ public partial class UnitTuningMenu : CanvasLayer
         MapSeed = seedText.Length == 0 ? Random.Shared.Next() : seed;
         if (_formalSetup) Requested?.Invoke(UnitRules.Default, FormalGameMode);
         else Submit(4);
-    }
-
-    private void CloseBattleSetup()
-    {
-        _battlePage.Visible = false;
-        _mainPage.Visible = true;
     }
 
     private bool ValidateBattleForces()
@@ -558,7 +537,7 @@ public partial class UnitTuningMenu : CanvasLayer
         var detail = new Label { Text = body, AutowrapMode = TextServer.AutowrapMode.WordSmart }; detail.AddThemeFontSizeOverride("font_size", 12); detail.AddThemeColorOverride("font_color", Muted); box.AddChild(detail);
     }
 
-    private Button MakeButton(string name, string text, Color color, bool primary)
+    internal static Button MakeButton(string name, string text, Color color, bool primary)
     {
         var button = new Button { Name = name, Text = text, CustomMinimumSize = new Vector2(0, primary ? 42 : 36), FocusMode = Control.FocusModeEnum.All };
         button.AddThemeColorOverride("font_color", primary ? new Color("142116") : Text);
@@ -731,6 +710,7 @@ public partial class UnitTuningMenu : CanvasLayer
     {
         if (_status == null) return;
         _status.Text = message;
+        _homeStatus.Text = isError ? message : "";
         _status.AddThemeColorOverride("font_color", isError ? new Color("ff9b83") : Muted);
     }
 

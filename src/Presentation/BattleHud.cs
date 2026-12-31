@@ -11,7 +11,7 @@ public partial class MapHud
         "Tent Cottage StoneHouse Warehouse Market Bank Hunter Fisher Farm AdvancedFarm " +
         "Sawmill Quarry AdvancedQuarry OilPlatform Relay Mill AdvancedMill PowerPlant Workshop StoneWorkshop " +
         "Foundry Barracks EngineeringCenter Wall WoodGate WoodWatchtower Tower StoneWall StoneGate StoneWatchtower " +
-        "advanced-defense-tower-v2 wooden-trap iron-trap LookoutTower RadarTower Headquarters gold wood stone iron " +
+        "advanced-defense-tower-v2 WoodenTrap IronTrap LookoutTower RadarTower Headquarters gold wood stone iron " +
         "oil workers food energy lock hq build people enemy sun " +
         "pause play help reset move attack stop hold near strong " +
         "check target hp xp dmg speed armor noise rate warn " +
@@ -19,6 +19,7 @@ public partial class MapHud
         "Sniper Flamer RocketTrooper Mech Mutant").Split(' ').Index().ToDictionary(i => i.Item, i => i.Index);
 
     private UnitOrders _orders;
+    private IReadOnlyList<Building> _rallyBuildings;
     private int _activeGroup, _realSeconds;
     private bool _matchPaused;
     private Vector2? _lastPointer;
@@ -27,9 +28,10 @@ public partial class MapHud
     private readonly List<(Rect2 Area, int Slot, string Tip)> _hints = [];
     private static readonly Color Edge = new("586d70"), Surface = new("203237");
 
-    internal void BindDeck(TestMap map, UnitOrders orders)
+    internal void BindDeck(TestMap map, UnitOrders orders, IReadOnlyList<Building> rallyBuildings)
     {
         _orders = orders;
+        _rallyBuildings = rallyBuildings;
         BindOverview(map);
         _rosterRow = 0;
         _filteredFrom.Clear();
@@ -126,6 +128,8 @@ public partial class MapHud
     {
         string message = _refused > 0 ? _reason :
             _economyNoticeTime > 0 && _mode == CommandMode.Normal ? _economyNotice :
+            _mode == CommandMode.Normal && !_buildingSelectionConfirming && _orders.Selected.Count == 0 &&
+                _rallyBuildings.Count > 0 ? "右键地面设置集结点 · 右键建筑自身取消 · 新兵沿途交战" :
             _mode == CommandMode.Build && _economyMode ? BuildEconomyHint() :
             _mode != CommandMode.Normal || _buildingSelectionCount > 1 ? Hint() : "";
         bool warning = _refused > 0 || _tool != null && _cell.HasValue && _placement != CommandResult.Success;

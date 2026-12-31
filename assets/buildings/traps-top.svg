@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="512" height="256" viewBox="0 0 256 128">
+  <defs>
+    <g id="stake" stroke-linejoin="round">
+      <path d="M-25-12L-16-13 18 7 24 16 14 16-20-4Z M-24 16L-14 16 21-6 25-15 15-14-19 6Z" fill="#6e3520" stroke="#422718" stroke-width="3"/>
+      <path d="M-17-10L18 10M-17 12L19-10" stroke="#d38442" stroke-width="5"/>
+      <path d="M-25-12L-15-12-20-5ZM25-15L15-13 21-6ZM-24 16L-18 7-14 15ZM24 16L14 15 18 8Z" fill="#ffe4a0"/>
+      <path d="M-7-5L5-7 8 5-4 7Z" fill="#b27a39" stroke="#532d18" stroke-width="2"/>
+      <path d="M-5-2L5-4M-4 2L6 0" stroke="#f2c677" stroke-width="2"/>
+    </g>
+    <g id="row">
+      <path d="M-40-10Q-36 12-24 11T-9-5C-8-14-22-14-22 0S-4 14 4 2C14-14 1-18-2-7S7 16 20 8C34-1 26-14 20-9S21 13 40 4" fill="none" stroke-linecap="round"/>
+    </g>
+    <g id="wire">
+      <path d="M-50-11H-40V13H-50ZM40-11H50V13H40Z" fill="#a56431" stroke="#472918" stroke-width="3"/>
+      <path d="M-49-9H-41M41-9H49" stroke="#f1bd6e" stroke-width="4"/>
+      <use xlink:href="#row" stroke="#18212b" stroke-width="9"/>
+      <use xlink:href="#row" stroke="#839aa3" stroke-width="5"/>
+      <use xlink:href="#row" y="-1" stroke="#e4f8ef" stroke-width="2"/>
+      <path d="M-28-12L-22-4-14-6-20 1-17 10-24 4-32 7-26 0ZM9-4L15 2 23 0 18 7 20 15 14 9 6 12 11 5Z" fill="#eef5de" stroke="#253141" stroke-width="1.8"/>
+    </g>
+  </defs>
+  <rect x="4" y="4" width="120" height="120" rx="9" fill="#422515" fill-opacity=".55"/>
+  <path d="M15 8H26V120H15ZM102 8H113V120H102Z" fill="#8a502e" stroke="#4c2e1b" stroke-width="3"/>
+  <path d="M19 10V118M106 10V118" stroke="#d2863e" stroke-width="3"/>
+  <use xlink:href="#stake" x="35" y="26"/><use xlink:href="#stake" x="93" y="26"/>
+  <use xlink:href="#stake" x="35" y="64"/><use xlink:href="#stake" x="93" y="64"/>
+  <use xlink:href="#stake" x="35" y="102"/><use xlink:href="#stake" x="93" y="102"/>
+  <rect x="132" y="4" width="120" height="120" rx="9" fill="#192428" fill-opacity=".55"/>
+  <path d="M148 13V115M236 13V115" stroke="#403528" stroke-width="11"/>
+  <path d="M146 13V115M234 13V115" stroke="#b28651" stroke-width="4"/>
+  <use xlink:href="#wire" x="192" y="26"/><use xlink:href="#wire" x="192" y="64"/>
+  <use xlink:href="#wire" x="192" y="102"/>
+</svg>

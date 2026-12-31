@@ -30,8 +30,10 @@ public partial class CombatTests : Node
             TestShotInvestigation();
             TestPursuit();
             TestCooldownAndDeath();
+            TestTrapDamageSlowAndRepair();
             TestTowerCompletion();
             TestOrders();
+            TestAttackUnitOrder();
             TestPatrolEngagement();
             GD.Print("ZD_COMBAT_OK");
             GetTree().Quit(0);
@@ -405,6 +407,87 @@ public partial class CombatTests : Node
         Check(soldier.TargetId != zombie.Id && ally.TargetId != zombie.Id, "Dead target retained");
     }
 
+    private static void TestTrapDamageSlowAndRepair()
+    {
+        var world = BuildingTestMap.CreateEconomy(EconomyMatch.WideGrid, out var map);
+        world.SetFreeBuild(true);
+        world.FillDeveloperStock();
+        var woodCell = new Vector2I(68, 46);
+        var ironCell = woodCell + Vector2I.Right;
+        world.Enqueue(new BuildCommand(1, 1, BuildAction.Place, BuildingKind.WoodenTrap, woodCell));
+        world.Enqueue(new BuildCommand(1, 2, BuildAction.Place, BuildingKind.IronTrap, ironCell));
+        world.Step();
+        var wood = world.Buildings[map.TrapAt(woodCell)];
+        var iron = world.Buildings[map.TrapAt(ironCell)];
+        wood.ProgressTicks = wood.Definition.BuildTicks - 1;
+        world.Step();
+
+        // Spawn just before the pulse so construction noise cannot draw the test subjects off the tile.
+        void BeforePulse()
+        {
+            while ((world.Tick + 1) % BuildingDefinition.TrapInterval != 0) world.Step();
+        }
+        BeforePulse();
+        wood.Powered = false;
+        var a = world.SpawnZombie(wood.Center);
+        var b = world.SpawnZombie(iron.Center);
+        int health = a.Health;
+        world.Step();
+        Check(a.Health == health && b.Health == health && wood.Health == wood.Definition.MaxHealth,
+            "Unpowered or unfinished traps triggered");
+        world.Destroy(a.Id);
+        world.Destroy(b.Id);
+
+        wood.Powered = true;
+        iron.ProgressTicks = iron.Definition.BuildTicks - 1;
+        BeforePulse();
+        a = world.SpawnZombie(wood.Center);
+        b = world.SpawnZombie(wood.Center);
+        var c = world.SpawnZombie(iron.Center);
+        world.Step();
+        int woodHit = a.Definition.Defense.DamageHundredths(8, DamageType.Physical);
+        int ironHit = c.Definition.Defense.DamageHundredths(16, DamageType.Physical);
+        Check(a.HealthHundredths == health * 100 - woodHit && b.HealthHundredths == a.HealthHundredths &&
+            c.HealthHundredths == health * 100 - ironHit &&
+            wood.Health == wood.Definition.MaxHealth - 2 && iron.Health == iron.Definition.MaxHealth - 1 &&
+            a.TargetId != wood.Id && c.TargetId != iron.Id,
+            $"Trap pulse hit for {health - a.Health}/{health - b.Health}/{health - c.Health}, durability {wood.Health}/{iron.Health}");
+        world.Destroy(a.Id);
+        world.Destroy(b.Id);
+        world.Destroy(c.Id);
+        Check(wood.RepairAllowedTick == world.Tick + UnitWorld.TicksPerSecond * 5 &&
+            world.CheckManagement(1, wood, BuildAction.Repair) == CommandResult.RepairCooldown,
+            "A trap could be repaired before its combat cooldown ended");
+        while (world.Tick < wood.RepairAllowedTick) world.Step();
+        world.Enqueue(new BuildCommand(1, 3, BuildAction.Repair, BuildingId: wood.Id));
+        world.Step();
+        Check(wood.Health == wood.Definition.MaxHealth && wood.RepairAllowedTick == 0,
+            "Repair did not restore trap durability");
+
+        var woodMover = world.SpawnZombie(wood.Center, assault: true);
+        var ironMover = world.SpawnZombie(iron.Center, assault: true);
+        for (int i = 0; i < 3; i++) world.Step();
+        float woodDistance = wood.Center.DistanceTo(woodMover.Position);
+        float ironDistance = iron.Center.DistanceTo(ironMover.Position);
+        Check(ironDistance > 0 && ironDistance < woodDistance * 0.85f,
+            $"Iron trap did not slow a walking zombie more strongly than wood ({woodDistance} vs {ironDistance})");
+        world.Destroy(woodMover.Id);
+        world.Destroy(ironMover.Id);
+
+        BeforePulse();
+        int version = map.Version;
+        wood.Health = 1;
+        var ally = world.Spawn(1, wood.Center);
+        ally.NextAttackTick = int.MaxValue;
+        a = world.SpawnZombie(wood.Center);
+        b = world.SpawnZombie(wood.Center);
+        a.Health = b.Health = 1;
+        world.Step();
+        Check(ally.Health == ally.Definition.MaxHealth && !world.Units.ContainsKey(a.Id) && b.Health == 1 &&
+            !world.Buildings.ContainsKey(wood.Id) && map.BuildingAt(woodCell) == 0 && map.Version == version,
+            "The last point of durability must hit only the first zombie and immediately clear the trap");
+    }
+
     private static void TestTowerCompletion()
     {
         var world = new UnitWorld(new TestMap());
@@ -512,5 +595,84 @@ public partial class CombatTests : Node
         }
         Check(resumedPatrol && soldier.CurrentOrder == UnitOrderKind.Patrol && soldier.TargetId == 0,
             "The patrol did not resume its route after the encountered enemy was killed");
+    }
+
+    private static void TestAttackUnitOrder()
+    {
+        var world = new UnitWorld(new TestMap());
+        var guard = world.Spawn(1, new Vector2(64.5f, 82.5f), UnitType.Sniper);
+        world.SpawnZombie(new Vector2(67.5f, 82.5f), type: UnitType.Chubby);
+        var target = world.SpawnZombie(new Vector2(70.5f, 82.5f), type: UnitType.Chubby);
+        world.Enqueue(new MoveCommand(1, 1, [guard.Id], target.Position, Kind: UnitOrderKind.AttackUnit,
+            TargetUnitId: target.Id));
+        world.Step();
+        Check(guard.Orders.TryPeek(out var order) && order.Kind == UnitOrderKind.AttackUnit &&
+            order.TargetUnitId == target.Id, "AttackUnit did not retain the selected target ID");
+        var shots = new List<CombatEvent>();
+        shots.AddRange(world.Events.Where(e => e.Kind == CombatEventKind.Shot && e.SourceId == guard.Id));
+        for (int i = 0; i < 12; i++)
+        {
+            world.Step();
+            shots.AddRange(world.Events.Where(e => e.Kind == CombatEventKind.Shot && e.SourceId == guard.Id));
+        }
+        Check(shots.Count > 0 && shots.All(e => e.TargetId == target.Id),
+            "AttackUnit fired at a different, nearer zombie");
+
+        var pursuitWorld = new UnitWorld(new TestMap());
+        var pursuer = pursuitWorld.Spawn(1, new Vector2(58.5f, 82.5f));
+        var moving = pursuitWorld.SpawnZombie(new Vector2(76.5f, 82.5f));
+        // Give the runner a nearby distraction so it moves across the pursuer's path.
+        var bait = pursuitWorld.Spawn(2, new Vector2(76.5f, 85));
+        bait.NextAttackTick = int.MaxValue;
+        var clicked = moving.Position;
+        pursuitWorld.Enqueue(new MoveCommand(1, 1, [pursuer.Id], clicked, Kind: UnitOrderKind.AttackUnit,
+            TargetUnitId: moving.Id));
+        float initialDistance = pursuer.Position.DistanceTo(moving.Position);
+        for (int i = 0; i < 50; i++) pursuitWorld.Step();
+        Check(pursuer.FormationCenter.DistanceTo(clicked) >= 1 && pursuer.FormationCenter.DistanceTo(moving.Position) < 1 &&
+            pursuer.Orders.TryPeek(out var chase) &&
+            chase.TargetUnitId == moving.Id && pursuer.Position.DistanceTo(moving.Position) < initialDistance,
+            $"AttackUnit failed to track {moving.State} at {moving.Position} from {pursuer.Position}, " +
+            $"aim {pursuer.FormationCenter}, slot {pursuer.Slot}, order {pursuer.CurrentOrder}");
+
+        var fogWorld = new UnitWorld(new TestMap());
+        var watcher = fogWorld.Spawn(1, new Vector2(20.5f, 20.5f));
+        var observer = fogWorld.Spawn(1, new Vector2(64.5f, 82.5f));
+        var hidden = fogWorld.SpawnZombie(new Vector2(68.5f, 82.5f));
+        fogWorld.EnableFog();
+        Check(fogWorld.Fog.IsVisible((Vector2I)hidden.Position), "Fog test target should start visible");
+        fogWorld.Enqueue(new MoveCommand(1, 1, [watcher.Id], hidden.Position, Kind: UnitOrderKind.AttackUnit,
+            TargetUnitId: hidden.Id));
+        fogWorld.Step();
+        fogWorld.Destroy(observer.Id);
+        fogWorld.Step();
+        Check(!fogWorld.Fog.IsVisible((Vector2I)hidden.Position) && watcher.CurrentOrder == null &&
+            fogWorld.Units.ContainsKey(hidden.Id), "An unseen target did not terminate the AttackUnit order");
+        fogWorld.Enqueue(new HoldCommand(1, 2, [watcher.Id]));
+        fogWorld.Enqueue(new MoveCommand(1, 3, [watcher.Id], hidden.Position, Kind: UnitOrderKind.AttackUnit,
+            TargetUnitId: hidden.Id));
+        fogWorld.Step();
+        Check(watcher.Holding && watcher.CurrentOrder == null, "A stale click on an unseen enemy replaced Hold");
+
+        var invalidWorld = new UnitWorld(new TestMap());
+        var alliedGuard = invalidWorld.Spawn(1, new Vector2(64.5f, 82.5f));
+        var friendly = invalidWorld.Spawn(1, new Vector2(68.5f, 82.5f));
+        invalidWorld.Enqueue(new MoveCommand(1, 1, [alliedGuard.Id], friendly.Position,
+            Kind: UnitOrderKind.AttackUnit, TargetUnitId: friendly.Id));
+        invalidWorld.Step();
+        Check(alliedGuard.CurrentOrder == null, "AttackUnit accepted a friendly target");
+
+        var deathWorld = new UnitWorld(new TestMap());
+        var attacker = deathWorld.Spawn(1, new Vector2(64.5f, 82.5f));
+        var doomed = deathWorld.SpawnZombie(new Vector2(68.5f, 82.5f));
+        var afterDeath = new Vector2(75.5f, 82.5f);
+        deathWorld.Enqueue(new MoveCommand(1, 1, [attacker.Id], doomed.Position,
+            Kind: UnitOrderKind.AttackUnit, TargetUnitId: doomed.Id));
+        deathWorld.Enqueue(new MoveCommand(1, 2, [attacker.Id], afterDeath, Append: true));
+        deathWorld.Step();
+        deathWorld.Destroy(doomed.Id);
+        for (int i = 0; i < 180 && attacker.Destination != afterDeath; i++) deathWorld.Step();
+        Check(attacker.Orders.Count == 1 && attacker.CurrentOrder == UnitOrderKind.Move &&
+            attacker.Destination == afterDeath, "Target death did not advance to the Shift appended order");
     }
 }

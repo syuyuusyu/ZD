@@ -23,6 +23,8 @@ public partial class HordeTests : Node
             TestEarlyStartKeepsDates();
             TestBatchesAndRoster(HordeDifficulty.Maximum);
             TestBatchesAndRoster(HordeDifficulty.Standard);
+            TestBatchesAndRoster(HordeDifficulty.Maximum, cooperative: true);
+            TestBatchesAndRoster(HordeDifficulty.Standard, cooperative: true);
             TestBlockedFront();
             TestOverlap();
             TestMobilization();
@@ -63,10 +65,10 @@ public partial class HordeTests : Node
 
     private const int Day = UnitWorld.SecondsPerDay * UnitWorld.TicksPerSecond;
 
-    private static void TestBatchesAndRoster(HordeDifficulty difficulty)
+    private static void TestBatchesAndRoster(HordeDifficulty difficulty, bool cooperative = false)
     {
         var world = new UnitWorld(new TestMap());
-        world.StartEconomy(difficulty: difficulty);
+        world.StartEconomy(cooperative, difficulty);
         for (int wave = 1; wave <= WaveDays.Length; wave++)
         {
             int arrival = (WaveDays[wave - 1] - 1) * Day;
@@ -81,17 +83,20 @@ public partial class HordeTests : Node
             world.SetHordeTick(arrival - 1);
             int before = world.TotalSpawned;
             int fronts = 0, executives = 0, chubbies = 0, vaulters = 0, spitters = 0;
+            int[] perFront = new int[4];
             for (int step = 0; step < 100; step++)
             {
                 world.Step();
                 Check(world.Phase == DefensePhase.Fighting && world.AssaultCount > 0 &&
-                    world.AssaultCount <= (wave == 10 ? 200 : 50), $"Wrong batch at {world.Tick}");
+                    world.AssaultCount <= (wave == 10 ? 200 : cooperative ? 100 : 50),
+                    $"Wrong batch at {world.Tick}");
                 foreach (var unit in world.Units.Values.Where(u => u.Assailant).ToArray())
                 {
                     var cell = (Vector2I)unit.Position;
                     int edge = cell.Y < 8 ? 0 : cell.X >= 120 ? 1 : cell.Y >= 120 ? 2 : cell.X < 8 ? 3 : -1;
                     Check(edge >= 0, "Spawned inside the colony");
                     fronts |= 1 << edge;
+                    perFront[edge]++;
                     switch (unit.Definition.Type)
                     {
                         case UnitType.Runner: break;
@@ -105,8 +110,19 @@ public partial class HordeTests : Node
                 }
                 if (world.PendingSpawns == 0) break;
             }
-            Check(world.TotalSpawned - before == size && fronts == (wave == 10 ? 15 : 1 << world.WaveDirection),
+            bool northSouth = wave is 1 or 4 or 5 or 8;
+            int expectedFronts = wave == 10 ? 15 : !cooperative ? 1 << world.WaveDirection :
+                northSouth ? 0b0101 : 0b1010;
+            Check(world.TotalSpawned - before == size && fronts == expectedFronts,
                 $"Wrong count or fronts for wave {wave}");
+            if (cooperative && wave < 10)
+            {
+                int first = northSouth ? 0 : 1;
+                Check(perFront[first] == (size + 1) / 2 && perFront[first + 2] == size / 2,
+                    $"Cooperative wave {wave} did not split its roster evenly");
+            }
+            if (cooperative && wave == 2 && difficulty == HordeDifficulty.Standard)
+                Check(executives == 1, "The standard second wave must preserve its single executive");
             Check((chubbies > 0) == (wave >= 5), $"Wrong heavy infected onset at wave {wave}");
             if (wave == 10)
                 Check((executives, chubbies, vaulters, spitters) == (difficulty == HordeDifficulty.Maximum
@@ -208,7 +224,8 @@ public partial class HordeTests : Node
 
     private static void TestSnapshotResume()
     {
-        var source = new UnitWorld(new TestMap());
+        var map = new TestMap();
+        var source = new UnitWorld(map);
         source.StartEconomy(cooperative: true, difficulty: HordeDifficulty.Maximum);
         source.Submit(new ReadyCommand(1, 1, 1));
         source.Submit(new ReadyCommand(2, 1, 1));
@@ -216,10 +233,16 @@ public partial class HordeTests : Node
         foreach (var unit in source.Units.Values.Where(unit => unit.Assailant).ToArray()) source.Destroy(unit.Id);
         source.Step();
         Check(source.Wave == 2 && source.Phase == DefensePhase.Preparing, "Could not enter the second wave preparation");
+        // Fill only passable cells on the east strip. The west front must still enter.
+        for (int x = 120; x < 128; x++)
+        for (int y = 44; y < 84; y++)
+            if (map.IsWalkable(new Vector2I(x, y))) source.Spawn(1, new Vector2(x + 0.5f, y + 0.5f));
         source.Submit(new ReadyCommand(1, 2, 2));
         source.Submit(new ReadyCommand(2, 2, 2));
         source.Step();
-        Check(source.PendingSpawns > 0, "Second wave did not retain pending arrivals at snapshot time");
+        Check(source.AssaultBlocked && source.PendingSpawns == 50 && source.TotalSpawned == 100 &&
+            source.Units.Values.Any(unit => unit.Assailant && unit.Position.X < 8),
+            "Blocked east quota was lost or the west front failed to spawn");
         var replica = new UnitWorld(new TestMap());
         using var bytes = new MemoryStream();
         using (var writer = new BinaryWriter(bytes, System.Text.Encoding.UTF8, true)) source.WriteSnapshot(writer);
@@ -227,11 +250,24 @@ public partial class HordeTests : Node
         using (var reader = new BinaryReader(bytes, System.Text.Encoding.UTF8, true)) replica.ReadSnapshot(reader);
         Check(replica.Difficulty == source.Difficulty && replica.WaveCount == source.WaveCount &&
             replica.PendingSpawns == source.PendingSpawns && replica.TotalSpawned == source.TotalSpawned &&
-            replica.WaveDirection == source.WaveDirection, "Snapshot lost horde configuration or active wave state");
-        for (int i = 0; i < 10; i++) { source.Step(); replica.Step(); }
+            replica.WaveDirection == source.WaveDirection,
+            "Snapshot lost cooperative horde direction or blocked quota");
+        foreach (var unit in source.Units.Values.Where(unit => unit.OwnerId == 1 &&
+                     !unit.IsZombie && unit.Position.X > 119).ToArray())
+        {
+            source.Destroy(unit.Id);
+            replica.Destroy(unit.Id);
+        }
+        for (int i = 0; i < 10; i++)
+        {
+            source.Step();
+            replica.Step();
+        }
         Check(source.TotalSpawned == replica.TotalSpawned && source.PendingSpawns == replica.PendingSpawns &&
             source.AssaultCount == replica.AssaultCount && source.WaveDirection == replica.WaveDirection,
-            "Snapshot continuation changed horde arrivals");
+            "Opening one cooperative front changed snapshot continuation");
+        Check(source.PendingSpawns == 0 && source.TotalSpawned == 150 && source.AssaultCount == 100,
+            "Reopened cooperative front did not complete its independent quota");
     }
 
     private static void MeasureFinalWave()

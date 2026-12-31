@@ -5,13 +5,14 @@ using System.Collections.ObjectModel;
 using System.Linq;
 using System.Diagnostics;
 
-public enum UnitOrderKind { Move, ForceMove, AttackMove, Patrol }
+public enum UnitOrderKind { Move, ForceMove, AttackMove, Patrol, AttackUnit }
 
 // Members can start a leg on different ticks. Share its landing slots and flow until the map changes.
 internal sealed class UnitOrder(UnitOrderKind kind, Vector2 target, int[] members)
 {
     internal DoomBuilding Focus { get; init; }
     internal bool PatrolOrigin { get; init; }
+    internal int TargetUnitId { get; init; }
     public UnitOrderKind Kind { get; } = kind;
     public Vector2 Target { get; } = target;
     public int[] Members { get; } = members;
@@ -86,7 +87,7 @@ public sealed class Unit
     internal Vector2 Slot;
     internal Vector2 FormationCenter;
     internal bool HasTemporarySlot => Destination.HasValue && FormationCenter != Destination.Value;
-    public bool Waiting => Orders.Count > 0 && RouteVersion >= 0 && Route.Count == 0;
+    public bool Waiting => CurrentOrder is not (null or UnitOrderKind.AttackUnit) && RouteVersion >= 0 && Route.Count == 0;
 
     internal void MoveTo(UnitOrder order, bool append)
     {
@@ -155,7 +156,7 @@ public sealed class Unit
         while (Route.TryPeek(out var point) && point == Position)
         {
             Route.Dequeue();
-            if (Route.Count == 0 && (!HasTemporarySlot || Orders.Count > 1))
+            if (Route.Count == 0 && CurrentOrder != UnitOrderKind.AttackUnit && (!HasTemporarySlot || Orders.Count > 1))
                 FinishLeg();
         }
     }
@@ -190,7 +191,7 @@ public interface IWorldCommand
 }
 
 public readonly record struct MoveCommand(int PlayerId, int Sequence, int[] UnitIds, Vector2 Target,
-    bool Append = false, UnitOrderKind Kind = UnitOrderKind.Move) : IWorldCommand;
+    bool Append = false, UnitOrderKind Kind = UnitOrderKind.Move, int TargetUnitId = 0) : IWorldCommand;
 
 public readonly record struct StopCommand(int PlayerId, int Sequence, int[] UnitIds) : IWorldCommand;
 public readonly record struct HoldCommand(int PlayerId, int Sequence, int[] UnitIds) : IWorldCommand;
@@ -311,6 +312,8 @@ public sealed partial class UnitWorld
 
     public void Enqueue(HoldCommand command) => _commands.Enqueue(command with { UnitIds = CopyUnitIds(command.UnitIds) });
 
+    public void Enqueue(RallyCommand command) => _commands.Enqueue(command);
+
     internal void Submit(IWorldCommand command)
     {
         switch (command)
@@ -321,6 +324,7 @@ public sealed partial class UnitWorld
             case GarrisonCommand garrison: Enqueue(garrison); break;
             case BuildCommand build: Enqueue(build); break;
             case ProductionCommand production: Enqueue(production); break;
+            case RallyCommand rally: Enqueue(rally); break;
             case ReadyCommand ready: _commands.Enqueue(ready); break;
             default: throw new ArgumentException("Unknown world command");
         }
@@ -338,10 +342,10 @@ public sealed partial class UnitWorld
     internal void EndConstructionPause() => _pauseStart = null;
 
     internal static bool IsPausedConstruction(IWorldCommand command) =>
-        command is BuildCommand { Action: BuildAction.Place or BuildAction.Cancel or BuildAction.Demolish };
+        command is BuildCommand { Action: BuildAction.Place or BuildAction.Cancel or BuildAction.Demolish } or RallyCommand;
 
     // A local pause can start between a click and its physics frame, or on loading a save.
-    // Consume sequence numbers through the last construction edit, deferring intervening unit orders.
+    // Consume sequence numbers through the last construction edit or rally change, deferring intervening unit orders.
     internal void ResolvePausedConstruction()
     {
         if (MatchFinished || SecondBaseId != 0) return;
@@ -365,6 +369,7 @@ public sealed partial class UnitWorld
     {
         BuildCommand build => ApplyBuild(build),
         ProductionCommand production when EconomyEnabled => ApplyProduction(production),
+        RallyCommand rally => ApplyRally(rally),
         ReadyCommand ready => ApplyReady(ready),
         MoveCommand move when ApplyMove(move) => CommandResult.Success,
         StopCommand stop when ApplyStop(stop) => CommandResult.Success,
@@ -377,6 +382,7 @@ public sealed partial class UnitWorld
     {
         if (_commands.Count == 0 && _pausedUnitOrders.Count == 0) return null;
         Fog?.Update(publish: false);
+        int sightMapVersion = _map.Version;
         var results = new List<(IWorldCommand, CommandResult)>();
         if (!pausedPrefix.HasValue)
             while (_pausedUnitOrders.TryDequeue(out var order))
@@ -395,6 +401,12 @@ public sealed partial class UnitWorld
                     _pausedUnitOrders.Enqueue(command);
                     continue;
                 }
+                if (Fog != null && sightMapVersion != _map.Version &&
+                    command is MoveCommand { Kind: UnitOrderKind.AttackUnit })
+                {
+                    Fog.Update(publish: false);
+                    sightMapVersion = _map.Version;
+                }
                 result = ApplyCommand(command);
             }
             results.Add((command, result));
@@ -402,7 +414,12 @@ public sealed partial class UnitWorld
         return results;
     }
 
-    public void Step()
+    public void Step() => AdvanceStep(reportResults: true);
+
+    // Guest-facing order feedback comes from the host's Result packet, exactly once.
+    internal void ReplayHostStep() => AdvanceStep(reportResults: false);
+
+    private void AdvanceStep(bool reportResults)
     {
         if (MatchFinished) return;
         EndConstructionPause();
@@ -437,15 +454,23 @@ public sealed partial class UnitWorld
             {
                 while (unit.Orders.TryPeek(out var order) && order.Focus is { Health: 0 })
                     unit.FinishFocus();
-                if (unit.Orders.TryPeek(out var walkingOrder) && unit.RouteVersion != _map.Version)
+                if (unit.Orders.TryPeek(out var walkingOrder))
                 {
-                    if (walkingOrder.Kind == UnitOrderKind.Patrol) PlanPatrol(unit);
-                    else PlanOrder(unit);
+                    if (walkingOrder.Kind == UnitOrderKind.AttackUnit)
+                    {
+                        _focusedAttackers.Add((unit, walkingOrder));
+                        continue;
+                    }
+                    if (unit.RouteVersion != _map.Version)
+                    {
+                        if (walkingOrder.Kind == UnitOrderKind.Patrol) PlanPatrol(unit);
+                        else PlanOrder(unit);
+                    }
+                    if (unit.Route.TryPeek(out var waypoint)) next = Steer(unit, waypoint);
                 }
-
-                if (unit.Route.TryPeek(out var waypoint)) next = Steer(unit, waypoint);
             }
             AdvanceUnit(unit, next);
+            if (!unit.IsZombie && unit.CurrentOrder == UnitOrderKind.AttackUnit) _focusedAttackers.Add((unit, null));
             if (unit.GarrisonId != 0 && !unit.Garrisoned && !unit.Destination.HasValue)
                 FinishGarrisonOrder(unit);
         }
@@ -458,16 +483,18 @@ public sealed partial class UnitWorld
             foreach (var unit in _landingVaulters) AdvanceUnit(unit, LandVault(unit));
             _landingVaulters.Clear();
         }
-        _nearby.Clear();
         // Combat uses the moved units' sight. Only the completed step records
         // exploration so a snapshot can reconstruct the same history.
         Fog?.Update(publish: false);
+        if (AdvanceFocusedAttacks()) Fog?.Update(publish: false);
+        _nearby.Clear();
         ResolveCombat();
         if (_doomBuildings.Count > 0 || _collapsedDoomBuildings.Count > 0) AdvanceDoomTown();
         ResolveDefense();
         Fog?.Update();
+        FinishLostFocusedAttacks();
 
-        if (results != null)
+        if (reportResults && results != null)
             foreach (var (command, result) in results)
                 Report(command, result);
     }
@@ -495,6 +522,7 @@ public sealed partial class UnitWorld
         bool friendly = !unit.IsZombie;
         var grid = friendly ? _planner.FriendlyGrid : _planner.Grid;
         float step = unit.Definition.MoveSpeed / TicksPerSecond * 10 / _map.Cost((Vector2I)from, friendly);
+        if (!friendly) step *= TrapSpeedMultiplier(unit);
         var straight = from.MoveToward(waypoint, step);
         if (straight != waypoint)
         {
@@ -527,26 +555,33 @@ public sealed partial class UnitWorld
 
     private bool ApplyMove(MoveCommand command)
     {
-        if (command.Kind is not (UnitOrderKind.Move or UnitOrderKind.ForceMove or UnitOrderKind.AttackMove or UnitOrderKind.Patrol) ||
+        if (command.Kind is not (UnitOrderKind.Move or UnitOrderKind.ForceMove or UnitOrderKind.AttackMove or UnitOrderKind.Patrol or UnitOrderKind.AttackUnit) ||
             !InBounds(command.Target, _map.Extent))
             return false;
+        bool focusValid = command.Kind == UnitOrderKind.AttackUnit
+            ? FocusedTarget(command.TargetUnitId) != null : command.TargetUnitId == 0;
+        if (!focusValid) return false;
 
         var units = ControlledUnits(command.PlayerId, command.UnitIds);
         if (units.Count == 0)
             return false;
-        var focus = command.Kind == UnitOrderKind.AttackMove ? _map.DoomAt((Vector2I)command.Target) : null;
-        if (focus != null && Fog != null && !Fog.IsVisible(focus)) focus = null;
-        var order = new UnitOrder(command.Kind, command.Target, units.Select(u => u.Id).ToArray())
-        {
-            Focus = focus
-        };
+        var order = CreateMoveOrder(command.Kind, command.Target, units.Select(u => u.Id).ToArray(), command.TargetUnitId);
         foreach (var unit in units)
         {
-            if (unit.GarrisonId != 0) LeaveGarrison(unit);
+            bool stayInTower = unit.Garrisoned && (command.Kind == UnitOrderKind.AttackUnit ||
+                command.Append && unit.CurrentOrder == UnitOrderKind.AttackUnit);
+            if (unit.GarrisonId != 0 && !stayInTower) LeaveGarrison(unit);
             if (command.Kind == UnitOrderKind.Patrol) unit.PatrolTo(order, command.Append);
             else unit.MoveTo(order, command.Append);
         }
         return true;
+    }
+
+    private UnitOrder CreateMoveOrder(UnitOrderKind kind, Vector2 target, int[] members, int targetUnitId = 0)
+    {
+        var focus = kind == UnitOrderKind.AttackMove ? _map.DoomAt((Vector2I)target) : null;
+        if (focus != null && Fog != null && !Fog.IsVisible(focus)) focus = null;
+        return new UnitOrder(kind, target, members) { Focus = focus, TargetUnitId = targetUnitId };
     }
 
     private bool ApplyStop(StopCommand command)
@@ -590,9 +625,10 @@ public sealed partial class UnitWorld
                 return;
             unit.Route.Clear();
             unit.FinishLeg();
-            if (unit.Orders.Peek().Kind != UnitOrderKind.Patrol)
+            var next = unit.Orders.Peek().Kind;
+            if (next != UnitOrderKind.Patrol)
             {
-                PlanOrder(unit);
+                if (next != UnitOrderKind.AttackUnit) PlanOrder(unit);
                 return;
             }
         } while (--remaining > 0);

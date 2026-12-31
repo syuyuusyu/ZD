@@ -67,7 +67,8 @@ public partial class DeveloperTests : Node
             Product.Farms, Product.Snipers, Product.Ballista, Product.Markets, Product.StoneWorkshops,
             Product.Banks, Product.Cottages, Product.StoneHouses, Product.PowerPlants, Product.Foundries,
             Product.AdvancedMills, Product.AdvancedFarms, Product.AdvancedQuarries, Product.OilPlatforms,
-            Product.EngineeringCenters, Product.RocketTroopers, Product.Mechs, Product.Mutants
+            Product.EngineeringCenters, Product.RocketTroopers, Product.Mechs, Product.Mutants,
+            Product.WoodenTraps, Product.IronTraps
         })
             Check(!full.Unlocked(product) && world.Economy(1).Unlocked(product),
                 $"Developer technology unlock missed {product}");
@@ -206,8 +207,11 @@ public partial class DeveloperTests : Node
         Check(center.Complete && world.Economy(1).Gold == 100, "Free building charged money or required tech");
         world.SetInstantProduction(false);
         world.Enqueue(new ProductionCommand(1, ++_sequence, center.Id, ProductionAction.Queue, Product.Mutant));
+        var rally = new Vector2(86.25f, 75.5f);
+        world.Enqueue(new RallyCommand(1, ++_sequence, center.Id, rally));
         world.Step();
         world = UnitWorld.LoadDeveloperState(world.SaveDeveloperState(), out _);
+        Check(world.Buildings[center.Id].RallyPoint == rally, "Engineering center lost its rally point on load");
         Check(world.FreeBuild && world.Buildings[center.Id].Jobs.Single() == Product.Mutant,
             "Saved free jobs did not survive");
         world.SetFreeBuild(false);
@@ -220,7 +224,15 @@ public partial class DeveloperTests : Node
         world.SetInstantProduction(true);
         world.Enqueue(new ProductionCommand(1, ++_sequence, center.Id, ProductionAction.Queue, Product.Flamer));
         world.Step();
-        Check(world.Units.Values.Any(u => u.Definition.Type == UnitType.Flamer), "Rapid training did not spawn a unit");
+        var flamer = world.Units.Values.Single(u => u.Definition.Type == UnitType.Flamer);
+        Check(flamer.CurrentOrder == UnitOrderKind.AttackMove && flamer.Destination == rally,
+            "Engineering center did not send its new recruit to the saved rally point");
+        world.Enqueue(new RallyCommand(1, ++_sequence, center.Id, null));
+        world.Enqueue(new ProductionCommand(1, ++_sequence, center.Id, ProductionAction.Queue, Product.Flamer));
+        world.Step();
+        Check(flamer.Destination == rally && world.Units.Values.Single(u =>
+                u != flamer && u.Definition.Type == UnitType.Flamer).CurrentOrder == null,
+            "Clearing rally should affect only future recruits");
         world.SetFreeBuild(false);
         world.Enqueue(new BuildCommand(1, ++_sequence, BuildAction.Demolish, BuildingId: center.Id));
         world.Step();

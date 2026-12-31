@@ -18,6 +18,7 @@ public sealed partial class UnitWorld
     private const byte ObserverFlag = 1 << 5;
     // Optional extensions keep snapshots from older developer saves readable.
     private const byte RepairFlag = 1 << 6;
+    private const byte RallyFlag = 1 << 7;
     private const byte GarrisonTypeFlag = 1 << 7;
     private readonly Dictionary<int, int> _snapshotGarrisons = new();
 
@@ -61,14 +62,6 @@ public sealed partial class UnitWorld
         writer.Write(AssaultBlocked);
         foreach (int pending in _pendingFronts) writer.Write7BitEncodedInt(pending);
 
-        _snapshotBuildings.Clear();
-        _snapshotBuildings.AddRange(_buildings.Values);
-        _snapshotBuildings.Sort((a, b) => a.Id.CompareTo(b.Id));
-        if (_map.RandomEconomy) WriteSavedDoomTown(writer);
-        writer.Write7BitEncodedInt(_snapshotBuildings.Count);
-        foreach (var building in _snapshotBuildings) WriteBuilding(writer, building);
-        _snapshotBuildings.Clear();
-
         _snapshotUnits.Clear();
         _snapshotUnits.AddRange(_units.Values);
         _snapshotUnits.Sort((a, b) => a.Id.CompareTo(b.Id));
@@ -78,6 +71,14 @@ public sealed partial class UnitWorld
         foreach (var unit in _snapshotUnits)
             foreach (var order in unit.Orders)
                 if (_snapshotOrderIds.TryAdd(order, _snapshotOrders.Count)) _snapshotOrders.Add(order);
+
+        _snapshotBuildings.Clear();
+        _snapshotBuildings.AddRange(_buildings.Values);
+        _snapshotBuildings.Sort((a, b) => a.Id.CompareTo(b.Id));
+        if (_map.RandomEconomy) WriteSavedDoomTown(writer);
+        writer.Write7BitEncodedInt(_snapshotBuildings.Count);
+        foreach (var building in _snapshotBuildings) WriteBuilding(writer, building);
+        _snapshotBuildings.Clear();
 
         writer.Write7BitEncodedInt(_snapshotOrders.Count);
         foreach (var order in _snapshotOrders) WriteOrder(writer, order);
@@ -110,8 +111,42 @@ public sealed partial class UnitWorld
         WriteEvents(writer, _audibleNoise);
     }
 
-    // A client applies only host snapshots and never advances Step. Pathfinding caches
-    // and transient scratch state are reconstructed as needed and have no wire format.
+    // Random-map guests need the same continuation data as a resumed game.
+    // An existing spatial index may have a different order even in a sorted host bucket.
+    internal void WriteLanContinuation(BinaryWriter writer)
+    {
+        WriteFormations(writer);
+        WriteIterationOrder(writer, _units);
+        WriteIterationOrder(writer, _buildings);
+        WriteSpatialOrder(writer, includeSorted: true);
+        WriteLocalPaths(writer);
+    }
+
+    internal void ReadLanContinuation(BinaryReader reader)
+    {
+        _sightVersion = _assaultVersion = -1;
+        ReadFormations(reader);
+        RestoreOrder(_units);
+        RestoreOrder(_buildings);
+        ReadSpatialOrder(reader);
+        _localPaths.Clear();
+        ReadLocalPaths(reader);
+
+        // Preserve the dictionary's free slots when both peers removed the same
+        // entities. Rebuilding a matching dictionary would change future insertion order.
+        void RestoreOrder<T>(Dictionary<int, T> entities)
+        {
+            long start = reader.BaseStream.Position;
+            foreach (int id in entities.Keys)
+            {
+                if (id == reader.Read7BitEncodedInt()) continue;
+                reader.BaseStream.Position = start;
+                ReadIterationOrder(reader, entities);
+                break;
+            }
+        }
+    }
+
     internal void ReadSnapshot(BinaryReader reader, bool legacyRepair = false)
     {
         ResetWideFields();
@@ -220,8 +255,10 @@ public sealed partial class UnitWorld
         writer.Write((byte)((building.Clearing ? 1 : 0) | (building.Paused ? 2 : 0) |
             (building.NoiseOnResume ? 4 : 0) | (building.Infected ? 8 : 0) | (building.Upgrading ? 16 : 0) |
             (building.HasObserver ? ObserverFlag : 0) |
-            (building.RepairAllowedTick > 0 ? RepairFlag : 0)));
+            (building.RepairAllowedTick > 0 ? RepairFlag : 0) |
+            (building.RallyPoint.HasValue ? RallyFlag : 0)));
         if (building.RepairAllowedTick > 0) writer.Write7BitEncodedInt(building.RepairAllowedTick);
+        if (building.RallyPoint is Vector2 rally) WritePoint(writer, rally);
         if (!EconomyEnabled) return;
         if (DeveloperEnabled)
             writer.Write((byte)((building.FreeConstruction ? 1 : 0) | (building.FreeUpgrade ? 2 : 0) |
@@ -270,6 +307,8 @@ public sealed partial class UnitWorld
             if (legacyRepair && (flags & ObserverFlag) != 0)
                 flags = (byte)((flags & ~ObserverFlag) | RepairFlag);
             int allowed = RepairFlag | (observerHost ? 31 | ObserverFlag : EconomyEnabled ? 31 : 7);
+            if (EconomyEnabled && definition.SupportsRally && progress == definition.BuildTicks)
+                allowed |= RallyFlag;
             if ((flags & ~allowed) != 0) throw new InvalidDataException("Invalid building flags.");
             if ((flags & ObserverFlag) != 0)
             {
@@ -300,6 +339,7 @@ public sealed partial class UnitWorld
             building.RepairAllowedTick = (flags & RepairFlag) == 0 ? 0 : ReadNumber(reader);
             if ((long)building.RepairAllowedTick > (long)Tick + 5 * TicksPerSecond)
                 throw new InvalidDataException("Invalid repair cooldown.");
+            building.RallyPoint = (flags & RallyFlag) != 0 ? ReadPosition(reader) : null;
             building.Clearing = (flags & 1) != 0;
             building.Paused = (flags & 2) != 0;
             building.NoiseOnResume = (flags & 4) != 0;
@@ -388,7 +428,7 @@ public sealed partial class UnitWorld
                     throw new InvalidDataException("Invalid Observer installation queue.");
             }
             else if ((free && item.Unit == null) ||
-                (!free && item.Requires is Product required && !EconomyRules.IsResearched(tech, required)) ||
+                (!free && !item.PrerequisitesMet(tech)) ||
                 (item.Unit == null && (building.Jobs.Contains(product) || EconomyRules.IsResearched(tech, product))))
                 throw new InvalidDataException("Invalid production queue.");
             building.Jobs.Add(product);
@@ -410,6 +450,7 @@ public sealed partial class UnitWorld
         foreach (int id in order.Members) writer.Write7BitEncodedInt(id);
         if (_map.RandomEconomy) writer.Write7BitEncodedInt(order.Focus?.Id ?? 0);
         if (order.Kind == UnitOrderKind.Patrol) writer.Write(order.PatrolOrigin);
+        if (order.Kind == UnitOrderKind.AttackUnit) writer.Write7BitEncodedInt(order.TargetUnitId);
     }
 
     private void ReadOrders(BinaryReader reader, Dictionary<int, DoomBuilding> doomSites)
@@ -418,7 +459,7 @@ public sealed partial class UnitWorld
         int count = ReadNumber(reader, MaxSnapshotOrders);
         for (int i = 0; i < count; i++)
         {
-            var kind = (UnitOrderKind)ReadByte(reader, (byte)UnitOrderKind.Patrol);
+            var kind = (UnitOrderKind)ReadByte(reader, (byte)UnitOrderKind.AttackUnit);
             var target = ReadPosition(reader);
             int version = ReadVersion(reader);
             int memberCount = ReadNumber(reader, MaxSnapshotUnits);
@@ -437,9 +478,13 @@ public sealed partial class UnitWorld
             bool patrolOrigin = kind == UnitOrderKind.Patrol && ReadByte(reader, 1) != 0;
             if (patrolOrigin && memberCount != 1)
                 throw new InvalidDataException("A patrol return point must belong to one unit.");
+            // A queued target can die before its turn. IDs are never reused.
+            int targetUnitId = kind == UnitOrderKind.AttackUnit ? ReadNumber(reader, _lastEntityId) : 0;
+            if (kind == UnitOrderKind.AttackUnit && targetUnitId == 0)
+                throw new InvalidDataException("Missing attack target.");
             _snapshotOrders.Add(new UnitOrder(kind, target, members)
             {
-                Version = version, Focus = focus, PatrolOrigin = patrolOrigin
+                Version = version, Focus = focus, PatrolOrigin = patrolOrigin, TargetUnitId = targetUnitId
             });
         }
     }
@@ -585,7 +630,8 @@ public sealed partial class UnitWorld
             if (!_buildings.TryGetValue(towerId, out var tower) || !tower.Definition.IsWatchtower ||
                 !tower.Complete || tower.Infected || tower.OwnerId != owner || !CanGarrison(unit) ||
                 reserved > GarrisonCapacity || (inside
-                    ? position != tower.Center || orderCount != 0 || routeCount != 0 || melee
+                    ? position != tower.Center || unit.CurrentOrder is not (null or UnitOrderKind.AttackUnit) ||
+                        routeCount != 0 || melee
                     : orderCount != 1 || unit.Holding || unit.CurrentOrder != UnitOrderKind.Move ||
                         unit.Destination != tower.Center || unit.Orders.Peek().Members is not [var member] || member != id))
                 throw new InvalidDataException("Invalid watchtower reservation.");

@@ -12,6 +12,8 @@ public sealed partial class UnitWorld
     private const int GameSaveFormat = 0x5A444701;
     private const int GameSaveWithPausedOrders = 0x5A444702;
     internal const int GameSaveLimit = 64 * 1024 * 1024;
+    private readonly List<DoomBuilding> _snapshotDoomRuins = new();
+    private readonly Dictionary<int, DoomBuilding> _previousDoomSites = new();
 
     internal byte[] SaveGameState()
     {
@@ -118,14 +120,16 @@ public sealed partial class UnitWorld
     private void WriteSavedDoomTown(BinaryWriter writer)
     {
         // A queued attack may still refer to a demolished site after its final escape.
-        var ruins = _units.Values.SelectMany(unit => unit.Orders)
-            .Select(order => order.Focus).OfType<DoomBuilding>()
-            .Where(site => site.Health == 0 && !_collapsedDoomBuildings.Contains(site))
-            .Distinct().OrderBy(site => site.Id).ToArray();
+        _snapshotDoomRuins.Clear();
+        foreach (var order in _snapshotOrders)
+            if (order.Focus is { Health: 0 } site && !_collapsedDoomBuildings.Contains(site) &&
+                !_snapshotDoomRuins.Contains(site)) _snapshotDoomRuins.Add(site);
+        _snapshotDoomRuins.Sort(static (a, b) => a.Id.CompareTo(b.Id));
         writer.Write7BitEncodedInt(DoomAssaultSpawned);
         WriteSites(_doomBuildings);
         WriteSites(_collapsedDoomBuildings);
-        WriteSites(ruins);
+        WriteSites(_snapshotDoomRuins);
+        _snapshotDoomRuins.Clear();
 
         void WriteSites(IReadOnlyList<DoomBuilding> sites)
         {
@@ -146,6 +150,18 @@ public sealed partial class UnitWorld
 
     private Dictionary<int, DoomBuilding> ReadSavedDoomTown(BinaryReader reader)
     {
+        // Keep visible sites' identities stable across consecutive LAN frames.
+        // Only the old footprints need clearing from the separate terrain mask.
+        _previousDoomSites.Clear();
+        foreach (var site in _doomBuildings)
+        {
+            _previousDoomSites.Add(site.Id, site);
+            _map.ClearDoomSite(site);
+        }
+        foreach (var site in _collapsedDoomBuildings) _previousDoomSites.Add(site.Id, site);
+        _doomBuildings.Clear();
+        _collapsedDoomBuildings.Clear();
+
         var lots = _map.BattleLayout.DoomTown.Lots.ToDictionary(lot => lot.Origin);
         var sites = new Dictionary<int, DoomBuilding>();
         int maximumSide = MaximumDoom ? _map.BuildArea.Size.X : 0;
@@ -153,6 +169,8 @@ public sealed partial class UnitWorld
         ReadSites(_doomBuildings, active: true);
         ReadSites(_collapsedDoomBuildings, active: false);
         ReadSites(null, active: false);
+        foreach (var missing in _previousDoomSites.Values) missing.Health = 0;
+        _previousDoomSites.Clear();
         return sites;
 
         void ReadSites(List<DoomBuilding> destination, bool active)
@@ -161,15 +179,15 @@ public sealed partial class UnitWorld
             for (int i = 0; i < count; i++)
             {
                 int id = ReadNumber(reader, _lastEntityId);
-                if (!lots.Remove(ReadCell(reader), out var lot) || id == 0 || id == BaseId)
+                if (!lots.Remove(ReadCell(reader), out var lot) || id == 0 || id == BaseId || id == SecondBaseId)
                     throw new InvalidDataException("存档失钟镇建筑无效。");
                 var plan = DoomRules.For(lot.Kind, maximumSide);
-                var site = new DoomBuilding(id, lot, plan)
-                {
-                    Health = ReadNumber(reader, plan.Health),
-                    Remaining = ReadNumber(reader, plan.Capacity),
-                    Discarded = ReadNumber(reader, plan.Capacity)
-                };
+                if (!_previousDoomSites.Remove(id, out var site)) site = new DoomBuilding(id, lot, plan);
+                else if (site.Kind != lot.Kind || site.Origin != lot.Origin || site.Plan != plan)
+                    throw new InvalidDataException("失钟镇建筑位置或类型变化。");
+                site.Health = ReadNumber(reader, plan.Health);
+                site.Remaining = ReadNumber(reader, plan.Capacity);
+                site.Discarded = ReadNumber(reader, plan.Capacity);
                 site.Pending = ReadNumber(reader, Math.Max(plan.Batch, site.Remaining));
                 site.NextRelease = ReadNumber(reader);
                 site.Stimulus = ReadPosition(reader);
@@ -204,14 +222,15 @@ public sealed partial class UnitWorld
     }
 
     // Runtime bucket order affects local steering when several units share a cell.
-    private void WriteSpatialOrder(BinaryWriter writer)
+    private void WriteSpatialOrder(BinaryWriter writer, bool includeSorted = false)
     {
         for (int y = 0; y < _map.Extent; y++)
         for (int x = 0; x < _map.Extent; x++)
         {
             var cell = new Vector2I(x, y);
             var units = _index.At(cell);
-            bool sorted = true;
+            if (units.Count < 2) continue;
+            bool sorted = !includeSorted;
             for (int i = 1; i < units.Count && sorted; i++) sorted = units[i - 1].Id < units[i].Id;
             if (sorted) continue;
             writer.Write7BitEncodedInt(units.Count);

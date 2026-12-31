@@ -464,6 +464,9 @@ public partial class EconomyTests : Node
             "Cancel-last did not refund queued items and reset their work");
         world.Enqueue(new ProductionCommand(1, 2011, barracks.Id, ProductionAction.Queue, Product.Ranger));
         world.Step();
+        var rallyTarget = new Vector2(82.5f, 72.5f);
+        world.Enqueue(new RallyCommand(1, 2012, barracks.Id, rallyTarget));
+        world.Step();
         int[] blockers =
         [
             world.Spawn(1, new Vector2(70.5f, 70.5f)).Id,
@@ -493,24 +496,39 @@ public partial class EconomyTests : Node
         replica.ReadSnapshot(reader);
         Check(replica.EconomyEnabled && replica.Tick == world.Tick &&
             replica.Economy(1) == world.Economy(1) &&
-            replica.Buildings.Values.Single(b => b.Id == barracks.Id).WorkTicks == barracks.WorkTicks,
-            "Snapshot lost queued product work or economy state");
+            replica.Buildings.Values.Single(b => b.Id == barracks.Id).WorkTicks == barracks.WorkTicks &&
+            replica.Buildings[barracks.Id].RallyPoint == rallyTarget,
+            "Snapshot lost queued product work, rally point or economy state");
         int before = world.Units.Values.Count(u => !u.IsZombie && u.OwnerId == 1 && u.Definition.Type == UnitType.Ranger);
         Advance(world, EconomyRules.Item(Product.Ranger).Ticks / 2);
         Advance(replica, EconomyRules.Item(Product.Ranger).Ticks / 2);
         Check(barracks.WorkTicks == EconomyRules.Item(Product.Ranger).Ticks && barracks.Jobs.Count == 1 &&
             world.Units.Values.Count(u => !u.IsZombie && u.OwnerId == 1 && u.Definition.Type == UnitType.Ranger) == before,
             "Blocked barracks exit did not hold a completed training item");
-        var move = new MoveCommand(1, 2012, blockers, new Vector2(78.5f, 72.5f));
+        // Change the destination after training completes, while the exits are still blocked.
+        rallyTarget = new Vector2(84.5f, 72.5f);
+        var change = new RallyCommand(1, 2013, barracks.Id, rallyTarget);
+        world.Submit(change);
+        replica.Submit(change);
+        var move = new MoveCommand(1, 2014, blockers, new Vector2(78.5f, 72.5f));
         world.Submit(move);
         replica.Submit(move);
+        for (int i = 0; i < 100 && barracks.Jobs.Count != 0; i++)
+        {
+            world.Step();
+            replica.Step();
+        }
+        var recruit = world.Units.Values.MaxBy(u => u.Id);
+        Check(recruit.CurrentOrder == UnitOrderKind.AttackMove && recruit.Destination == rallyTarget &&
+            replica.Units[recruit.Id].Destination == rallyTarget, "Recruit did not use the latest rally point on exit");
         Advance(world, 100);
         Advance(replica, 100);
         Check(world.Units.Values.Count(u => !u.IsZombie && u.OwnerId == 1 && u.Definition.Type == UnitType.Ranger) == before + 1 &&
             replica.Units.Values.Count(u => !u.IsZombie && u.OwnerId == 1 && u.Definition.Type == UnitType.Ranger) == before + 1 &&
             replica.Economy(1) == world.Economy(1) &&
-            replica.Buildings.Values.Single(b => b.Id == barracks.Id).Jobs.Count == 0,
-            "Training did not finish identically after a mid-queue snapshot");
+            replica.Buildings[barracks.Id].Jobs.Count == 0 && recruit.Position == replica.Units[recruit.Id].Position &&
+            recruit.Position.DistanceTo(rallyTarget) < 1,
+            "Training did not deliver a rallying recruit identically after a mid-queue snapshot");
     }
 
     private static void TestInfectionPausesAndDisinfectsQueue()

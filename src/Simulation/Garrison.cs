@@ -109,10 +109,15 @@ public sealed partial class UnitWorld
         unit.MeleeMode = false;
     }
 
-    private static void LeaveGarrison(Unit unit)
+    private static void DetachGarrison(Unit unit)
     {
         unit.GarrisonId = 0;
         unit.Garrisoned = false;
+    }
+
+    private static void LeaveGarrison(Unit unit)
+    {
+        DetachGarrison(unit);
         unit.Stop();
     }
 
@@ -125,6 +130,10 @@ public sealed partial class UnitWorld
     internal void ReleaseGarrison(int buildingId)
     {
         foreach (var unit in _units.Values)
-            if (unit.GarrisonId == buildingId) LeaveGarrison(unit);
+        {
+            if (unit.GarrisonId != buildingId) continue;
+            if (unit.Garrisoned && unit.CurrentOrder == UnitOrderKind.AttackUnit) DetachGarrison(unit);
+            else LeaveGarrison(unit);
+        }
     }
 }

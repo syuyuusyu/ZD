@@ -10,7 +10,9 @@ public partial class FortificationTests : Node
         try
         {
             RepairRules();
+            RepairAllRules();
             GarrisonCommandsAndSnapshots();
+            GarrisonFocus();
             RangeAndDestruction();
             FireThroughFortifications();
             DeveloperSaveReplay();
@@ -112,6 +114,66 @@ public partial class FortificationTests : Node
             "FreeBuild repair charged resources or missed its target");
     }
 
+    private static void RepairAllRules()
+    {
+        var world = NewDeveloperWorld();
+        int sequence = 0;
+        Building Place(BuildingKind kind, Vector2I origin)
+        {
+            world.Submit(new BuildCommand(1, ++sequence, BuildAction.Place, kind, origin));
+            world.Step();
+            return world.Buildings.Values.Single(b => b.Origin == origin && b.Definition.Kind == kind && b.Complete);
+        }
+
+        // Create the more expensive defenses and the technology buildings first to test sorting.
+        var workshop = Place(BuildingKind.Workshop, new(46, 48));
+        var wonder = Place(BuildingKind.CrystalPalace, new(52, 48));
+        var tower = Place(BuildingKind.Tower, new(60, 48));
+        var first = Place(BuildingKind.Wall, new(64, 48));
+        var second = Place(BuildingKind.Wall, new(65, 48));
+        var home = Place(BuildingKind.Tent, new(68, 48));
+        world.SetFreeBuild(false);
+        static bool Full(Building b) => b.Health == b.Definition.MaxHealth;
+        var result = CommandResult.Invalid;
+        world.BuildResolved += (_, value) => result = value;
+        void Repair(Price stock, CommandResult expected = CommandResult.Success)
+        {
+            world.IndustryTestSetStock(stock);
+            world.Submit(new BuildCommand(1, ++sequence, BuildAction.RepairAll));
+            world.Step();
+            Check(result == expected, $"RepairAll expected {expected}, received {result}");
+        }
+
+        first.Health -= 150; // 2 gold, 1 wood per wall
+        second.Health -= 150;
+        tower.Health -= 20; // 5 gold, 1 wood
+        home.Health--; // 1 gold
+        Repair(new Price(2, 1));
+        Check(Full(first) && !Full(second) && !Full(tower) && !Full(home) &&
+            world.Economy(1) is { Gold: 0, Wood: 0 }, "Defense priority or equal-cost ID order changed");
+        world.Submit(new BuildCommand(1, sequence, BuildAction.RepairAll));
+        world.Step();
+        Check(result == CommandResult.Duplicate, "Repeated global repair was accepted");
+        Repair(new Price(5, 1));
+        Check(Full(second) && !Full(tower) && Full(home) && world.Economy(1) is { Gold: 2, Wood: 0 },
+            "RepairAll did not prefer the cheaper wall and skip the unaffordable tower");
+
+        home.Health -= 12; // 3 gold, more expensive than repairing the workshop
+        workshop.Health--;
+        wonder.Health--;
+        tower.RepairAllowedTick = world.Tick + 5;
+        Repair(new Price(3, 1, 1, 1));
+        Check(Full(home) && !Full(workshop) && !Full(wonder), "Technology was repaired before housing");
+        Repair(new Price(3, 2, 1, 1));
+        Check(Full(workshop) && Full(wonder) && !Full(tower), "Technology or wonder repair failed");
+        Repair(default, CommandResult.RepairCooldown);
+        Repair(default, CommandResult.RepairCooldown);
+        Repair(default, CommandResult.InsufficientResources);
+        Repair(world.RepairCost(tower));
+        Check(Full(tower) && tower.RepairAllowedTick == 0, "Repair missed a tower after its cooldown");
+        Repair(default, CommandResult.Undamaged);
+    }
+
     private static void GarrisonCommandsAndSnapshots()
     {
         var world = NewDeveloperWorld();
@@ -177,6 +239,38 @@ public partial class FortificationTests : Node
         world.Step();
         Check(!world.Buildings.ContainsKey(tower.Id) && second.GarrisonId == 0 && !second.Garrisoned,
             "Destroying a lookout did not release its remaining defender");
+    }
+
+    private static void GarrisonFocus()
+    {
+        var world = NewDeveloperWorld();
+        world.Submit(new BuildCommand(1, 1, BuildAction.Place, BuildingKind.WoodWatchtower, new(68, 32)));
+        world.Step();
+        var tower = world.Buildings.Values.Single(b => b.Definition.Kind == BuildingKind.WoodWatchtower);
+        var soldier = world.Spawn(1, tower.Center);
+        world.Submit(new GarrisonCommand(1, 2, [soldier.Id], tower.Id));
+        world.Step();
+        var target = world.SpawnZombie(tower.Center + Vector2.Up * (soldier.Weapon.AttackRange + 1));
+        world.Submit(new MoveCommand(1, 3, [soldier.Id], target.Position, Kind: UnitOrderKind.AttackUnit,
+            TargetUnitId: target.Id));
+        world.Submit(new MoveCommand(1, 4, [soldier.Id], tower.Center + Vector2.Right * 4, Append: true));
+        world.Step();
+        Check(soldier.Garrisoned && target.Health < target.Definition.MaxHealth,
+            "Focusing a target within the tower bonus lost the garrison or range bonus");
+        var restored = RestoreSnapshot(world);
+        var guard = restored.Units[soldier.Id];
+        Check(guard.Garrisoned && guard.Orders.Count == 2 && guard.Orders.Peek().TargetUnitId == target.Id,
+            "Snapshot lost a garrisoned focused attack or queued order");
+        restored.Destroy(target.Id);
+        restored.Step();
+        Check(!guard.Garrisoned && guard.CurrentOrder == UnitOrderKind.Move,
+            "Finishing a garrisoned attack discarded the queued move");
+        var distant = world.SpawnZombie(tower.Center + Vector2.Down * (soldier.Weapon.AttackRange + 5));
+        world.Submit(new MoveCommand(1, 5, [soldier.Id], distant.Position, Kind: UnitOrderKind.AttackUnit,
+            TargetUnitId: distant.Id));
+        world.Step();
+        Check(!soldier.Garrisoned && soldier.Orders.Peek().TargetUnitId == distant.Id,
+            "A garrisoned defender did not leave to pursue a distant target");
     }
 
     private static void RangeAndDestruction()

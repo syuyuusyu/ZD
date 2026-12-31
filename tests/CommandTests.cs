@@ -733,11 +733,43 @@ public partial class CommandTests : Node
         var firstDestination = new Vector2(70.5f, 78.5f);
         game.Orders.Move(ScreenPoint(firstDestination), false, UnitOrderKind.Move);
         world.Step();
-        var firstOrder = first.CurrentOrder;
-        var firstGoal = first.Destination;
         int commands = 0;
         world.Resolved += (_, _) => commands++;
 
+        DragBox(Screen(enemy), Screen(enemy) + new Vector2(24, 24));
+        Check(game.Orders.Selected.Count == 0, "Dragging from a zombie should still start a box selection");
+        KeyPress(Key.Key1);
+        Click(Screen(enemy));
+        Check(game.Orders.InspectedEnemy == null && game.Orders.ActiveGroup == 1 &&
+            game.Orders.Selected.SetEquals([first.Id, second.Id]),
+            "Left-clicking a visible zombie with defenders selected cleared the formation instead of attacking");
+        Click(Screen(otherEnemy), shift: true);
+        Check(first.CurrentOrder == UnitOrderKind.Move && commands == 0, "A click bypassed the simulation step");
+        world.Step();
+        Check(commands == 2 && new[] { first, second }.All(u =>
+            u.Orders.All(order => order.Kind == UnitOrderKind.AttackUnit) &&
+            u.Orders.Select(order => order.TargetUnitId).SequenceEqual([enemy.Id, otherEnemy.Id])),
+            "A drag issued an order or Shift-click did not queue both targets by ID");
+        KeyPress(Key.F1);
+        Click(Screen(otherEnemy), twice: true);
+        world.Step();
+        Check(commands == 3 && game.Orders.Selected.SetEquals([first.Id, second.Id]) &&
+            first.Orders.Single().TargetUnitId == otherEnemy.Id && second.Orders.Single().TargetUnitId == otherEnemy.Id,
+            "Top-down double-click should replace the attack once without inspecting the enemy");
+        KeyPress(Key.F1);
+        commands = 0;
+        var firstOrder = first.CurrentOrder;
+        var firstGoal = first.Destination;
+        var fleeting = world.SpawnZombie(new Vector2(86.5f, 76.5f));
+        var pressedAt = Screen(fleeting);
+        game._UnhandledInput(new InputEventMouseButton
+            { Position = pressedAt, ButtonIndex = MouseButton.Left, Pressed = true });
+        world.Destroy(fleeting.Id);
+        game._UnhandledInput(new InputEventMouseButton
+            { Position = pressedAt, ButtonIndex = MouseButton.Left, Pressed = false });
+        Check(game.Orders.Selected.SetEquals([first.Id, second.Id]) && game.Orders.ActiveGroup == 1,
+            "A target dying between press and release cleared the selected defenders");
+        KeyPress(Key.Escape);
         Click(Screen(enemy));
         Check(game.Orders.InspectedEnemy == enemy && game.Orders.Selected.Count == 0,
             "Clicking an enemy did not inspect only that enemy");
@@ -761,10 +793,12 @@ public partial class CommandTests : Node
         KeyPress(Key.Key1);
         Check(game.Orders.InspectedEnemy == null && game.Orders.Selected.SetEquals([first.Id, second.Id]),
             "Recalling a formation did not replace enemy inspection with own selection");
+        KeyPress(Key.Escape);
         Click(Screen(otherEnemy));
         Click(Screen(second));
         Check(game.Orders.InspectedEnemy == null && game.Orders.Selected.SetEquals([second.Id]),
             "Selecting an own unit did not clear enemy inspection");
+        KeyPress(Key.Escape);
         Click(Screen(enemy));
         Click(ScreenPoint(new Vector2(83.5f, 76.5f)));
         Check(game.Orders.InspectedEnemy == null && game.Orders.Selected.Count == 0,

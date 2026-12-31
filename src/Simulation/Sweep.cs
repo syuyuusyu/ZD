@@ -1,4 +1,5 @@
 using Godot;
+using System;
 using System.Collections.Generic;
 
 public sealed partial class UnitWorld
@@ -33,6 +34,21 @@ public sealed partial class UnitWorld
             foreach (var building in NearbyBuildings((Vector2I)from))
                 if (building.Id != attacker.TargetId && InArc(BuildingEdge(from, building)))
                     _sweepHits.Add(building.Id);
+        // Traps are absent from the targeting buckets but take collateral damage.
+        if (_map.HasTraps)
+        {
+            int minX = Math.Max(0, Mathf.CeilToInt(from.X - weapon.Radius) - 1);
+            int minY = Math.Max(0, Mathf.CeilToInt(from.Y - weapon.Radius) - 1);
+            int maxX = Math.Min(_map.Extent - 1, Mathf.FloorToInt(from.X + weapon.Radius));
+            int maxY = Math.Min(_map.Extent - 1, Mathf.FloorToInt(from.Y + weapon.Radius));
+            for (int y = minY; y <= maxY; y++)
+            for (int x = minX; x <= maxX; x++)
+            {
+                int id = _map.TrapAt(new Vector2I(x, y));
+                if (id != 0 && id != attacker.TargetId && InArc(BuildingEdge(from, _buildings[id])))
+                    _sweepHits.Add(id);
+            }
+        }
 
         EmitCombat(CombatEventKind.Sweep, attacker.Id, attacker.TargetId, from, aim, attacker.Definition.Id);
         _sweepHits.Sort();

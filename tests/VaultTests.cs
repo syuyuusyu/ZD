@@ -23,6 +23,7 @@ public partial class VaultTests : Node
             ChangeWallDuringVault();
             CompeteForLanding();
             ResumeAssault();
+            CrossAssaultWalls();
             GD.Print("ZD_VAULT_OK");
             GetTree().Quit();
         }
@@ -177,6 +178,32 @@ public partial class VaultTests : Node
         Advance(world, 120);
         Check(world.BaseHealth < BuildingDefinition.Headquarters.MaxHealth,
             "A wall behind the vaulter permanently blocked its return to the assault route");
+    }
+
+    private static void CrossAssaultWalls()
+    {
+        var map = new TestMap();
+        var world = new UnitWorld(map);
+        world.StartDefense();
+        // The HQ is centered at (70, 62). These two walls are consecutive along
+        // the attacker's northbound route, so they form two layers in its path.
+        world.Enqueue(new BuildCommand(1, 1, BuildAction.Place, BuildingKind.Wall, new(70, 68)));
+        world.Enqueue(new BuildCommand(1, 2, BuildAction.Place, BuildingKind.Wall, new(70, 69)));
+        Advance(world, BuildingDefinition.Wall.BuildTicks);
+        Check(world.Buildings.Count(b => b.Value.Definition.Kind == BuildingKind.Wall && b.Value.Complete) == 2 &&
+            map.BuildingAt(new Vector2I(70, 68)) != 0 && map.BuildingAt(new Vector2I(70, 69)) != 0,
+            "Could not build the two-layer wooden assault wall");
+        // Start from a valid grass cell, offset from its center, then let normal
+        // assault navigation find and cross the finished wall.
+        var attacker = world.SpawnZombie(new Vector2(70.7f, 75.7f), true, UnitType.Vaulter);
+        bool sawVault = false;
+        for (int tick = 0; tick < 220 && world.BaseHealth == BuildingDefinition.Headquarters.MaxHealth; tick++)
+        {
+            world.Step();
+            sawVault |= attacker.State == ZombieState.Vaulting;
+        }
+        Check(sawVault && attacker.Position.Y < 69 && world.BaseHealth < BuildingDefinition.Headquarters.MaxHealth,
+            "Assault vaulter did not cross the two-layer wooden wall and reach HQ");
     }
 
     private static void CompeteForLanding()

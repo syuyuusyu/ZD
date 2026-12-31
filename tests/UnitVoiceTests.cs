@@ -27,7 +27,7 @@ public partial class UnitVoiceTests : Node
                 if (DisplayServer.GetName() != "headless") await VerifyPlayback(view);
             }
             finally { view.Free(); }
-            GD.Print($"ZD_UNIT_VOICE_OK replies=6 voiced_types={VoicedTypes.Length} clips={VoicedTypes.Length * 15} announcements=3");
+            GD.Print($"ZD_UNIT_VOICE_OK replies=6 voiced_types={VoicedTypes.Length} clips={VoicedTypes.Length * 15} announcements={Enum.GetValues<Announcement>().Length}");
             GetTree().Quit();
         }
         catch (Exception error)
@@ -55,7 +55,7 @@ public partial class UnitVoiceTests : Node
                 foreach (int number in numbers)
                     VerifyClip($"res://assets/audio/voices/en/{type}/{reply}{number}.wav");
 
-        foreach (var announcement in new[] { "Construction", "Upgrade", "UnderAttack" })
+        foreach (var announcement in Enum.GetValues<Announcement>())
             VerifyClip($"res://assets/audio/voices/en/Announcer/{announcement}.wav");
     }
 
@@ -123,6 +123,7 @@ public partial class UnitVoiceTests : Node
 
     private static void VerifyAnnouncements(UnitView view)
     {
+        VerifyHordeAnnouncements(view);
         var world = new UnitWorld(new TestMap());
         world.StartDeveloperTrial();
         world.SetFreeBuild(true);
@@ -223,6 +224,83 @@ public partial class UnitVoiceTests : Node
         other.Capture(host, view, 20000);
         Check(zombie.Health < zombie.Definition.MaxHealth && other.Take() == null, "Shooting a zombie triggered a warning");
         camera.Free();
+    }
+
+    private static void VerifyHordeAnnouncements(UnitView view)
+    {
+        const int day = UnitWorld.SecondsPerDay * UnitWorld.TicksPerSecond;
+        var world = new UnitWorld(new TestMap());
+        world.StartEconomy();
+        var reports = new MatchAnnouncements();
+        var muted = new MatchAnnouncements();
+        var late = new MatchAnnouncements();
+        reports.Bind(world, 1);
+        muted.Bind(world, 1);
+
+        world.SetHordeTick(12 * day - day / 3 - 2);
+        world.Step();
+        reports.Capture(world, view, 0);
+        Check(reports.Take() == null, "Horde announced before the warning");
+        world.Step();
+        reports.Capture(world, view, 50);
+        muted.Capture(world, view, 50);
+        muted.Clear();
+        late.Bind(world, 1);
+        Check(world.WaveWarning && reports.Take() == Announcement.HordeNorth && reports.Take() == null,
+            "Expected one horde announcement at the start of the warning");
+        world.RequestWave();
+        world.Step();
+        foreach (var listener in new[] { reports, muted, late })
+        {
+            listener.Capture(world, view, 100);
+            Check(listener.Take() == null, "Previously heard, muted or loaded warning repeated on Enter");
+        }
+
+        late.Bind(world, 1);
+        world.Step();
+        late.Capture(world, view, 150);
+        Check(late.Take() == null, "Loading during combat replayed the horde announcement");
+        // Skip the next countdown as a guest receiving a later snapshot might.
+        world.SetHordeTick(22 * day - 1);
+        world.Step();
+        reports.Capture(world, view, 200);
+        Check(world.Wave == 2 && reports.Take() == Announcement.HordeEast && reports.Take() == null,
+            "New wave without a countdown did not announce exactly once");
+
+        var trial = new UnitWorld(new TestMap());
+        trial.StartDeveloperTrial();
+        trial.SetFreeBuild(true);
+        trial.SetInstantProduction(true);
+        reports.Bind(trial, 1);
+        trial.Enqueue(new BuildCommand(1, 1, BuildAction.Place, BuildingKind.Tent, new(61, 61)));
+        trial.RequestWave();
+        trial.Step();
+        reports.Capture(trial, view, 250);
+        Check(reports.Take() == Announcement.HordeNorth && reports.Take() == Announcement.Construction &&
+            reports.Take() == null, "Short match horde should be announced before construction");
+
+        Check(MatchAnnouncements.HordeFor(2) == Announcement.HordeSouth &&
+            MatchAnnouncements.HordeFor(3) == Announcement.HordeWest &&
+            MatchAnnouncements.HordeFor(4) == Announcement.HordeNorthSouth &&
+            MatchAnnouncements.HordeFor(6) == Announcement.HordeEastWest,
+            "South, west or double-front wave mapped to the wrong voice");
+
+        var final = new UnitWorld(new TestMap());
+        final.StartEconomy();
+        final.PrepareFinalForTest();
+        final.SetHordeTick(89 * day - 1);
+        var finalReports = new MatchAnnouncements();
+        finalReports.Bind(final, 1);
+        final.Step();
+        finalReports.Capture(final, view, 500);
+        Check(final.Wave == final.WaveCount && final.WaveWarning &&
+            finalReports.Take() == Announcement.HordeAllSides && finalReports.Take() == null,
+            "Terminal warning did not announce all four sides exactly once");
+        final.RequestWave();
+        final.Step();
+        finalReports.Capture(final, view, 550);
+        Check(final.Phase == DefensePhase.Fighting && finalReports.Take() == null,
+            "The final assault repeated its four-sided warning");
     }
 
     private async System.Threading.Tasks.Task VerifyPlayback(UnitView view)
@@ -356,7 +434,9 @@ public partial class UnitVoiceTests : Node
         world.SpawnZombie(new Vector2(64.5f, 82.5f));
         for (int i = 0; i < 20 && guard.Health == guard.Definition.MaxHealth; i++) Step();
         Check(guard.Health < guard.Definition.MaxHealth, "No off-screen hit in playback fixture");
-        foreach (var cue in new[] { "Construction", "UnderAttack", "Upgrade" })
+        world.RequestWave();
+        Step();
+        async System.Threading.Tasks.Task CheckReport(string cue)
         {
             Check(voice.Playing && voice.Stream.ResourcePath.EndsWith($"/Announcer/{cue}.wav"), $"Expected {cue}");
             capture.ClearBuffer();
@@ -366,12 +446,36 @@ public partial class UnitVoiceTests : Node
             Check(peak is > 0.001f and < 1, $"{cue} silent or clipped");
             GD.Print($"ZD_REPORT_MIX cue={cue} frames={frames.Length} peak={peak:F4}");
         }
+        foreach (var cue in new[] { "Construction", "HordeNorth", "UnderAttack", "Upgrade" })
+            await CheckReport(cue);
         audio.Toggle();
         world.Enqueue(new BuildCommand(1, 3, BuildAction.Place, BuildingKind.Tent, new(63, 61)));
         Step();
         audio.Toggle();
         Step();
         Check(!voice.Playing, "Muted construction replayed after unmuting");
+
+        var coop = new UnitWorld(new TestMap());
+        coop.StartEconomy(cooperative: true);
+        view.Setup(coop, camera, new UnitOrders(coop, camera, 2));
+        audio.Bind(coop, 2);
+        foreach (var (day, cue) in new[] { (13, "HordeNorthSouth"), (23, "HordeEastWest") })
+        {
+            coop.SetHordeTick((day - 1) * UnitWorld.SecondsPerDay * UnitWorld.TicksPerSecond - 1);
+            coop.Step();
+            audio.Play(coop, camera, view);
+            await CheckReport(cue);
+        }
+
+        var final = new UnitWorld(new TestMap());
+        final.StartEconomy();
+        final.PrepareFinalForTest();
+        final.SetHordeTick(89 * UnitWorld.SecondsPerDay * UnitWorld.TicksPerSecond - 1);
+        view.Setup(final, camera, new UnitOrders(final, camera, 1));
+        audio.Bind(final, 1);
+        final.Step();
+        audio.Play(final, camera, view);
+        await CheckReport("HordeAllSides");
         audio.Stop();
     }
 

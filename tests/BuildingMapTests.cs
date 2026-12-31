@@ -5,10 +5,9 @@ using System.Linq;
 
 public partial class BuildingMapTests : Node
 {
-    private static void ChooseMap(Main game, string label)
+    private static void ChooseMap(Main game, string buttonName)
     {
-        var actions = game.FindChild("Actions", true, false);
-        var button = actions.GetChildren().OfType<Button>().Single(b => b.Text == label);
+        var button = (Button)game.FindChild(buttonName, true, false);
         button.EmitSignal(Button.SignalName.Pressed);
     }
 
@@ -19,7 +18,7 @@ public partial class BuildingMapTests : Node
             var game = GD.Load<PackedScene>("res://scenes/game/Main.tscn").Instantiate<Main>();
             game.RulesPath = $"user://map-test-{Guid.NewGuid():N}.json";
             AddChild(game);
-            ChooseMap(game, "满资源试摆");
+            ChooseMap(game, "BuildingTrial");
             CheckTerrainLayer(game);
             var world = game.World;
             Check(world.Fog == null, "A test map started with fog");
@@ -135,7 +134,7 @@ public partial class BuildingMapTests : Node
         try
         {
             AddChild(game);
-            ChooseMap(game, "建筑测试地图");
+            ChooseMap(game, "BuildingEconomy");
             CheckTerrainLayer(game);
             var world = game.World;
             Check(world.Fog == null, "A test map started with fog");

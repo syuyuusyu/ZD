@@ -80,20 +80,18 @@ public partial class BuildingView
     {
         bool lit = AnimationsEnabled && MachineryRunning(b);
         bool advanced = b.Definition.Kind == BuildingKind.AdvancedMill;
-        var sprite = SpriteFor(b.Definition.Kind);
-        var deck = advanced ? SteelBase : TimberBase;
         var tint = MachineryRunning(b) || b.Upgrading ? Colors.White : new Color(0.68f, 0.7f, 0.75f);
-        DrawSetTransform(center - new Vector2(626, 800) * 0.1f, 0, Vector2.One * 0.1f);
-        DrawColoredPolygon(deck.Points, tint, deck.UV, sprite);
-        DrawSetTransform(Vector2.Zero);
+        var side = _camera.Projection.ToWorld(Vector2.One * b.Definition.Size);
+        var deck = new Rect2(center - side / 2, side);
+        DrawRect(deck, (advanced ? _steel : new Color("5b4432")) * tint);
+        DrawRect(deck.Grow(-6), new Color("231e1a"), false, 2);
         float pitch = 0.72f + 0.31f * Mathf.Sin(angle);
-        var pose = new Transform2D(Vector2.Right * 56, Vector2.Down * (61 * Mathf.Cos(pitch)), center);
-        DrawLine(center - Vector2.Right * 32 + Vector2.Down * 15, center + Vector2.Right * 32 + Vector2.Down * 15, _steel, 7);
-        DrawLine(center - Vector2.Right * 26 + Vector2.Down * 17, center - Vector2.Right * 17 + Vector2.Down * 7,
-            advanced ? _steel : _shade, 5, true);
-        DrawLine(center + Vector2.Right * 26 + Vector2.Down * 17, center + Vector2.Right * 17 + Vector2.Down * 7,
-            advanced ? _steel : _shade, 5, true);
-        DrawPanel(sprite, advanced, pose * PanelInverse, angle, tint, lit);
+        Vector2 size = (side - Vector2.One * 8) * new Vector2(1, Mathf.Cos(pitch));
+        DrawTextureRect(TopSpriteFor(b.Definition.Kind), new Rect2(center - size / 2, size), false, tint);
+        if (!lit) return;
+        var pose = new Transform2D(Vector2.Right * size.X, Vector2.Down * size.Y, center);
+        DrawSetTransformMatrix(pose * PanelInverse);
+        DrawReflection(advanced, angle);
         DrawSetTransform(Vector2.Zero);
     }
 
@@ -102,8 +100,11 @@ public partial class BuildingView
         var panel = advanced ? BlackArray : BlueArray;
         DrawSetTransformMatrix(pose);
         DrawColoredPolygon(panel.Points, tint, panel.UV, sprite);
-        if (!lit) return;
+        if (lit) DrawReflection(advanced, angle);
+    }
 
+    private void DrawReflection(bool advanced, float angle)
+    {
         // Slide a soft sky reflection across the glass twice per tracking cycle.
         // Clip both ends of each strip at the frame, including oblique incidence.
         float sweep = 0.5f + 0.84f * Mathf.Sin(angle);

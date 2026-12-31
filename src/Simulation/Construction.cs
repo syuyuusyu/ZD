@@ -106,7 +106,7 @@ public sealed partial class UnitWorld
 
     private CommandResult CheckEconomySpacing(BuildingDefinition definition, Vector2I origin)
     {
-        if (definition.IsGate || definition.IsWatchtower) return CommandResult.Success;
+        if (definition.IsGate || definition.IsWatchtower || definition.IsTrap) return CommandResult.Success;
         var kind = definition.Kind;
         int size = definition.Size;
         if (EconomyRules.IsHousing(kind) && ExceedsTentRows(origin, size)) return CommandResult.TentTooDeep;
@@ -138,7 +138,7 @@ public sealed partial class UnitWorld
             var otherKind = neighbor.Definition.Kind;
             // Older saves may already have a building on the oil field's perimeter.
             if (kind == BuildingKind.OilPlatform && otherKind != BuildingKind.Relay) return CommandResult.OilMargin;
-            if (neighbor.Definition.IsGate || neighbor.Definition.IsWatchtower) continue;
+            if (neighbor.Definition.IsGate || neighbor.Definition.IsWatchtower || neighbor.Definition.IsTrap) continue;
             int otherSize = neighbor.Definition.Size;
             var delta = neighbor.Origin - origin;
             int gapX = Math.Max(delta.X - size, -delta.X - otherSize);
@@ -313,19 +313,79 @@ public sealed partial class UnitWorld
         return new Price(Part(cost.Gold), Part(cost.Wood), Part(cost.Stone), Part(cost.Iron), Oil: Part(cost.Oil));
     }
 
+    private CommandResult RepairEligibility(Building building)
+    {
+        if (!building.Complete || building.Health <= 0) return CommandResult.Invalid;
+        if (building.Infected) return CommandResult.Infected;
+        if (building.Upgrading) return CommandResult.Upgrading;
+        if (building.Health == building.Definition.MaxHealth) return CommandResult.Undamaged;
+        return Tick < building.RepairAllowedTick ? CommandResult.RepairCooldown : CommandResult.Success;
+    }
+
+    private CommandResult CheckRepairCost(int player, Price price)
+    {
+        if (!EconomyEnabled)
+            return Points(player) >= price.Gold ? CommandResult.Success : CommandResult.InsufficientPoints;
+        // Repairs only spend inventory. Do not recalculate the colony's production for every site.
+        var stock = _stock[player];
+        return stock.Gold >= price.Gold && stock.Wood >= price.Wood && stock.Stone >= price.Stone &&
+            stock.Iron >= price.Iron && stock.Oil >= price.Oil
+            ? CommandResult.Success : CommandResult.InsufficientResources;
+    }
+
+    private void FinishRepair(int player, Building building, Price price)
+    {
+        if (EconomyEnabled) ChangeStock(player, price, -1);
+        else _points[player] -= price.Gold;
+        building.Health = building.Definition.MaxHealth;
+        building.RepairAllowedTick = 0;
+    }
+
+    private static int RepairPriority(BuildingDefinition def)
+    {
+        if (def.IsWall || def.IsGate || def.IsWatchtower || def.IsTrap ||
+            def.Kind is BuildingKind.Headquarters or BuildingKind.Barracks or BuildingKind.EngineeringCenter
+                or BuildingKind.Tower or BuildingKind.LookoutTower or BuildingKind.RadarTower) return 0;
+        if (def.Kind is BuildingKind.Workshop or BuildingKind.StoneWorkshop or BuildingKind.Foundry ||
+            EconomyRules.IsWonder(def.Kind)) return 2;
+        return 1;
+    }
+
+    private CommandResult RepairAll(int player)
+    {
+        var pending = new List<(Building Site, Price Price, int Priority, int Total)>();
+        bool coolingDown = false;
+        foreach (var site in _buildings.Values)
+        {
+            if (site.OwnerId != player) continue;
+            var eligibility = RepairEligibility(site);
+            if (eligibility == CommandResult.RepairCooldown) coolingDown = true;
+            if (eligibility != CommandResult.Success) continue;
+            var price = RepairCost(site);
+            pending.Add((site, price, RepairPriority(site.Definition),
+                price.Gold + price.Wood + price.Stone + price.Iron + price.Oil));
+        }
+        if (pending.Count == 0) return coolingDown ? CommandResult.RepairCooldown : CommandResult.Undamaged;
+        // A snapshot can rebuild the dictionary in a different order. Always break ties by entity ID.
+        pending.Sort(static (a, b) => (a.Priority, a.Total, a.Site.Id).CompareTo((b.Priority, b.Total, b.Site.Id)));
+        bool repaired = false;
+        foreach (var item in pending)
+        {
+            if (CheckRepairCost(player, item.Price) != CommandResult.Success) continue;
+            FinishRepair(player, item.Site, item.Price);
+            repaired = true;
+        }
+        if (repaired) return CommandResult.Success;
+        return EconomyEnabled ? CommandResult.InsufficientResources : CommandResult.InsufficientPoints;
+    }
+
     internal CommandResult CheckManagement(int player, Building building, BuildAction action)
     {
         if (building.OwnerId != player) return CommandResult.Forbidden;
         if (action == BuildAction.Repair)
         {
-            if (!building.Complete || building.Health <= 0) return CommandResult.Invalid;
-            if (building.Infected) return CommandResult.Infected;
-            if (building.Upgrading) return CommandResult.Upgrading;
-            if (building.Health == building.Definition.MaxHealth) return CommandResult.Undamaged;
-            if (Tick < building.RepairAllowedTick) return CommandResult.RepairCooldown;
-            var cost = RepairCost(building);
-            if (EconomyEnabled) return CheckCost(Economy(player), cost);
-            return Points(player) >= cost.Gold ? CommandResult.Success : CommandResult.InsufficientPoints;
+            var result = RepairEligibility(building);
+            return result == CommandResult.Success ? CheckRepairCost(player, RepairCost(building)) : result;
         }
         if (building.Id == BaseId || building.Id == SecondBaseId) return CommandResult.Forbidden;
         if (building.Infected) return CommandResult.Infected;
@@ -339,6 +399,13 @@ public sealed partial class UnitWorld
     {
         int player = command.PlayerId;
         if (EconomyEnabled && !HasEconomyAccount(player)) return CommandResult.Forbidden;
+        if (command.Action == BuildAction.RepairAll)
+        {
+            if (!_points.ContainsKey(player)) return CommandResult.Forbidden;
+            if (command.BuildingId != 0 || command.Kind != default || command.Origin != default || command.Direction != default)
+                return CommandResult.Invalid;
+            return RepairAll(player);
+        }
         if (command.Action == BuildAction.Place)
         {
             var result = CheckPlacement(player, command.Kind, command.Origin, out var occupants, out var exits, out var harvest, command.Direction);
@@ -371,11 +438,7 @@ public sealed partial class UnitWorld
         switch (command.Action)
         {
             case BuildAction.Repair:
-                var price = RepairCost(building);
-                if (EconomyEnabled) ChangeStock(player, price, -1);
-                else _points[player] -= price.Gold;
-                building.Health = building.Definition.MaxHealth;
-                building.RepairAllowedTick = 0;
+                FinishRepair(player, building, RepairCost(building));
                 break;
             case BuildAction.Pause when !building.Complete && !building.Paused:
                 building.Paused = true;

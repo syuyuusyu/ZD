@@ -32,7 +32,11 @@ client_pid=$!
 wait "$client_pid"
 wait "$host_pid"
 host_pid=""
-grep -Eq '^ZD_LAN_WAVE 5 ' "$logs"/host
+if [[ " $* " == *" --random "* ]]; then
+    grep -Eq '^ZD_LAN_RANDOM tick=120 ' "$logs"/host
+else
+    grep -Eq '^ZD_LAN_WAVE 5 ' "$logs"/host
+fi
 grep -Eq '^ZD_LAN_RESULT role=host ' "$logs"/host
 grep -Eq '^ZD_LAN_RESULT role=client ' "$logs"/client
 if grep -Eq '^[[:space:]]*(SCRIPT ERROR|ERROR|ZD_LAN_MATCH_FAILED):' "$logs"/{host,client}; then

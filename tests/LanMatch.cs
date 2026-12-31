@@ -1,5 +1,7 @@
 using Godot;
 using System;
+using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Security.Cryptography;
@@ -15,12 +17,19 @@ public partial class LanMatch : Node
             var args = OS.GetCmdlineUserArgs();
             if (args.Length == 0) throw new Exception("Expected host or client arguments");
             bool host = args[0] == "host";
-            bool economy = args.Contains("--economy");
+            bool random = args.Contains("--random");
+            bool profile = args.Contains("--profile");
+            if (profile && !random) throw new ArgumentException("--profile requires --random");
+            int side = ParseSide(args);
+            var difficulty = args.Contains("--standard") ? HordeDifficulty.Standard : HordeDifficulty.Maximum;
+            CoopLayout layout = args.Contains("--shared") ? CoopLayout.Shared : CoopLayout.Separate;
+            bool economy = random || args.Contains("--economy");
             using var session = host
-                ? LanSession.Host(0, economy ? EconomyMatch.WideGrid : null, economy, HordeDifficulty.Trial)
+                ? random ? LanSession.HostRandom(0, UnitRules.Default, 731, side, 2, difficulty, layout)
+                         : LanSession.Host(0, economy ? EconomyMatch.WideGrid : null, economy, HordeDifficulty.Trial)
                 : LanSession.Join("127.0.0.1", int.Parse(args[1]));
-            bool fog = args.Contains("--fog");
-            if (host && fog) session.World.EnableFog();
+            bool fog = random || args.Contains("--fog");
+            if (host && fog && !random) session.World.EnableFog();
             if (host) GD.Print($"ZD_LAN_READY {session.Port}");
 
             var connectedUntil = DateTime.UtcNow.AddSeconds(TimeoutSeconds);
@@ -41,13 +50,26 @@ public partial class LanMatch : Node
                 Check(world.Units.Values.Count(u => u.OwnerId == seat && u.CanControl(seat)) == startingSize, "Incorrect starting force");
 
             // Compare every applied step, including economic changes, combat events and queue order.
-            using var timeline = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-            session.FrameApplied += () =>
+            using var timeline = profile ? null : IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+            if (!profile) session.FrameApplied += () =>
             {
                 timeline.AppendData(LanTests.State(session));
                 if (fog) timeline.AppendData(world.Fog.Pixels);
             };
-            if (!economy) ReplayMatch.IssueOpening(world, host ? 1 : 2, session.Submit);
+            if (random)
+            {
+                Check(session.Map.RandomEconomy && session.Map.BuildArea.Size.X == side &&
+                    session.Map.BattleLayout.Seed == 731 && session.ThemeId == 2 &&
+                    world.Difficulty == difficulty && session.Layout == layout &&
+                    session.Map.BattleLayout.Layout == layout,
+                    "Wrong random map or cooperative layout handshake");
+                float baseDistance = world.Buildings[world.BaseId].Center
+                    .DistanceTo(world.Buildings[world.SecondBaseId].Center);
+                Check(layout == CoopLayout.Separate ? baseDistance > 30 : baseDistance <= 30,
+                    "Random room did not use the selected HQ layout");
+                session.Submit(new ReadyCommand(host ? 1 : 2, 1, 1));
+            }
+            else if (!economy) ReplayMatch.IssueOpening(world, host ? 1 : 2, session.Submit);
             else if (host) EconomyMatch.Watch(world);
             else
             {
@@ -71,14 +93,50 @@ public partial class LanMatch : Node
             bool sawDeath = false;
             bool bothBuilt = false;
             var script = new ReplayMatch();
-            while (!world.MatchFinished)
+            const int randomSteps = 120;
+            var hostStepMs = new List<double>(randomSteps);
+            var guestPumpMs = new List<double>(randomSteps);
+            var hostStepBytes = new List<double>(randomSteps);
+            var guestPumpBytes = new List<double>(randomSteps);
+            var profileWall = Stopwatch.StartNew();
+            while (!world.MatchFinished && (!random || world.Tick < randomSteps))
             {
+                int tickBeforePump = world.Tick;
+                long allocatedBeforePump = profile && !host ? GC.GetAllocatedBytesForCurrentThread() : 0;
+                long pumpStart = profile && !host ? Stopwatch.GetTimestamp() : 0;
                 session.Pump();
-                CheckSession(session);
+                if (profile && !host && world.Tick > tickBeforePump)
+                {
+                    double elapsed = Stopwatch.GetElapsedTime(pumpStart).TotalMilliseconds /
+                        (world.Tick - tickBeforePump);
+                    double allocated = (GC.GetAllocatedBytesForCurrentThread() - allocatedBeforePump) /
+                        (double)(world.Tick - tickBeforePump);
+                    for (int step = tickBeforePump; step < world.Tick; step++)
+                    {
+                        guestPumpMs.Add(elapsed);
+                        guestPumpBytes.Add(allocated);
+                    }
+                }
+                if (!random || world.Tick < randomSteps) CheckSession(session);
                 if (world.Phase == DefensePhase.Defeat)
                     throw new Exception($"Defeat at wave {world.Wave}, P1={world.BaseHealth}, P2={world.SecondBaseHealth}");
 
-                if (host)
+                if (host && random)
+                {
+                    if (session.RemoteSequence > 0 && world.Tick - session.AcknowledgedTick < 3)
+                    {
+                        if (profile)
+                        {
+                            long start = Stopwatch.GetTimestamp();
+                            long allocated = GC.GetAllocatedBytesForCurrentThread();
+                            session.StepHost();
+                            hostStepMs.Add(Stopwatch.GetElapsedTime(start).TotalMilliseconds);
+                            hostStepBytes.Add(GC.GetAllocatedBytesForCurrentThread() - allocated);
+                        }
+                        else session.StepHost();
+                    }
+                }
+                else if (host)
                 {
                     if (world.Wave > wave && world.Phase == DefensePhase.Fighting)
                     {
@@ -116,13 +174,32 @@ public partial class LanMatch : Node
                 while (session.AcknowledgedTick < world.Tick)
                 {
                     session.Pump();
-                    CheckSession(session);
+                    if (session.AcknowledgedTick < world.Tick) CheckSession(session);
                     if (DateTime.UtcNow >= deadline) throw new TimeoutException("Client did not acknowledge final snapshot");
                     await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
                 }
             }
 
-            if (host)
+            if (random)
+            {
+                Check(world.Tick == randomSteps && world.TotalSpawned > 0, "Random match did not advance the first wave");
+                Check(session.Corrections == 0, "Random match unexpectedly needed a full correction");
+                float baseDistance = world.Buildings[world.BaseId].Center
+                    .DistanceTo(world.Buildings[world.SecondBaseId].Center);
+                GD.Print($"ZD_LAN_RANDOM tick={world.Tick} units={world.Units.Count} spawned={world.TotalSpawned} theme={session.ThemeId} layout={session.Layout} hq_distance={baseDistance:0.0}");
+                if (profile)
+                {
+                    profileWall.Stop();
+                    var elapsed = host ? hostStepMs : guestPumpMs;
+                    var allocations = host ? hostStepBytes : guestPumpBytes;
+                    Check(elapsed.Count == randomSteps && allocations.Count == randomSteps,
+                        $"Profile collected {elapsed.Count}/{randomSteps} effective steps");
+                    GD.Print($"ZD_LAN_PROFILE role={(host ? "host" : "guest")} steps={elapsed.Count} " +
+                        $"step_ms={Stats(elapsed)} alloc_bytes_per_step={allocations.Average():F1} " +
+                        $"alloc_bytes_total={allocations.Sum():F0} elapsed_ms={profileWall.Elapsed.TotalMilliseconds:F1}");
+                }
+            }
+            else if (host)
             {
                 if (economy)
                     Check(world.Phase == DefensePhase.Victory && world.TotalSpawned == 1850, "Economy match did not finish all waves");
@@ -136,7 +213,7 @@ public partial class LanMatch : Node
                 Check(world.Phase == DefensePhase.Victory, $"Defeat at wave {world.Wave}, soldiers={world.Units.Count - world.ZombieCount}");
 
             string hash = Convert.ToHexString(SHA256.HashData(LanTests.State(session)));
-            GD.Print($"ZD_LAN_RESULT role={(host ? "host" : "client")} hash={hash} timeline={Convert.ToHexString(timeline.GetHashAndReset())} tick={world.Tick} wave={world.Wave} p1hp={world.BaseHealth} p2hp={world.SecondBaseHealth} bytes_sent={session.BytesSent} bytes_received={session.BytesReceived}");
+            GD.Print($"ZD_LAN_RESULT role={(host ? "host" : "client")} hash={hash} timeline={(timeline == null ? "skipped" : Convert.ToHexString(timeline.GetHashAndReset()))} tick={world.Tick} wave={world.Wave} p1hp={world.BaseHealth} p2hp={world.SecondBaseHealth} bytes_sent={session.BytesSent} bytes_received={session.BytesReceived}");
             GetTree().Quit(0);
         }
         catch (Exception error)
@@ -148,7 +225,23 @@ public partial class LanMatch : Node
 
     private static void CheckSession(LanSession session)
     {
-        if (session.Error != null && !session.World.MatchFinished) throw new IOException(session.Error);
+        if (session.Error != null && session.World?.MatchFinished != true) throw new IOException(session.Error);
+    }
+
+    private static int ParseSide(string[] args)
+    {
+        const string prefix = "--side=";
+        var option = args.FirstOrDefault(arg => arg.StartsWith(prefix, StringComparison.Ordinal));
+        if (option == null) return 300;
+        if (!int.TryParse(option[prefix.Length..], out int side) || side is < 128 or > 300)
+            throw new ArgumentOutOfRangeException(nameof(args), "--side must be between 128 and 300");
+        return side;
+    }
+
+    private static string Stats(List<double> samples)
+    {
+        var sorted = samples.Order().ToArray();
+        return $"{samples.Average():F2}/{sorted[(int)Math.Ceiling(0.95 * sorted.Length) - 1]:F2}/{sorted[^1]:F2}";
     }
 
     private static void Check(bool condition, string message)

@@ -15,12 +15,15 @@ public partial class Main : Node2D
     public bool Muted => _audio.Muted;
     private int PlayerId => _hud.LocalPlayer == 2 ? 2 : 1;
     private LanMenu _menu;
+    private ExitMenu _exitMenu;
     private UnitTuningMenu _tuning;
     private UnitRules _localRules = UnitRules.Default;
     private bool _formalGame;
     private bool _unreadableFile;
     internal string RulesPath { get; set; }
     private LanSession _session;
+    private ulong _guestStepFrame;
+    private bool _returnHomeFromRoom;
     internal LanSession Session => _session;
     private int _renderedVersion;
     private MapLayout _trialLayout;
@@ -61,6 +64,10 @@ public partial class Main : Node2D
         _menu.JoinRequested += ConnectRoom;
         _menu.Cancelled += CancelMenu;
         _menu.LeaveRequested += () => LeaveRoom("已退出联机对局。");
+        _exitMenu = new ExitMenu { Name = "ExitMenu" };
+        AddChild(_exitMenu);
+        _exitMenu.ResumeRequested += CloseExitMenu;
+        _exitMenu.HomeRequested += () => GetTree().ReloadCurrentScene();
         if (!Sandbox && (GetTree().CurrentScene == this || RulesPath != null))
         {
             RulesPath ??= ProjectSettings.GlobalizePath("user://units.json");
@@ -72,6 +79,7 @@ public partial class Main : Node2D
             _tuning = new UnitTuningMenu();
             AddChild(_tuning);
             _tuning.Requested += StartWithRules;
+            _tuning.QuitRequested += OpenExitMenu;
             _tuning.Open(_localRules, warning);
             SetupSavedGames();
         }
@@ -117,7 +125,7 @@ public partial class Main : Node2D
         {
             _tuning.Saved(rules);
             _tuning.Hide();
-            _menu.ShowMenu();
+            _menu.ShowMenu(fromSetup: true);
             return;
         }
         if (mode == 8)
@@ -168,6 +176,7 @@ public partial class Main : Node2D
         if (_tuning != null)
         {
             _tuning.Requested -= StartWithRules;
+            _tuning.QuitRequested -= OpenExitMenu;
             _tuning.LoadRequested -= LoadGame;
             _tuning.Hide();
             _tuning.QueueFree();
@@ -184,6 +193,7 @@ public partial class Main : Node2D
         _simulationSpeed = _resumeSpeed = 1;
         _view.InterpolateMovement = true;
         _view.LocalPlayer = _buildings.LocalPlayer = _hud.LocalPlayer = player;
+        _hud.LanAvailable = !world.DeveloperEnabled && !map.BuildingTrial && (map.BattleLayout == null || map.RandomEconomy);
         _audio.Bind(World, PlayerId);
         Orders = new UnitOrders(World, _camera, PlayerId, player == 0 ? null : _session.Submit);
         Orders.Reply += _audio.Respond;
@@ -196,7 +206,7 @@ public partial class Main : Node2D
             AddChild(_fogLayer);
             _fogLayer.Setup(world.Fog, _camera);
         }
-        if (player != 0) _buildings.OilSites = TestMap.OilDeposits.ToArray();
+        if (!map.RandomEconomy && !map.BuildingTrial) _buildings.OilSites = TestMap.OilDeposits.ToArray();
         _buildings.Setup(World, _camera);
         _buildingGuide?.Setup(map, _camera);
         World.BuildResolved += _audio.OnBuild;
@@ -211,8 +221,9 @@ public partial class Main : Node2D
             {
                 if (command is ProductionCommand production && command.PlayerId == PlayerId) _hud.OnProduction(production, result);
                 if (command is GarrisonCommand && command.PlayerId == PlayerId) _hud.OnGarrison(result);
+                if (command is RallyCommand && command.PlayerId == PlayerId) _hud.QueueRedraw();
             };
-        _hud.BindDeck(map, Orders);
+        _hud.BindDeck(map, Orders, _rallyBuildings);
         UseUnitSelection();
         SetMode(CommandMode.Normal);
         if (world.EconomyEnabled) _camera.Zoom = Vector2.One * 0.78f;
@@ -221,7 +232,10 @@ public partial class Main : Node2D
             // Frame the HQ and nearby resources above the command deck.
             var view = GetViewportRect().Size;
             _camera.Zoom = Vector2.One * Mathf.Clamp(view.Y / 1320f, 0.48f, 0.78f);
-            _camera.CenterOn(_camera.Projection.ToWorld(map.BuildArea.GetCenter()) +
+            var center = player != 0 && map.BattleLayout.Layout.HasValue
+                ? world.Buildings[player == 2 ? world.SecondBaseId : world.BaseId].Center
+                : (Vector2)map.BuildArea.GetCenter();
+            _camera.CenterOn(_camera.Projection.ToWorld(center) +
                 Vector2.Down * (92 * MapHud.ScaleFor(view)) / _camera.Zoom);
         }
         else if (map.BattleLayout != null)
@@ -262,14 +276,20 @@ public partial class Main : Node2D
     {
         try
         {
-            _session = address == null ? LanSession.Host(port, _localRules, _menu.HostEconomy, _menu.SelectedDifficulty)
+            _session = address == null ? LanSession.HostRandom(port, _localRules, _menu.MapSeed, _menu.MapSide,
+                    _menu.ThemeId, _menu.SelectedDifficulty, _menu.SelectedLayout)
                 : LanSession.Join(address, port);
-            if (_session.IsHost) _session.World.EnableFog();
-            _menu.ShowWaiting(address == null ? $"房间已创建，等待队友加入。端口 {port}" : $"正在连接 {address}:{port}");
+            _menu.ShowWaiting(address == null
+                ? $"等待队友加入 · 端口 {port} · {_menu.LayoutName}\n{_menu.ThemeName} · {_menu.MapSide} 格 · 种子 {_menu.MapSeed}"
+                : $"正在连接 {address}:{port}");
+        }
+        catch (System.InvalidOperationException)
+        {
+            _menu.ShowMenu("无法在此地图安置双人营地，请更换种子后重试。", _tuning != null || _returnHomeFromRoom);
         }
         catch (System.Exception e) when (e is System.Net.Sockets.SocketException or System.ArgumentException)
         {
-            _menu.ShowMenu(address == null ? "创建失败，请检查端口是否可用。" : "加入失败，请检查房主 IPv4 地址。");
+            _menu.ShowMenu(address == null ? "创建失败，请检查端口是否可用。" : "加入失败，请检查房主 IPv4 地址。", _tuning != null || _returnHomeFromRoom);
         }
     }
 
@@ -281,6 +301,11 @@ public partial class Main : Node2D
             _session = null;
         }
         _menu.CloseMenu();
+        if (_returnHomeFromRoom)
+        {
+            GetTree().ReloadCurrentScene();
+            return;
+        }
         if (_tuning != null)
         {
             _tuning.Show();
@@ -292,17 +317,60 @@ public partial class Main : Node2D
 
     private void LeaveRoom(string reason)
     {
+        if (_exitMenu.Visible) CloseExitMenu();
         _session?.Dispose();
         _session = null;
-        if (_hud.LocalPlayer != 0) BeginSinglePlayer();
+        if (_hud.LocalPlayer != 0)
+        {
+            if (_map.RandomEconomy)
+            {
+                // Keep the last frame behind the lobby until a new session replaces it.
+                _returnHomeFromRoom = true;
+                _hud.LocalPlayer = 0;
+            }
+            else BeginSinglePlayer();
+        }
         _camera.ResetPointer();
         _camera.SetProcess(false);
         _camera.SetProcessInput(false);
-        _menu.ShowMenu(reason);
+        _menu.ShowMenu(reason, _tuning != null || _returnHomeFromRoom);
+    }
+
+    private void OpenExitMenu()
+    {
+        Orders?.CancelDrag();
+        ShowHealthBars(false);
+        _camera.ResetPointer();
+        _camera.SetProcess(false);
+        _camera.SetProcessInput(false);
+        string message = World == null ? "确定要退出到桌面吗？"
+            : World.MatchFinished ? "本局已结束。"
+            : _session != null ? (_session.IsHost
+                ? "联机对局仍在进行。\n你是房主，离开将断开所有玩家的连接。"
+                : "联机对局仍在进行。\n离开将断开与房主的连接。")
+            : "游戏已暂停。\n离开对局会丢失未保存的进度。";
+        _exitMenu.Open(World != null, message);
+    }
+
+    private void CloseExitMenu()
+    {
+        _exitMenu.Hide();
+        if (World == null) return;
+        _camera.SetProcess(true);
+        _camera.SetProcessInput(true);
     }
 
     public override void _Input(InputEvent input)
     {
+        if (_exitMenu.Visible)
+        {
+            if (input is InputEventKey { Keycode: Key.Escape, Pressed: true, Echo: false })
+            {
+                GetViewport().SetInputAsHandled();
+                CloseExitMenu();
+            }
+            return;
+        }
         if (input is InputEventKey { Keycode: Key.Alt, Echo: false } alt)
         {
             ShowHealthBars(alt.Pressed && World != null && !_menu.Opened);
@@ -340,6 +408,12 @@ public partial class Main : Node2D
         }
         if (_tuning != null && !_menu.Opened)
         {
+            if (key.Keycode == Key.Escape)
+            {
+                GetViewport().SetInputAsHandled();
+                OpenExitMenu();
+                return;
+            }
             if (key.Keycode == Key.F2)
             {
                 GetViewport().SetInputAsHandled();
@@ -347,28 +421,45 @@ public partial class Main : Node2D
             }
             return;
         }
-        if (key.Keycode == Key.F2 && (_formalGame || (_map?.BattleLayout != null && !_map.RandomEconomy))) return;
-        if (key.Keycode != Key.F2 && !(_menu.Opened && key.Keycode == Key.Escape)) return;
-        GetViewport().SetInputAsHandled();
-        if (_menu.Opened)
+        if (_menu.Opened && key.Keycode is Key.F2 or Key.Escape)
         {
+            GetViewport().SetInputAsHandled();
             CancelMenu();
-            return;
         }
+        else if (key.Keycode == Key.F2 && _hud.LanAvailable) OpenLanMenu();
+    }
+
+    private void OpenLanMenu()
+    {
+        GetViewport().SetInputAsHandled();
         SetMode(CommandMode.Normal);
+        ShowHealthBars(false);
         _camera.ResetPointer();
         _camera.SetProcess(false);
         _camera.SetProcessInput(false);
-        if (_session == null) _menu.ShowMenu();
+        if (_session == null)
+            _menu.ShowMenu(_map.RandomEconomy ? "连接成功后将开始联机新局，未保存的单机进度会丢失。取消可继续当前对局。" : "");
         else if (World.MatchFinished) LeaveRoom("本局已结束，可以重新建房。");
         else _menu.ConfirmLeave();
     }
 
     public override void _UnhandledInput(InputEvent input)
     {
-        if (_menu.Opened || World == null) return;
+        if (_exitMenu.Visible || _menu.Opened || World == null) return;
+        if (input is InputEventMouseButton { Pressed: true, ButtonIndex: MouseButton.Left } lan && _hud.LanAt(lan.Position))
+        {
+            OpenLanMenu();
+            return;
+        }
+        if ((input is InputEventMouseButton { Pressed: true, ButtonIndex: MouseButton.Left } exit && _hud.ExitAt(exit.Position)) ||
+            (World.MatchFinished && input.IsActionPressed("cancel_mode")))
+        {
+            OpenExitMenu();
+            GetViewport().SetInputAsHandled();
+            return;
+        }
         if (_developer != null && DeveloperPointer(input)) return;
-        if (_map.BattleLayout != null && input is InputEventKey { Keycode: Key.R, ShiftPressed: true, Pressed: true, Echo: false })
+        if (_session == null && _map.BattleLayout != null && input is InputEventKey { Keycode: Key.R, ShiftPressed: true, Pressed: true, Echo: false })
         {
             GetTree().ReloadCurrentScene();
             return;
@@ -416,6 +507,12 @@ public partial class Main : Node2D
                     Orders.Produce(_selectedBuilding, action, product);
                 else if (_hud.SelectMember(click.Position)) UseUnitSelection();
                 else HandleBar(_hud.BarSlot(click.Position, DeckMode));
+                return;
+            }
+            if (_mode == CommandMode.Normal && click.ButtonIndex == MouseButton.Right &&
+                Orders.Selected.Count == 0 && ActiveBuildingKind.HasValue)
+            {
+                SetRallyPoint(click.Position);
                 return;
             }
             if (_mode == CommandMode.Normal && click.ButtonIndex == MouseButton.Right && !click.ShiftPressed &&
@@ -497,6 +594,7 @@ public partial class Main : Node2D
 
     private void HandleBar(int slot)
     {
+        if (slot == 109) { Orders.RepairAll(); return; }
         if (_mode == CommandMode.Normal && slot == 107) { RepairSelectedBuilding(); return; }
         if (_mode == CommandMode.Normal && slot == 108) { SelectTowerCrew(); return; }
         if (slot == 106)
@@ -533,7 +631,7 @@ public partial class Main : Node2D
                 ChooseBuildTool(null);
                 _hud.SetBuildPage(slot - 110);
             }
-            else if (slot is >= 1 and <= 25 or >= 33 and <= 46)
+            else if (slot is >= 1 and <= 25 or >= 33 and <= 48)
                 ChooseBuildTool(World.DefinitionFor(MapHud.EconomyTool(slot)));
             return;
         }
@@ -578,14 +676,19 @@ public partial class Main : Node2D
             if (!_session.Connected) return;
             if (_hud.LocalPlayer == 0)
             {
+                _formalGame = false;
+                _returnHomeFromRoom = false;
+                _trialTheme = MapTheme.FromId(_session.ThemeId);
                 Bind(_session.World, _session.Map, _session.IsHost ? 1 : 2);
                 _session.FrameApplied += PresentStep;
                 CancelMenu();
             }
-            if (_session.IsHost) _session.StepHost();
+            // Let the guest finish building its terrain before queuing more large snapshots.
+            if (_session.IsHost && (!_map.RandomEconomy || World.Tick - _session.AcknowledgedTick < 3))
+                _session.StepHost();
             return;
         }
-        if (World == null || _menu.Opened || World.MatchFinished) return;
+        if (World == null || _menu.Opened || _exitMenu.Visible || World.MatchFinished) return;
         for (int i = 0; i < _simulationSpeed && !World.MatchFinished; i++)
         {
             World.Step();
@@ -595,6 +698,7 @@ public partial class Main : Node2D
 
     private void PresentStep()
     {
+        if (_session is { IsHost: false }) _guestStepFrame = Engine.GetProcessFrames();
         _audio.Play(World, _camera, _view);
         _view.CaptureEvents(_buildings, _audio);
         // Destroyed town buildings invalidate assault paths, not the painted random layout.
@@ -661,7 +765,11 @@ public partial class Main : Node2D
         if (_mode == CommandMode.Normal && _selectedBuilding != 0 && !key.CtrlPressed && !key.ShiftPressed)
         {
             if (_hud.ShowRepair && key.Keycode == _hud.RepairKey) { RepairSelectedBuilding(); return; }
-            if (key.Keycode == Key.G) { SelectTowerCrew(); return; }
+            if (key.Keycode == Key.G && ActiveBuildingKind is BuildingKind.WoodWatchtower or BuildingKind.StoneWatchtower)
+            {
+                SelectTowerCrew();
+                return;
+            }
         }
         if (World.EconomyEnabled && !key.CtrlPressed)
         {
@@ -698,8 +806,14 @@ public partial class Main : Node2D
         if (key.CtrlPressed) return;
         if (key.IsActionPressed("cancel_mode"))
         {
-            if (_mode == CommandMode.Normal) { Orders.ClearSelection(); UseUnitSelection(); }
-            else Back();
+            if (_mode != CommandMode.Normal) Back();
+            else if (Orders.DragStart.HasValue || Orders.Selected.Count > 0 || Orders.InspectedEnemy != null ||
+                _selectedBuildings.Count > 0)
+            {
+                Orders.ClearSelection();
+                UseUnitSelection();
+            }
+            else OpenExitMenu();
         }
         else if (key.IsActionPressed("toggle_sound")) _audio.Toggle();
         else if (key.IsActionPressed("start_wave"))
@@ -769,15 +883,21 @@ public partial class Main : Node2D
     private void UpdateMatchClock()
     {
         ulong now = Time.GetTicksMsec();
-        if (_simulationSpeed > 0 && !World.MatchFinished && (!_menu.Opened || _hud.LocalPlayer != 0))
+        bool paused = _simulationSpeed == 0 || ((_exitMenu.Visible || _menu.Opened) && _hud.LocalPlayer == 0);
+        if (!paused && !World.MatchFinished)
             _elapsedMs += now - _lastTime;
         _lastTime = now;
-        _hud.UpdateClock((int)(_elapsedMs / 1000), _simulationSpeed == 0);
+        _hud.UpdateClock((int)(_elapsedMs / 1000), paused);
     }
 
     public override void _Process(double delta)
     {
         if (World == null) return;
+        // Receive between the 20 Hz physics callbacks without advancing the host.
+        // A guest that already replayed a step this frame gets a chance to draw it.
+        if (_session is { Connected: true } && _session.World == World && _map.RandomEconomy &&
+            (_session.IsHost || _guestStepFrame != Engine.GetProcessFrames()))
+            _session.Pump();
         UpdateMatchClock();
         if (_developer != null) UpdateDeveloperTools();
         if (_simulationSpeed == 0 && _selectedBuilding != 0 && !World.Buildings.ContainsKey(_selectedBuilding))

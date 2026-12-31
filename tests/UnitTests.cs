@@ -266,6 +266,18 @@ public partial class UnitTests : Node
             await ToSignal(GetTree(), SceneTree.SignalName.PhysicsFrame);
         Check(soldiers[1].Destination == null && soldiers[1].Position.DistanceTo(secondTarget) < 0.01f,
             "Shift right-click did not reach second waypoint");
+
+        // Exercise the viewport's real input dispatch after moving the camera and the unit.
+        var enemy = game.World.SpawnZombie(target, type: UnitType.Chubby);
+        camera.CenterOn(camera.Projection.ToWorld(target));
+        Click(Screen(soldiers[1].Position));
+        Click(Screen(enemy.Position));
+        await ToSignal(GetTree(), SceneTree.SignalName.PhysicsFrame);
+        Check(game.Orders.Selected.SetEquals([soldiers[1].Id]) && soldiers[1].Orders.TryPeek(out var focus) &&
+            focus.Kind == UnitOrderKind.AttackUnit && focus.TargetUnitId == enemy.Id,
+            "Viewport left-click did not lock the selected defender onto the enemy");
         game.QueueFree();
+        // Allow the audio mixer to release the last footsteps and gunshots before quitting.
+        await ToSignal(GetTree().CreateTimer(0.15), SceneTreeTimer.SignalName.Timeout);
     }
 }

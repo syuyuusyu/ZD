@@ -105,10 +105,8 @@ public partial class CityThemeTests : Node
         var game = GD.Load<PackedScene>("res://scenes/game/Main.tscn").Instantiate<Main>();
         game.RulesPath = $"user://city-theme-{Guid.NewGuid():N}.json";
         AddChild(game);
-        string choice = economy ? "建筑测试地图" : "满资源试摆";
-        var actions = game.FindChild("Actions", true, false);
-        actions.GetChildren().OfType<Button>().Single(button => button.Text == choice)
-            .EmitSignal(Button.SignalName.Pressed);
+        string choice = economy ? "BuildingEconomy" : "BuildingTrial";
+        ((Button)game.FindChild(choice, true, false)).EmitSignal(Button.SignalName.Pressed);
         var world = game.World;
         byte[] state = world.SaveDeveloperState();
         var terrain = game.GetNode<MeshInstance2D>("Terrain");

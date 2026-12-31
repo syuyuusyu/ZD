@@ -59,6 +59,14 @@ public sealed class FogOfWar
         if (changed) Version++;
     }
 
+    // A divergent guest may have explored cells the host has never seen.
+    internal void RestoreExploration(ReadOnlySpan<byte> pixels)
+    {
+        if (pixels.SequenceEqual(Pixels)) return;
+        pixels.CopyTo(Pixels);
+        Version++;
+    }
+
     internal void Add(Unit unit)
     {
         if (!unit.IsZombie) _guards.Add(unit);
@@ -77,8 +85,8 @@ public sealed class FogOfWar
         _fullVision = false;
         foreach (var building in _buildings.Values)
         {
-            if (building.Health == 0) continue;
             var def = building.Definition;
+            if (building.Health == 0 || def.IsTrap) continue;
             // Every occupied cell can see past the site's own footprint, including both gate ends.
             // Construction and power affect advanced detection, not this local sight.
             float local = building.Infected ? 0 : BuildingSight;
@@ -113,7 +121,7 @@ public sealed class FogOfWar
         foreach (var guard in _guards)
         {
             var cell = (Vector2I)guard.Position;
-            _next.Add(new Source(cell, guard.Definition.SightRange, _map.BuildingAt(cell)));
+            _next.Add(new Source(cell, guard.Definition.SightRange, _map.BuildingAt(cell, includeTraps: false)));
         }
 
         // Reuse rays for each unchanged source, independent of their owning unit.
@@ -237,7 +245,7 @@ public sealed class FogOfWar
     private bool BuildingBlocks(Vector2I cell, int sourceBuilding)
     {
         // Ranged defenders can see and shoot over low walls.
-        int occupant = _map.BuildingAt(cell);
+        int occupant = _map.BuildingAt(cell, includeTraps: false);
         return occupant != 0 && occupant != sourceBuilding &&
             (!_buildings.TryGetValue(occupant, out var building) || !building.Definition.IsWall);
     }

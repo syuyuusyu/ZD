@@ -29,6 +29,7 @@ public partial class BuildingAnimationTests : Node
             var view = game.GetNode<BuildingView>("Buildings");
             Check(world.Buildings.Count == 149, $"Expected 149 preview buildings, got {world.Buildings.Count}");
             Check(view.AnimationsEnabled, "Building animations should be enabled by default");
+            VerifyTopDownAtlasRegions(view);
 
             var solarPlant = Find(BuildingKind.Mill);
             var advancedSolarPlant = Find(BuildingKind.AdvancedMill);
@@ -170,11 +171,12 @@ public partial class BuildingAnimationTests : Node
             Advance(world, 21);
             byte[] tilted = await Capture(game, advancedSolarPlant);
             Check(!overhead.AsSpan().SequenceEqual(tilted), "Top-down solar tracking did not advance");
-            await VerifyTopDownBuildingAssets(game, view);
+            await VerifyTopDownBuildingAssets(game);
+            string shot = OS.GetCmdlineUserArgs().FirstOrDefault(arg => arg.StartsWith("--animation-shot=", StringComparison.Ordinal));
+            await VerifyAdjacentHousing(game, shot?["--animation-shot=".Length..]);
             game._UnhandledInput(new InputEventKey { Keycode = Key.F1, Pressed = true });
             await Frames(4);
 
-            string shot = OS.GetCmdlineUserArgs().FirstOrDefault(arg => arg.StartsWith("--animation-shot=", StringComparison.Ordinal));
             if (shot != null)
             {
                 string basePath = shot["--animation-shot=".Length..];
@@ -195,6 +197,7 @@ public partial class BuildingAnimationTests : Node
                 foreach (var group in world.Buildings.Values.Where(b => b.Complete).GroupBy(b => b.Definition.Kind))
                     if (view.SpriteFor(group.Key) is not null)
                         await Capture(game, group.First(), ShotPath(basePath, "topdown-" + group.Key));
+                await SaveCampShot(game, ShotPath(basePath, "topdown-camp"));
                 game._UnhandledInput(new InputEventKey { Keycode = Key.F1, Pressed = true });
                 await Frames(4);
                 await SaveCampShot(game, ShotPath(basePath, "camp"));
@@ -205,7 +208,10 @@ public partial class BuildingAnimationTests : Node
                 await BenchmarkFrames(view, 100, zoom, enabled: true);
                 await BenchmarkFrames(view, 100, zoom, enabled: false);
             }
-            view.AnimationsEnabled = true;
+            var camera = game.GetNode<MapCamera>("Camera");
+            camera.ToggleProjection();
+            await BenchmarkFrames(view, 100, camera.MinZoom, enabled: true);
+            camera.ToggleProjection();
             await VerifyFortControls(game, shot?["--animation-shot=".Length..]);
             GD.Print($"ZD_BUILDING_ANIMATION_OK mode=window buildings={world.Buildings.Count} " +
                     $"solarPlants={solarPlants} advancedSolarPlants={advancedSolarPlants} sawmills={sawmills} oilWells={oilWells} " +
@@ -397,7 +403,18 @@ public partial class BuildingAnimationTests : Node
         camera.QueueRedraw();
     }
 
-    private async Task VerifyTopDownBuildingAssets(Main game, BuildingView view)
+    private async Task VerifyTopDownBuildingAssets(Main game)
+    {
+        var camera = game.GetNode<MapCamera>("Camera");
+        Check(!camera.Projection.Isometric, "Top-down artwork check requires the overhead projection");
+        var sample = Find(BuildingKind.Headquarters);
+        byte[] first = await Capture(game, sample);
+        byte[] repeated = await Capture(game, sample);
+        Check(first.AsSpan().SequenceEqual(repeated), "Top-down building artwork changed at a fixed tick");
+        GD.Print($"ZD_BUILDING_ART_TOPDOWN_OK sample={sample.Definition.Kind}");
+    }
+
+    private static void VerifyTopDownAtlasRegions(BuildingView view)
     {
         BuildingKind[] kinds =
         [
@@ -406,22 +423,61 @@ public partial class BuildingAnimationTests : Node
             BuildingKind.AdvancedQuarry, BuildingKind.OilPlatform, BuildingKind.PowerPlant, BuildingKind.Foundry,
             BuildingKind.EngineeringCenter, BuildingKind.Workshop, BuildingKind.StoneWorkshop, BuildingKind.Barracks,
             BuildingKind.Market, BuildingKind.Bank, BuildingKind.Warehouse, BuildingKind.Hunter, BuildingKind.Fisher,
-            BuildingKind.Farm, BuildingKind.AdvancedFarm, BuildingKind.Relay
+            BuildingKind.Farm, BuildingKind.AdvancedFarm, BuildingKind.Relay, BuildingKind.Tower,
+            BuildingKind.LookoutTower, BuildingKind.RadarTower, BuildingKind.CrystalPalace, BuildingKind.ImmortalsAcademy,
+            BuildingKind.VictoryMemorial, BuildingKind.SolarAirship, BuildingKind.AtlasConverter,
+            BuildingKind.WoodenTrap, BuildingKind.IronTrap
         ];
+        var regions = new System.Collections.Generic.HashSet<(Texture2D, Rect2)>();
         foreach (var kind in kinds)
         {
-            var sprite = view.SpriteFor(kind);
-            Check(sprite is not null && sprite.GetWidth() > 0 && sprite.GetHeight() > 0,
-                $"Missing top-down building artwork for {kind}");
+            var top = view.TopSpriteFor(kind);
+            var iso = view.SpriteFor(kind);
+            Check(top is AtlasTexture, $"Missing top-down atlas artwork for {kind}");
+            var atlas = (AtlasTexture)top;
+            Check(atlas.Atlas is not null, $"Top-down atlas texture is missing for {kind}");
+            Rect2 region = atlas.Region;
+            Vector2 atlasSize = atlas.Atlas.GetSize();
+            Check(region.Size.X > 0 && region.Size.Y > 0 && region.Position.X >= 0 && region.Position.Y >= 0 &&
+                region.End.X <= atlasSize.X && region.End.Y <= atlasSize.Y,
+                $"Invalid top-down atlas region for {kind}: {region}");
+            Check(regions.Add((atlas.Atlas, region)), $"Duplicate top-down atlas region for {kind}: {region}");
+            Check(iso is not null && !ReferenceEquals(top, iso),
+                $"Top-down artwork must differ from isometric artwork for {kind}");
         }
+        GD.Print($"ZD_BUILDING_ATLAS_TOPDOWN_OK kinds={kinds.Length}");
+    }
 
+    private async Task VerifyAdjacentHousing(Main game, string prefix)
+    {
+        var homes = game.World.Buildings.Values.Where(building =>
+            building.Complete && building.Definition.Kind == BuildingKind.Tent).ToArray();
+        var first = homes.FirstOrDefault(building => homes.Any(other =>
+            other.Origin == building.Origin + Vector2I.Right * building.Definition.Size));
+        Check(first is not null, "Building trial has no horizontally adjacent completed homes");
         var camera = game.GetNode<MapCamera>("Camera");
-        Check(!camera.Projection.Isometric, "Top-down artwork check requires the overhead projection");
-        var sample = Find(BuildingKind.Headquarters);
-        byte[] first = await Capture(game, sample);
-        byte[] repeated = await Capture(game, sample);
-        Check(first.AsSpan().SequenceEqual(repeated), "Top-down building artwork changed at a fixed tick");
-        GD.Print($"ZD_BUILDING_ART_TOPDOWN_OK kinds={kinds.Length} sample={sample.Definition.Kind}");
+        var center = first.Center + Vector2.Right * (first.Definition.Size * 0.5f);
+        camera.Zoom = Vector2.One * 1.4f;
+        camera.CenterOn(camera.Projection.ToWorld(center + new Vector2(4, 1)));
+        game.GetNode<BuildingView>("Buildings").QueueRedraw();
+        await Frame();
+        using var image = GetViewport().GetTexture().GetImage();
+        var scale = (Vector2)image.GetSize() / GetViewport().GetVisibleRect().Size;
+        float Brightness(Vector2 position)
+        {
+            var pixel = (game.GetCanvasTransform() * camera.Projection.ToWorld(position)) * scale;
+            return image.GetPixelv((Vector2I)pixel).Luminance;
+        }
+        // Sample the shared edge away from roof ridges and market markers.
+        for (int i = -2; i <= 2; i++)
+        {
+            var seam = center + Vector2.Down * (i * 0.12f);
+            float roof = Mathf.Min(Brightness(seam + Vector2.Left * 0.5f), Brightness(seam + Vector2.Right * 0.5f));
+            Check(Brightness(seam) + 0.1f < roof, $"Missing boundary between adjacent tents at {seam}");
+        }
+        if (prefix != null)
+            Check(image.SavePng(ShotPath(prefix, "topdown-adjacent-housing")) == Error.Ok, "Could not save adjacent housing");
+        GD.Print("ZD_BUILDING_ADJACENT_ROOFS_OK");
     }
 
     private async Task VerifyGate(Main game)
@@ -642,7 +698,7 @@ public partial class BuildingAnimationTests : Node
         int collections = GC.CollectionCount(0) - gc;
         Array.Sort(intervals);
         double p95 = intervals[(int)Math.Ceiling(intervals.Length * 0.95) - 1];
-        GD.Print($"ZD_BUILDING_ANIMATION_FRAMES enabled={enabled} count={count} zoom={camera.Zoom.X:F2} " +
+        GD.Print($"ZD_BUILDING_ANIMATION_FRAMES isometric={camera.Projection.Isometric} enabled={enabled} count={count} zoom={camera.Zoom.X:F2} " +
             $"avgMs={intervals.Average():F3} p95Ms={p95:F3} maxMs={intervals[^1]:F3} allocKiB={bytes / 1024.0:F1} gc={collections}");
     }
 

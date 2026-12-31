@@ -5,6 +5,8 @@ public partial class MapHud
 {
     private static readonly Rect2 MatchClockRect = new(496, 0, 608, 82);
     private static readonly Rect2 MatchPauseRect = new(520, 19, 124, 42);
+    private static readonly Rect2 MatchLanRect = new(312, 19, 152, 42);
+    private static readonly Rect2 MatchExitRect = new(1136, 19, 152, 42);
     private static readonly Rect2 StockRect = new(1320, 16, 262, 304);
     private static readonly Rect2 BuildPointsRect = new(1320, 16, 262, 48);
     private static readonly Color MatchGold = new("ffd572"), MatchMint = new("99e6bd");
@@ -14,8 +16,24 @@ public partial class MapHud
     // Convert the displayed game date from the simulation clock. The wave schedule still uses ticks.
     internal static int DisplayedDay(long tick) => (int)(tick / (UnitWorld.SecondsPerDay * UnitWorld.TicksPerSecond)) + 1;
 
-    private bool InHeader(Vector2 point) => MatchClockRect.HasPoint(point) ||
+    internal bool ExitAt(Vector2 screen) => MatchExitRect.HasPoint(ToDeck(screen));
+    internal bool LanAvailable { get; set; }
+    internal bool LanAt(Vector2 screen) => LanAvailable && MatchLanRect.HasPoint(ToDeck(screen));
+
+    private bool InHeader(Vector2 point) => MatchClockRect.HasPoint(point) || MatchExitRect.HasPoint(point) ||
+        (LanAvailable && MatchLanRect.HasPoint(point)) ||
         (_economyMode ? StockRect : BuildPointsRect).HasPoint(point);
+
+    private void DrawHeaderButton(Rect2 rect, string label, string key, string hint)
+    {
+        Panel(rect);
+        Text(rect.Position.X + 15, 46, label, _white, 17);
+        var badge = new Rect2(rect.End.X - 53, 29, 40, 20);
+        DrawRect(badge, new Color("102024"));
+        DrawRect(badge, HeaderDivider, false);
+        HeaderCentered(badge.GetCenter().X, 44, key, _muted, 13);
+        AddSlot(rect, 0, hint);
+    }
 
     private void DrawHeader()
     {
@@ -52,6 +70,11 @@ public partial class MapHud
         DrawCircle(new Vector2(683, 24), 3, clockColor, antialiased: true);
         HeaderCentered(724, 29, _matchPaused ? "已暂停" : "本局用时", clockColor, 15);
         HeaderCentered(719, 57, elapsed, _matchPaused ? MatchGold : _white, 22);
+
+        if (LanAvailable)
+            DrawHeaderButton(MatchLanRect, LocalPlayer == 0 ? "双人联机" : "联机房间", "F2",
+                LocalPlayer == 0 ? "创建或加入双人局域网新对局" : "打开房间菜单   ·   确认离开前对局继续");
+        DrawHeaderButton(MatchExitRect, "退出游戏", "Esc", "打开退出菜单   ·   Esc 优先取消操作或清空选择");
 
         if (_overviewMap.BattleLayout != null && !_economyMode)
         {
